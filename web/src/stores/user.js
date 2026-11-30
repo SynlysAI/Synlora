@@ -4,6 +4,9 @@ import { authApi } from '@/apis/auth_api'
 import { useAgentStore } from './agent'
 import { useProjectsStore } from './projects'
 
+// Plane 门户跳转在 URL fragment 中携带 `#token=<委托令牌>`（一次性消费）
+const PORTAL_HASH_TOKEN_RE = /token=([^&]+)/
+
 export const useUserStore = defineStore('user', () => {
   // 状态
   const token = ref(localStorage.getItem('user_token') || '')
@@ -43,6 +46,22 @@ export const useUserStore = defineStore('user', () => {
     const profile = await authApi.fetchMeWithToken(token)
     applySession({ ...profile, access_token: token })
     return true
+  }
+
+  // Plane 门户免登跳转：消费 URL hash 中的委托令牌（与老版本 Synlora 门户语义一致）
+  async function consumePortalToken() {
+    const hashMatch = window.location.hash.match(PORTAL_HASH_TOKEN_RE)
+    if (!hashMatch) return false
+    const portalToken = decodeURIComponent(hashMatch[1])
+    window.history.replaceState(null, '', window.location.pathname + window.location.search)
+    try {
+      const profile = await authApi.fetchMeWithToken(portalToken)
+      applySession({ ...profile, access_token: portalToken })
+      return true
+    } catch {
+      // 门户令牌无效：不覆盖既有会话，由路由守卫落回登录页
+      return false
+    }
   }
 
   async function login(credentials) {
@@ -243,6 +262,7 @@ export const useUserStore = defineStore('user', () => {
     // 方法
     login,
     planeLogin,
+    consumePortalToken,
     logout,
     initialize,
     checkFirstRun,

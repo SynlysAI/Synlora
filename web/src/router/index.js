@@ -164,6 +164,14 @@ router.beforeEach(async (to) => {
 
   const userStore = useUserStore()
 
+  // Plane 门户免登跳转：hash 中的委托令牌一次性消费（成功与否都去掉 fragment，
+  // 不让令牌进入历史记录）；成功后从登录页转往工作区
+  if (/token=/.test(window.location.hash)) {
+    const portalLoggedIn = await userStore.consumePortalToken()
+    const targetPath = portalLoggedIn && to.path === '/login' ? '/agent' : to.path
+    return { path: targetPath, query: to.query, replace: true }
+  }
+
   // 如果有 token 但用户信息未加载，先获取用户信息
   if (userStore.token && !userStore.userId) {
     try {
