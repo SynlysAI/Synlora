@@ -90,6 +90,18 @@ class PlaneSessionEventRepository:
         )
         return result.scalar_one_or_none() is not None
 
+    async def projected_tool_call_ids(self, thread_id: str, run_id: str) -> set[str]:
+        """读取该 v1 run 已投影的 tool_call id，供工具结果排在调用之后。"""
+        call_id = PlaneSessionEvent.payload["tool_call"]["id"].as_string()
+        result = await self.db_session.execute(
+            select(call_id).where(
+                PlaneSessionEvent.thread_id == thread_id,
+                PlaneSessionEvent.run_id == run_id,
+                PlaneSessionEvent.event_type == "tool/call",
+            )
+        )
+        return {value for value in result.scalars().all() if value}
+
     async def events_after(self, thread_id: str, after_seq: int, limit: int = 500) -> list[PlaneSessionEvent]:
         """按 seq 升序回放 after_seq 之后的事件。"""
         result = await self.db_session.execute(

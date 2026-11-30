@@ -50,6 +50,8 @@ from yuxi.utils.logging_config import logger
 PLANE_SESSION_SOURCE = "plane"
 V1_TERMINAL_TURN_EVENTS = ("turn/end", "turn/aborted")
 ARGS_PREVIEW_LIMIT = 600
+# 工具消息的终态；running/interrupted/abandoned 行的内容不是可展示的结果
+TOOL_RESULT_STATUSES = ("completed", "failed")
 
 
 def _approval_mode_to_yuxi(mode: str) -> str:
@@ -68,6 +70,36 @@ def _yuxi_status_to_v1(status: str) -> str:
         "cancelled": "aborted",
         "interrupted": "running",
     }.get(status, status)
+
+
+def _tool_result_payload(message: Message, v1_run_id: str) -> dict[str, Any]:
+    """把工具消息投影为 v1 tool/result 负载，失败结果带 ok=false 与 error。
+
+    失败有两种来源：ToolMessage 自身的失败态，以及 Plane MCP 工具把异常
+    转成的 ``{"ok": false, "error": ...}`` 结果（见 plane_mcp_client）。
+    """
+    metadata = message.extra_metadata or {}
+    error = None
+    if message.execution_status == "failed":
+        error = str(metadata.get("error_message") or message.content or "工具执行失败")
+    elif isinstance(message.content, str) and message.content.lstrip().startswith("{"):
+        try:
+            envelope = json.loads(message.content)
+        except ValueError:
+            envelope = None
+        if isinstance(envelope, dict) and envelope.get("ok") is False:
+            error = str(envelope.get("error") or "工具执行失败")
+
+    payload: dict[str, Any] = {
+        "name": metadata.get("tool_name") or "tool",
+        "tool_call_id": metadata.get("tool_call_id"),
+        "ok": error is None,
+        "content": message.content,
+        "run_id": v1_run_id,
+    }
+    if error:
+        payload["error"] = error
+    return payload
 
 
 class PlaneSessionCompatService:
@@ -610,6 +642,9 @@ class PlaneSessionCompatService:
 
         每处理完一个信标即推进 Redis 游标；源键幂等保证游标未推进的整批
         重放不产生重复事件。中途失败抛出并保持游标，等待下轮重试。
+
+        先消费 run 事件流再投影工具结果：tool_call 信标在工具执行前就已写入
+        事件流，同一轮里新出现的调用因此先于它的结果落库。
         """
         rows = await self.runs.list_for_thread(thread_id)
         if not rows:
@@ -626,7 +661,6 @@ class PlaneSessionCompatService:
         cursor_key = f"plane:proj:{current_run_id}"
         raw_cursor = await redis.get(cursor_key)
         cursor = raw_cursor.decode() if isinstance(raw_cursor, bytes) else str(raw_cursor or "0-0")
-        await self._project_live_tool_results(thread_id, mapping.v1_run_id, current_run_id, redis)
         envelopes = await list_run_stream_events(current_run_id, after_seq=cursor, limit=500)
         for row in envelopes:
             event = row.get("event_type")
@@ -655,6 +689,7 @@ class PlaneSessionCompatService:
                     thread_id, mapping, str(inner.get("status") or ""), f"{current_run_id}:terminal"
                 )
             await redis.set(cursor_key, row["seq"], ex=7 * 24 * 3600)
+        await self._project_live_tool_results(thread_id, mapping.v1_run_id, current_run_id, redis)
 
     async def _project_tool_calls(self, thread_id: str, v1_run_id: str, payload: dict, source: str) -> None:
         """把 run 流中的 tool_call 终态块投影为 tool/call（Plane 按开始/结束事件算耗时）。"""
@@ -726,7 +761,7 @@ class PlaneSessionCompatService:
             )
 
     async def _project_end(self, thread_id: str, mapping: PlaneCompatRunModel, end_status: str, source: str) -> None:
-        """终态投影：interrupted 补当轮工具结果不收尾；完成补最终回复后收尾。"""
+        """终态投影：三种终态都先补齐已结束的工具结果；interrupted 不收尾，完成补最终回复后收尾。"""
         v1_run_id = mapping.v1_run_id
         if await self.events.source_exists(thread_id, f"{source}:assistant") or await self.events.source_exists(
             thread_id, f"{source}:end"
@@ -761,6 +796,7 @@ class PlaneSessionCompatService:
             )
             return
         reason = "cancelled" if end_status == "cancelled" else "failed"
+        await self._project_tool_results(thread_id, v1_run_id, mapping.current_run_id, source)
         await self._append_event(
             thread_id=thread_id,
             event_type="turn/aborted",
@@ -770,7 +806,12 @@ class PlaneSessionCompatService:
         )
 
     async def _project_live_tool_results(self, thread_id: str, v1_run_id: str, current_run_id: str, redis) -> None:
-        """按消息表轮询投影新完成的工具结果（工具完成即刻可见，不等终态）。"""
+        """按消息表轮询投影新完成的工具结果（工具完成即刻可见，不等终态）。
+
+        按消息 id 顺序推进水位，遇到还不能投影的行即停且不推进水位，留到下一轮：
+        工具还在执行（行内容为空），或它的 tool/call 尚未投影（事件流消费落后、
+        并发投影未提交）——结果必须排在自己的调用之后。
+        """
         marker_key = f"plane:proj:tools:{current_run_id}"
         raw_marker = await redis.get(marker_key)
         marker = int(raw_marker) if raw_marker else 0
@@ -783,45 +824,39 @@ class PlaneSessionCompatService:
         messages = list(result.scalars().all())
         if not messages:
             return
+        projected_calls = await self.events.projected_tool_call_ids(thread_id, v1_run_id)
         for message in messages:
-            metadata = message.extra_metadata or {}
+            if message.execution_status not in TOOL_RESULT_STATUSES:
+                break
+            tool_call_id = str((message.extra_metadata or {}).get("tool_call_id") or "")
+            if tool_call_id not in projected_calls:
+                break
             await self._append_event(
                 thread_id=thread_id,
                 event_type="tool/result",
                 run_id=v1_run_id,
-                payload={
-                    "name": metadata.get("tool_name") or "tool",
-                    "tool_call_id": metadata.get("tool_call_id"),
-                    "ok": True,
-                    "content": message.content,
-                    "run_id": v1_run_id,
-                },
+                payload=_tool_result_payload(message, v1_run_id),
                 source_key=f"{current_run_id}:terminal:tool:{message.id}",
             )
-            marker = max(marker, message.id)
+            marker = message.id
         await redis.set(marker_key, marker, ex=7 * 24 * 3600)
 
     async def _project_tool_results(
         self, thread_id: str, v1_run_id: str, current_run_id: str | None, source: str
     ) -> None:
-        """把该内部 run 的工具消息投影为 tool/result（按消息 id 幂等）。"""
+        """把该内部 run 已结束的工具消息投影为 tool/result（按消息 id 幂等，不受调用门控限制）。"""
         if not current_run_id:
             return
         tools = await self.db.execute(
             select(Message).where(Message.run_id == current_run_id, Message.role == "tool").limit(200)
         )
         for message in tools.scalars():
-            metadata = message.extra_metadata or {}
+            if message.execution_status not in TOOL_RESULT_STATUSES:
+                continue
             await self._append_event(
                 thread_id=thread_id,
                 event_type="tool/result",
                 run_id=v1_run_id,
-                payload={
-                    "name": metadata.get("tool_name") or "tool",
-                    "tool_call_id": metadata.get("tool_call_id"),
-                    "ok": True,
-                    "content": message.content,
-                    "run_id": v1_run_id,
-                },
+                payload=_tool_result_payload(message, v1_run_id),
                 source_key=f"{source}:tool:{message.id}",
             )

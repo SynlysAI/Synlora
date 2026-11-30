@@ -239,7 +239,10 @@ async def plane_repair_account_link(
 
 SSE_STREAM_MAX_SECONDS = 30 * 60
 SSE_POLL_SECONDS = 1.0
+# 有 run 时的 PostgreSQL 轮询间隔，也是增量轮询空闲退避的上限
 SSE_LIVE_POLL_SECONDS = 0.25
+# 增量只读 Redis 事件流，用更快的起始间隔换取逐 token 的观感
+SSE_LIVE_FAST_POLL_SECONDS = 0.05
 SSE_HEARTBEAT_SECONDS = 15.0
 
 
@@ -446,7 +449,11 @@ async def plane_stream_events(
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> StreamingResponse:
-    """会话级常驻 SSE：先回放 durable 再持续跟进（心跳 15s，上限 30 分钟）。"""
+    """会话级常驻 SSE：先回放 durable 再持续跟进（心跳 15s，上限 30 分钟）。
+
+    durable 事件按固定节奏从 PostgreSQL 轮询；llm/delta 等瞬态增量只读 Redis
+    事件流，以更快的节奏转发，避免每轮增量都伴随数据库查询。
+    """
     _require_user(user)
     cursor_header = request.headers.get("Last-Event-ID")
     if cursor_header is not None:
@@ -459,23 +466,14 @@ async def plane_stream_events(
     started = time.monotonic()
     last_heartbeat = time.monotonic()
 
-    async def _live_deltas(poll_db, live_state: dict):
-        """从当前内部 run 的 Redis 流转发实时增量（瞬态不落库，无 seq）。"""
-        from yuxi.services.plane_session_compat_service import PlaneSessionCompatService
+    async def _live_delta_frames(live_state: dict):
+        """从当前内部 run 的 Redis 流转发实时增量（瞬态不落库，无 seq，不访问 PostgreSQL）。"""
         from yuxi.services.run_queue_service import list_run_stream_events
 
-        v1_run_id, internal_run_id = await PlaneSessionCompatService(poll_db).current_stream_context(thread_id)
-        if not internal_run_id:
-            live_state["run"] = None
+        if not live_state.get("run"):
             return []
-        if live_state.get("run") != internal_run_id:
-            live_state["run"] = internal_run_id
-            # delta 是 live-only：新 run（或连接建立）时从流末尾开始，不重放历史增量
-            from yuxi.services.run_queue_service import get_last_run_stream_seq
-
-            live_state["cursor"] = await get_last_run_stream_seq(internal_run_id)
         envelopes = await list_run_stream_events(
-            internal_run_id, after_seq=live_state.get("cursor") or "0-0", limit=200
+            live_state["run"], after_seq=live_state.get("cursor") or "0-0", limit=200
         )
         frames: list[str] = []
         for row in envelopes:
@@ -496,36 +494,60 @@ async def plane_stream_events(
                 content = stream_event.get("content")
                 reasoning = stream_event.get("reasoning_content")
                 if content:
-                    frames.append(_delta_frame("llm/delta", str(content), v1_run_id))
+                    frames.append(_delta_frame("llm/delta", str(content), live_state["v1_run_id"]))
                 if reasoning:
-                    frames.append(_delta_frame("reasoning/delta", str(reasoning), v1_run_id))
+                    frames.append(_delta_frame("reasoning/delta", str(reasoning), live_state["v1_run_id"]))
         return frames
 
     async def event_stream():
         nonlocal last_heartbeat
         cursor = after_seq
         live_state: dict = {"run": None, "cursor": "0-0"}
+        live_delay = SSE_LIVE_FAST_POLL_SECONDS
+        next_durable_poll = 0.0
         while time.monotonic() - started < SSE_STREAM_MAX_SECONDS:
             if await request.is_disconnected():
                 return
-            from yuxi.storage.postgres.manager import pg_manager
+            if time.monotonic() >= next_durable_poll:
+                from yuxi.storage.postgres.manager import pg_manager
 
-            async with pg_manager.get_async_session_context() as poll_db:
-                durable = await PlaneSessionCompatService(poll_db).events_after(thread_id, user, cursor)
-                live = await _live_deltas(poll_db, live_state)
-            for event in durable:
-                cursor = max(cursor, event["seq"])
-                data = json.dumps(
-                    {"seq": event["seq"], "type": event["type"], "payload": event["payload"], "ts": event["ts"]},
-                    ensure_ascii=False,
+                async with pg_manager.get_async_session_context() as poll_db:
+                    durable = await PlaneSessionCompatService(poll_db).events_after(thread_id, user, cursor)
+                    v1_run_id, internal_run_id = await PlaneSessionCompatService(poll_db).current_stream_context(
+                        thread_id
+                    )
+                for event in durable:
+                    cursor = max(cursor, event["seq"])
+                    data = json.dumps(
+                        {"seq": event["seq"], "type": event["type"], "payload": event["payload"], "ts": event["ts"]},
+                        ensure_ascii=False,
+                    )
+                    yield f"event: {event['type']}\ndata: {data}\nid: {event['seq']}\n\n"
+                if not internal_run_id:
+                    live_state["run"] = None
+                elif live_state.get("run") != internal_run_id:
+                    from yuxi.services.run_queue_service import get_last_run_stream_seq
+
+                    # delta 是 live-only：新 run（或连接建立）时从流末尾开始，不重放历史增量
+                    live_state["run"] = internal_run_id
+                    live_state["v1_run_id"] = v1_run_id
+                    live_state["cursor"] = await get_last_run_stream_seq(internal_run_id)
+                    live_delay = SSE_LIVE_FAST_POLL_SECONDS
+                next_durable_poll = time.monotonic() + (
+                    SSE_LIVE_POLL_SECONDS if live_state.get("run") else SSE_POLL_SECONDS
                 )
-                yield f"event: {event['type']}\ndata: {data}\nid: {event['seq']}\n\n"
-            for frame in live:
+            frames = await _live_delta_frames(live_state)
+            for frame in frames:
                 yield frame
             if time.monotonic() - last_heartbeat >= SSE_HEARTBEAT_SECONDS:
                 last_heartbeat = time.monotonic()
                 yield ": heartbeat\n\n"
-            await asyncio.sleep(SSE_LIVE_POLL_SECONDS if live_state.get("run") else SSE_POLL_SECONDS)
+            if not live_state.get("run"):
+                await asyncio.sleep(SSE_POLL_SECONDS)
+                continue
+            # 有新增量时保持最快节奏，空闲时指数退避到 PostgreSQL 轮询间隔
+            live_delay = SSE_LIVE_FAST_POLL_SECONDS if frames else min(live_delay * 2, SSE_LIVE_POLL_SECONDS)
+            await asyncio.sleep(live_delay)
 
     return StreamingResponse(
         event_stream(),
