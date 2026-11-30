@@ -313,3 +313,101 @@ async def test_repair_creates_binding_with_201(monkeypatch: pytest.MonkeyPatch):
     assert result["idempotent"] is False
     assert result["schema_version"] == "plane-account-link-repair.v1"
     assert result["sessions_backfilled"] == 0
+
+
+def _rws_body(**overrides) -> router.RWSRunBody:
+    values = {
+        "run_id": "run-http-1",
+        "token": "short-term-token-value",
+        "argv": ["/bin/sh", "-c", "cat /assets/data/a.csv"],
+    }
+    values.update(overrides)
+    return router.RWSRunBody(**values)
+
+
+@pytest.mark.parametrize(
+    ("overrides", "field"),
+    [
+        ({"run_id": "bad run"}, "run_id"),
+        ({"run_id": "../escape"}, "run_id"),
+        ({"run_id": "x" * 129}, "run_id"),
+        ({"token": "short"}, "token"),
+        ({"argv": []}, "argv"),
+        ({"argv": ["/bin/sh", ""]}, "argv"),
+        ({"timeout_s": 0}, "timeout_s"),
+        ({"timeout_s": -1}, "timeout_s"),
+        ({"timeout_s": float("inf")}, "timeout_s"),
+        ({"cwd": "/etc"}, "cwd"),
+        ({"cwd": "a/../b"}, "cwd"),
+    ],
+)
+def test_rws_body_rejects_invalid_fields(overrides, field):
+    with pytest.raises(ValidationError):
+        _rws_body(**overrides)
+
+
+def test_rws_body_normalizes_cwd_separators():
+    assert _rws_body(cwd="scripts\\run").cwd == "scripts/run"
+
+
+@pytest.mark.asyncio
+async def test_rws_run_rejects_missing_service_credential(monkeypatch: pytest.MonkeyPatch):
+    _service_config(monkeypatch)
+    with pytest.raises(HTTPException) as exc:
+        await router.plane_rws_run(_rws_body(), request=FakeRequest({}), db=FakeDb())
+    assert exc.value.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_rws_run_returns_503_when_runtime_not_configured(monkeypatch: pytest.MonkeyPatch):
+    _service_config(monkeypatch)
+    monkeypatch.setattr(router, "plane_rws_configured", lambda _config: False)
+    with pytest.raises(HTTPException) as exc:
+        await router.plane_rws_run(_rws_body(), request=FakeRequest(SERVICE_HEADER), db=FakeDb())
+    assert exc.value.status_code == 503
+
+
+@pytest.mark.asyncio
+async def test_rws_run_maps_runtime_error_to_502(monkeypatch: pytest.MonkeyPatch):
+    _service_config(monkeypatch)
+    from yuxi.services.plane_rws_runtime import PlaneRwsRuntimeError
+
+    class FailingService:
+        def __init__(self, _db):
+            pass
+
+        async def execute(self, **_kwargs):
+            raise PlaneRwsRuntimeError("Plane run binding 失效")
+
+    monkeypatch.setattr(router, "plane_rws_configured", lambda _config: True)
+    monkeypatch.setattr(router, "PlaneRwsRunService", FailingService)
+    with pytest.raises(HTTPException) as exc:
+        await router.plane_rws_run(_rws_body(), request=FakeRequest(SERVICE_HEADER), db=FakeDb())
+    assert exc.value.status_code == 502
+    assert exc.value.detail == "Plane run binding 失效"
+
+
+@pytest.mark.asyncio
+async def test_rws_run_returns_receipt_projection(monkeypatch: pytest.MonkeyPatch):
+    _service_config(monkeypatch)
+    captured = {}
+
+    class ReceiptService:
+        def __init__(self, _db):
+            pass
+
+        async def execute(self, **kwargs):
+            captured.update(kwargs)
+            return {"run_id": kwargs["run_id"], "ok": True, "content": "done"}
+
+    monkeypatch.setattr(router, "plane_rws_configured", lambda _config: True)
+    monkeypatch.setattr(router, "PlaneRwsRunService", ReceiptService)
+    result = await router.plane_rws_run(
+        _rws_body(changed_paths=["out/result.txt"], outputs={"result_path": "out/result.txt"}),
+        request=FakeRequest(SERVICE_HEADER),
+        db=FakeDb(),
+    )
+    assert result == {"run_id": "run-http-1", "ok": True, "content": "done"}
+    assert captured["token"] == "short-term-token-value"
+    assert captured["changed_paths"] == ["out/result.txt"]
+    assert captured["cwd"] == "."

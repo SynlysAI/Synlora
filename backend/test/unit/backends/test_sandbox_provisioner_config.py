@@ -100,7 +100,9 @@ def _docker_backend_with_running_container(monkeypatch, tmp_path):
     (tmp_path / "shared/user-1/workspace").mkdir(parents=True, exist_ok=True)
     (tmp_path.parent / "skill-projections/user-1").mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(backend, "_get_container", lambda _sandbox_id: None)
-    monkeypatch.setattr(backend, "_ensure_network", backend._network_name)
+    monkeypatch.setattr(
+        backend, "_ensure_network", lambda sandbox_id, **_kwargs: backend._network_name(sandbox_id)
+    )
     monkeypatch.setattr(module, "wait_for_sandbox_ready", lambda _url, timeout_seconds: True)
     return module, backend, captured
 
@@ -1412,7 +1414,9 @@ def test_docker_backend_cleans_up_sandbox_and_network_on_failure(monkeypatch, tm
     (tmp_path / "shared/user-1/workspace").mkdir(parents=True)
     (tmp_path.parent / "skill-projections/user-1").mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(backend, "_get_container", lambda _sandbox_id: created_container)
-    monkeypatch.setattr(backend, "_ensure_network", backend._network_name)
+    monkeypatch.setattr(
+        backend, "_ensure_network", lambda sandbox_id, **_kwargs: backend._network_name(sandbox_id)
+    )
     monkeypatch.setattr(backend, "_delete_network", deleted_networks.append)
     monkeypatch.setattr(module, "wait_for_sandbox_ready", lambda _url, timeout_seconds: False)
 
@@ -1692,7 +1696,7 @@ def test_docker_backend_serializes_create_and_delete_for_same_sandbox(monkeypatc
         backend.delete("sandbox-1", expected_generation="generation-1")
 
     backend._get_container = get_container
-    backend._ensure_network = lambda _sandbox_id: "yuxi-know-sandbox-sandbox-1"
+    backend._ensure_network = lambda _sandbox_id, **_kwargs: "yuxi-know-sandbox-sandbox-1"
     backend._delete_network = lambda _sandbox_id: None
     backend._is_expected_skills_mount = lambda _container, _uid: True
     backend._is_on_expected_network = lambda _container, _sandbox_id: True

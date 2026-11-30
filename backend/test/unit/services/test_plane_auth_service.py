@@ -462,3 +462,20 @@ async def test_unique_plane_username_exhaustion_raises():
     with pytest.raises(PlaneAuthError) as exc:
         await service._unique_plane_username(db, "Alice", "p1")
     assert exc.value.status_code == 500
+
+
+def test_plane_config_from_env_reads_rws_settings(monkeypatch):
+    """RWS 三项配置从环境读取；齐备判定与空白值处理一致。"""
+    from yuxi.services.plane_auth_service import PlaneConfig, plane_rws_configured
+
+    monkeypatch.setenv("PLANE_RWS_API_URL", " http://plane:3300 ")
+    monkeypatch.setenv("PLANE_RWS_RUNNER_URL", "http://rws-runner:8008")
+    monkeypatch.setenv("PLANE_RWS_RUNNER_TOKEN", "runner-token")
+
+    config = PlaneConfig.from_env()
+
+    assert config.plane_rws_api_url == "http://plane:3300"
+    assert config.plane_rws_runner_url == "http://rws-runner:8008"
+    assert config.plane_rws_runner_token == "runner-token"
+    assert plane_rws_configured(config) is True
+    assert plane_rws_configured(PlaneConfig(plane_rws_api_url="http://plane")) is False

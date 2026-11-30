@@ -34,6 +34,16 @@ def sandbox_id_for_thread(
     return digest[:12]
 
 
+def build_provisioner_client() -> ProvisionerClient:
+    """按部署环境构造 provisioner 客户端（Agent runtime 与共享执行共用同一凭证）。"""
+    provisioner_url = (os.getenv("SANDBOX_PROVISIONER_URL") or "http://sandbox-provisioner:8002").strip()
+    return ProvisionerClient(
+        provisioner_url,
+        token=sandbox_provisioner_token(),
+        delete_timeout_seconds=get_int_env("SANDBOX_PROVISIONER_DELETE_TIMEOUT_SECONDS", 120),
+    )
+
+
 def _sandbox_key(
     uid: str,
     runtime_thread_id: str,
@@ -99,13 +109,7 @@ class ProvisionerSandboxProvider:
         provider_name = (os.getenv("SANDBOX_PROVIDER") or "provisioner").strip().lower()
         if provider_name != "provisioner":
             raise ValueError("Only SANDBOX_PROVIDER=provisioner is supported.")
-        provisioner_url = (os.getenv("SANDBOX_PROVISIONER_URL") or "http://sandbox-provisioner:8002").strip()
-
-        self._client = ProvisionerClient(
-            provisioner_url,
-            token=sandbox_provisioner_token(),
-            delete_timeout_seconds=get_int_env("SANDBOX_PROVISIONER_DELETE_TIMEOUT_SECONDS", 120),
-        )
+        self._client = build_provisioner_client()
         self._lock = threading.Lock()
         # 活跃或等待中的调用者持有强引用；空闲作用域的锁自动回收。
         self._thread_locks: weakref.WeakValueDictionary[str, threading.Lock] = weakref.WeakValueDictionary()

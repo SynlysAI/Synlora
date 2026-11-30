@@ -53,19 +53,23 @@ class ProvisionerClient:
         *,
         workdir_path: str | None = None,
         inherit_env: bool = True,
+        shared_mounts: dict | None = None,
     ) -> SandboxRecord:
+        payload = {
+            "sandbox_id": sandbox_id,
+            "thread_id": thread_id,
+            "workdir_path": workdir_path,
+            "uid": uid,
+            "env": env or {},
+            "inherit_env": inherit_env,
+        }
+        if shared_mounts is not None:
+            payload["shared_mounts"] = shared_mounts
         response = self._request(
             "POST",
             "/api/sandboxes",
             timeout=self._create_timeout,
-            json={
-                "sandbox_id": sandbox_id,
-                "thread_id": thread_id,
-                "workdir_path": workdir_path,
-                "uid": uid,
-                "env": env or {},
-                "inherit_env": inherit_env,
-            },
+            json=payload,
         )
         if response.status_code >= 400:
             raise RuntimeError(f"failed to create sandbox {sandbox_id}: {response.status_code} {response.text}")
