@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -73,6 +74,9 @@ class FakeEvents:
     async def source_exists(self, _thread_id, source_key):
         return any(row.source_key == source_key for row in self.rows)
 
+    async def projected_tool_call_ids(self, _thread_id, _run_id):
+        return {row.payload["tool_call"]["id"] for row in self.rows if row.event_type == "tool/call"}
+
     async def events_after(self, _thread_id, after_seq, limit=500):
         return [row for row in self.rows if row.seq > after_seq][:limit]
 
@@ -143,13 +147,19 @@ async def test_projection_converts_full_lifecycle(monkeypatch):
     db = FakeDb(
         results=[
             "run-internal",
-            [],
             SimpleNamespace(status="completed", output_message_id=11),
             SimpleNamespace(id=9, content="最终回复"),
         ]
     )
     db.results.append(
-        [SimpleNamespace(id=88, content="工具输出", extra_metadata={"tool_name": "web_search", "tool_call_id": "tc1"})]
+        [
+            SimpleNamespace(
+                id=88,
+                content="工具输出",
+                execution_status="completed",
+                extra_metadata={"tool_name": "web_search", "tool_call_id": "tc1"},
+            )
+        ]
     )
     svc = _make_service(db, [_mapping()])
     redis = FakeRedis()
@@ -165,6 +175,7 @@ async def test_projection_converts_full_lifecycle(monkeypatch):
     assert types == ["assistant/message", "tool/result", "turn/end"]
     assert svc.events.rows[0].payload["content"] == "最终回复"
     assert svc.events.rows[1].payload["name"] == "web_search"
+    assert svc.events.rows[1].payload["ok"] is True
     assert redis.store["plane:proj:run-internal"] == "1-end"
 
 
@@ -509,10 +520,16 @@ async def test_projection_duplicate_end_envelope_projects_once(monkeypatch):
     db = FakeDb(
         results=[
             "run-internal",
-            [],
             SimpleNamespace(status="completed", output_message_id=11),
             SimpleNamespace(id=9, content="回复"),
-            [SimpleNamespace(id=77, content="ls 输出", extra_metadata={"tool_name": "execute"})],
+            [
+                SimpleNamespace(
+                    id=77,
+                    content="ls 输出",
+                    execution_status="completed",
+                    extra_metadata={"tool_name": "execute"},
+                )
+            ],
         ]
     )
     svc = _make_service(db, [_mapping()])
@@ -539,10 +556,15 @@ async def test_projection_emits_tool_call_started_events(monkeypatch):
         "response": None,
         "thread_id": "t1",
         "status": "loading",
-            "stream_event": {
-                "type": "tool_call", "message_id": "m1", "tool_call_id": "tc-1", "name": "ls",
-                "args": {"path": "/tmp"}, "index": 0,
-            },    }
+        "stream_event": {
+            "type": "tool_call",
+            "message_id": "m1",
+            "tool_call_id": "tc-1",
+            "name": "ls",
+            "args": {"path": "/tmp"},
+            "index": 0,
+        },
+    }
     import json as json_mod
 
     items_form = _envelope("messages", {"items": [json_mod.dumps(chunk)]})
@@ -554,3 +576,159 @@ async def test_projection_emits_tool_call_started_events(monkeypatch):
     assert len(calls) == 2
     assert calls[0].payload["tool_call"] == {"name": "ls", "id": "tc-1", "arguments": {"path": "/tmp"}}
     assert calls[0].source_key.endswith(":call:tc-1")
+
+
+def _tool_call_chunk(call_id: str) -> dict:
+    return {
+        "request_id": "r",
+        "response": "",
+        "thread_id": "t1",
+        "status": "loading",
+        "stream_event": {
+            "type": "tool_call",
+            "message_id": "m1",
+            "tool_call_id": call_id,
+            "name": "ls",
+            "args": {},
+            "index": 0,
+        },
+    }
+
+
+def _tool_message(message_id: int, call_id: str, *, content: str = "输出", execution_status: str = "completed"):
+    return SimpleNamespace(
+        id=message_id,
+        content=content,
+        execution_status=execution_status,
+        extra_metadata={"tool_name": "ls", "tool_call_id": call_id},
+    )
+
+
+@pytest.mark.asyncio
+async def test_projection_emits_tool_call_before_pending_tool_result(monkeypatch):
+    """调用信标与结果消息在同一轮同时可见时，tool/call 必须先于它的 tool/result。"""
+    plane_failure = '{"ok": false, "error": "Plane MCP 工具 ls 执行失败: not_found"}'
+    # run 事件流先消费，再读工具结果：第 2 次 execute 是工具结果查询
+    db = FakeDb(results=["run-internal", [_tool_message(51, "tc-1", content=plane_failure)]])
+    svc = _make_service(db, [_mapping()])
+    monkeypatch.setattr(service, "get_async_redis_client", lambda: _async(FakeRedis()))
+    events = [_envelope("messages", {"chunk": _tool_call_chunk("tc-1")})]
+    monkeypatch.setattr(service, "list_run_stream_events", lambda *a, **k: _async_return(events))
+    await svc.project_pending_events("t1")
+
+    assert [row.event_type for row in svc.events.rows] == ["tool/call", "tool/result"]
+    assert svc.events.rows[1].payload["ok"] is False
+    assert svc.events.rows[1].payload["error"] == "Plane MCP 工具 ls 执行失败: not_found"
+
+
+@pytest.mark.asyncio
+async def test_projection_holds_tool_result_until_its_call_is_projected(monkeypatch):
+    """调用尚未投影时结果不落库、水位不前进；调用出现后下一轮补上，仍是先调用后结果。"""
+    redis = FakeRedis()
+    redis.store["plane:proj:tools:run-internal"] = "40"
+    monkeypatch.setattr(service, "get_async_redis_client", lambda: _async(redis))
+    svc = _make_service(FakeDb(results=["run-internal", [_tool_message(51, "tc-1")]]), [_mapping()])
+    monkeypatch.setattr(service, "list_run_stream_events", lambda *a, **k: _async_return([]))
+    await svc.project_pending_events("t1")
+
+    assert svc.events.rows == []
+    assert int(redis.store["plane:proj:tools:run-internal"]) == 40  # 水位没有前进
+
+    svc2 = _make_service(FakeDb(results=["run-internal", [_tool_message(51, "tc-1")]]), [_mapping()])
+    svc2.events = svc.events
+    call_pending = [_envelope("messages", {"chunk": _tool_call_chunk("tc-1")})]
+    monkeypatch.setattr(service, "list_run_stream_events", lambda *a, **k: _async_return(call_pending))
+    await svc2.project_pending_events("t1")
+
+    assert [row.event_type for row in svc.events.rows] == ["tool/call", "tool/result"]
+    assert redis.store["plane:proj:tools:run-internal"] == 51
+
+
+@pytest.mark.asyncio
+async def test_projection_marks_failed_tool_results_at_run_end(monkeypatch):
+    """ToolMessage 失败态与 Plane MCP 失败信封都投影为 ok=false 并带 error，成功结果保持 ok=true。"""
+    plane_failure = '{"ok": false, "error": "Plane MCP 工具 plane_list_tasks 执行失败: invalid_arguments"}'
+    db = FakeDb(
+        results=[
+            "run-internal",
+            SimpleNamespace(status="completed", output_message_id=11),
+            SimpleNamespace(id=9, content="回复"),
+            [
+                _tool_message(61, "tc-failed", content="Error: exit 1", execution_status="failed"),
+                _tool_message(62, "tc-plane", content=plane_failure),
+                _tool_message(63, "tc-ok", content="ok 输出"),
+                _tool_message(64, "tc-running", content="", execution_status="running"),
+            ],
+        ]
+    )
+    svc = _make_service(db, [_mapping()])
+    monkeypatch.setattr(service, "get_async_redis_client", lambda: _async(FakeRedis()))
+    monkeypatch.setattr(
+        service, "list_run_stream_events", lambda *a, **k: _async_return([_envelope("end", {"status": "completed"})])
+    )
+    await svc.project_pending_events("t1")
+
+    results = {row.payload["tool_call_id"]: row.payload for row in svc.events.rows if row.event_type == "tool/result"}
+    assert results["tc-failed"]["ok"] is False
+    assert results["tc-failed"]["error"] == "Error: exit 1"
+    assert results["tc-plane"]["ok"] is False
+    assert results["tc-plane"]["error"] == "Plane MCP 工具 plane_list_tasks 执行失败: invalid_arguments"
+    assert results["tc-ok"]["ok"] is True
+    assert "error" not in results["tc-ok"]
+    assert "tc-running" not in results  # 还在执行的工具没有结果
+
+
+@pytest.mark.asyncio
+async def test_projection_emits_finished_tool_results_before_turn_aborted(monkeypatch):
+    """失败或取消的 run 先补齐已结束的工具结果再收尾；未结束的工具不产生结果。"""
+    db = FakeDb(
+        results=[
+            "run-internal",
+            [
+                _tool_message(61, "tc-done", content="完成"),
+                _tool_message(62, "tc-running", content="", execution_status="running"),
+                _tool_message(63, "tc-err", content="Error: exit 1", execution_status="failed"),
+            ],
+        ]
+    )
+    svc = _make_service(db, [_mapping()])
+    monkeypatch.setattr(service, "get_async_redis_client", lambda: _async(FakeRedis()))
+    aborted = [_envelope("end", {"status": "cancelled"})]
+    monkeypatch.setattr(service, "list_run_stream_events", lambda *a, **k: _async_return(aborted))
+    await svc.project_pending_events("t1")
+
+    assert [(row.event_type, row.payload.get("tool_call_id")) for row in svc.events.rows] == [
+        ("tool/result", "tc-done"),
+        ("tool/result", "tc-err"),
+        ("turn/aborted", None),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_projection_waits_for_running_tool_before_its_result(monkeypatch):
+    """还在执行的工具行不是结果：不投影、水位停在它前面，后面的结果一并等待；结束后按顺序补投影。"""
+    redis = FakeRedis()
+    redis.store["plane:proj:tools:run-internal"] = "40"
+    monkeypatch.setattr(service, "get_async_redis_client", lambda: _async(redis))
+    running_rows = [_tool_message(51, "tc-1", content="", execution_status="running"), _tool_message(52, "tc-2")]
+    svc = _make_service(FakeDb(results=["run-internal", running_rows]), [_mapping()])
+    calls = [
+        _envelope("messages", {"items": [json.dumps(_tool_call_chunk("tc-1")), json.dumps(_tool_call_chunk("tc-2"))]})
+    ]
+    monkeypatch.setattr(service, "list_run_stream_events", lambda *a, **k: _async_return(calls))
+    await svc.project_pending_events("t1")
+
+    assert [row.event_type for row in svc.events.rows] == ["tool/call", "tool/call"]
+    assert int(redis.store["plane:proj:tools:run-internal"]) == 40  # 水位没有越过运行中的工具
+
+    finished_rows = [_tool_message(51, "tc-1", content="慢工具输出"), _tool_message(52, "tc-2", content="快工具输出")]
+    svc2 = _make_service(FakeDb(results=["run-internal", finished_rows]), [_mapping()])
+    svc2.events = svc.events
+    monkeypatch.setattr(service, "list_run_stream_events", lambda *a, **k: _async_return([]))
+    await svc2.project_pending_events("t1")
+
+    assert [(row.payload.get("tool_call_id"), row.payload.get("content")) for row in svc.events.rows[2:]] == [
+        ("tc-1", "慢工具输出"),
+        ("tc-2", "快工具输出"),
+    ]
+    assert redis.store["plane:proj:tools:run-internal"] == 52

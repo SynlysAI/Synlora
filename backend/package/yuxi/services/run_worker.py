@@ -66,7 +66,8 @@ from yuxi.utils.datetime_utils import utc_now_naive
 from yuxi.utils.logging_config import logger
 from yuxi.utils.thread_utils import extract_thread_id
 
-LOADING_FLUSH_INTERVAL_MS = 100
+# 增量攒批间隔上限；订阅 Run 事件流的消费方按它看到文字跳出，再大会成段出现
+LOADING_FLUSH_INTERVAL_MS = 40
 LOADING_FLUSH_MAX_CHARS = 512
 RUN_CANCEL_POLL_SECONDS = 0.2
 RUN_DURABLE_CANCEL_POLL_SECONDS = 1.0

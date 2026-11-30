@@ -31,7 +31,7 @@ Agent Context v3、工作区会话、RWS 共享执行、审批）。现在要用
 2. **v1 Sessions 兼容层（已实现）**：`/api/v1/sessions` 全家（创建/列表/
    PATCH/DELETE）、`POST .../runs`（202 同步返回稳定 run id + `external_run_id`
    幂等对账）、`GET .../runs`、`GET .../events`（durable 回放）、
-   `GET .../events/stream`（会话级 SSE：durable 轮询 + 15s 心跳 + 30 分钟上限）、
+   `GET .../events/stream`（会话级 SSE：durable 轮询 + 增量快轮询，15s 心跳 + 30 分钟上限）、
    `POST /v1/runs/{id}/cancel|answer`（审批桥）；`plane_compat_runs` 映射表与
    `plane_session_events` durable 事件表（schema v11）；research context
    token 回验（v2/v3）与 plane_mcp/plane_meta 边界校验；api 侧后台投影循环
@@ -40,7 +40,8 @@ Agent Context v3、工作区会话、RWS 共享执行、审批）。现在要用
    "data, not instructions" 段注入 system prompt（`render_plane_runtime_prompt`，
    12k/4k 截断、资源索引 40 项）；`pum_` 统一 MCP 客户端（`plane_mcp_client`，
    JSON-RPC、cursor 分页、SSE/JSON 双响应封装、只读前缀过滤、会话级 Redis
-   凭证 TTL 90min 不落库）；实时瞬态事件（llm/delta）投影未做。RWS 共享执行
+   凭证 TTL 90min 不落库）；实时瞬态事件（llm/delta）经会话 SSE 转发、不落
+   durable 事件。RWS 共享执行
    见后续提案 [2026-11-23-plane-rws-shared-execution](./2026-11-23-plane-rws-shared-execution.md)。
 
 ### 实现方案（切片 1）
@@ -139,8 +140,10 @@ Agent Context v3、工作区会话、RWS 共享执行、审批）。现在要用
   `YUXI_INSTANCE_ID` 派生，开发环境该值随进程漂移会导致 Plane 侧绑定失配；
   接入 Plane 的部署必须在 .env 中显式设置。
 - **切片 2 已知偏差**：同会话并发提交按老平台口径 429（yuxi reject 策略，
-  不排队）；提问中断不可 cancel（仅可 answer，409）；瞬态 llm/delta 不投影
-  （老平台亦不落盘）；tool/result 与最终回复在终态批量投影（非逐事件实时）；
+  不排队）；提问中断不可 cancel（仅可 answer，409）；瞬态 llm/delta 不落
+  durable 事件（老平台亦不落盘），经会话 SSE 实时转发；tool/result 逐事件
+  投影，最终回复在终态投影；事件顺序与增量转发节奏见
+  [Plane 兼容事件投影保序与增量转发节奏](../implemented/2026-11-30-plane-compat-event-order-and-stream-cadence.md)；
   issuer 归一化不保留 path 前缀（当前部署无 path 前缀，切片 3 再对齐）；
   审批等待中的 run 被 cancel 时以拒绝工具收尾（run 继续完成而非中止）；
   门户免登已实现——yuxi 前端在路由守卫消费 `#token=` 委托令牌（一次性、
