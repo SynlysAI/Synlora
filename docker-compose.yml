@@ -234,6 +234,14 @@ services:
         target: /app/skill-projections
       - ./docker/sandbox_provisioner/app.py:/app/app.py:ro
       - ${SANDBOX_ENV_FILE:-./docker/sandbox_provisioner/sandbox.env}:/app/sandbox.env:ro
+      # Plane RWS 共享执行（可选）：Runner 数据根只读挂入供目录校验；未配置时挂空设备
+      # 保持声明存在，共享挂载请求被显式拒绝。
+      - type: bind
+        source: ${SANDBOX_SHARED_ROOT_HOST_PATH:-/dev/null}
+        target: /app/shared-root
+        read_only: true
+        bind:
+          create_host_path: false
       - /var/run/docker.sock:/var/run/docker.sock
     ports:
       - "127.0.0.1:${YUXI_SANDBOX_PORT:-8002}:8002"
@@ -272,6 +280,7 @@ services:
       - DOCKER_SUBNET_PREFIX=${SANDBOX_DOCKER_SUBNET_PREFIX:-28}
       - DOCKER_USER_DATA_HOST_PATH=${SANDBOX_DOCKER_USER_DATA_HOST_PATH:-}
       - DOCKER_SKILL_PROJECTIONS_HOST_PATH=${SANDBOX_DOCKER_SKILL_PROJECTIONS_HOST_PATH:-}
+      - DOCKER_SHARED_ROOT_HOST_PATH=${SANDBOX_SHARED_ROOT_HOST_PATH:-}
       - DOCKER_SANDBOX_PREFIX=${SANDBOX_DOCKER_SANDBOX_PREFIX:-${COMPOSE_PROJECT_NAME:-yuxi}-sandbox}
       # Kubernetes backend only
       - K8S_NAMESPACE=${SANDBOX_K8S_NAMESPACE:-yuxi-know}

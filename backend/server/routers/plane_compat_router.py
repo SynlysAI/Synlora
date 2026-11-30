@@ -9,7 +9,10 @@ deployment_id、个人令牌校验、OpenEVA 账号联邦登录、委托令牌�
 import asyncio
 import hmac
 import json
+import re
 import time
+from pathlib import PurePosixPath
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -27,6 +30,7 @@ from yuxi.services.plane_auth_service import (
     plane_authenticate,
     plane_claims_from_payload,
     plane_config,
+    plane_rws_configured,
     repair_account_link,
     resolve_plane_delegated_user,
     resolve_plane_login_user,
@@ -40,12 +44,15 @@ from yuxi.services.plane_context_service import (
     validate_research_context,
 )
 from yuxi.services.plane_session_compat_service import PlaneSessionCompatService
+from yuxi.services.plane_rws_runtime import PlaneRwsRunService, PlaneRwsRuntimeError
 from yuxi.storage.postgres.models_business import User
 from yuxi.utils.auth_utils import AuthUtils
 from yuxi.utils.logging_config import logger
 
 DELEGATED_AUTH_SCHEMA = "plane-delegated-auth.v1"
 ACCOUNT_LINK_REPAIR_SCHEMA = "plane-account-link-repair.v1"
+# 与 Plane 侧 WorkspaceAgentRun 的 run_id 契约一致（apps/api/plane/research/services/workspaces/agent_runs.py）
+PLANE_RWS_RUN_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 
 plane_compat = APIRouter(tags=["plane-compat"])
 
@@ -551,20 +558,55 @@ async def plane_answer_run(
 
 
 class RWSRunBody(BaseModel):
-    """Plane RWS 共享执行请求体（运行时就绪前仅做契约占位）。"""
+    """Plane RWS 共享执行请求体（run_id 为 Plane 签发的 WorkspaceAgentRun 标识）。"""
 
     run_id: str = Field(min_length=1, max_length=128)
     token: str = Field(min_length=16)
-    argv: list[str] = Field(min_length=1)
+    argv: list[Annotated[str, Field(min_length=1)]] = Field(min_length=1)
     cwd: str = "."
-    timeout_s: float = 1800.0
+    timeout_s: float = Field(default=1800.0, gt=0, allow_inf_nan=False)
     changed_paths: list[str] | None = None
     outputs: dict | None = None
     request_id: str | None = None
 
+    @field_validator("run_id")
+    @classmethod
+    def _validate_run_id(cls, value: str) -> str:
+        if not PLANE_RWS_RUN_ID_PATTERN.fullmatch(value):
+            raise ValueError("run_id 必须是 Plane 契约允许的 run 标识")
+        return value
+
+    @field_validator("cwd")
+    @classmethod
+    def _validate_cwd(cls, value: str) -> str:
+        text = (value or ".").replace("\\", "/") or "."
+        pure = PurePosixPath(text)
+        if pure.is_absolute() or any(part in {"", ".."} for part in pure.parts):
+            raise ValueError("cwd 必须是工作区内的相对路径")
+        return pure.as_posix()
+
 
 @plane_compat.post("/v1/research/rws-runs")
-async def plane_rws_run(body: RWSRunBody, request: Request) -> dict:
-    """Plane RWS 共享工作区执行（仅服务凭证；未配置时按老平台口径 503）。"""
+async def plane_rws_run(
+    body: RWSRunBody,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    """以 Plane 服务凭证触发一次共享 Workspace 执行并返回运行回执。"""
     _require_service_token(request)
-    raise HTTPException(503, "Plane RWS 运行时未配置")
+    if not plane_rws_configured(plane_config):
+        raise HTTPException(503, "Plane RWS 运行时未配置")
+    service = PlaneRwsRunService(db)
+    try:
+        return await service.execute(
+            run_id=body.run_id,
+            token=body.token,
+            argv=body.argv,
+            cwd=body.cwd,
+            timeout_s=body.timeout_s,
+            changed_paths=body.changed_paths,
+            outputs=body.outputs,
+            request_id=body.request_id or "",
+        )
+    except PlaneRwsRuntimeError as exc:
+        raise HTTPException(502, str(exc)) from exc

@@ -23,7 +23,7 @@ from yuxi.utils import logger
 from yuxi.utils.singleton import SingletonMeta
 
 AGENT_RUN_TERMINAL_STATUS_SQL = ", ".join(f"'{status}'" for status in AGENT_RUN_TERMINAL_STATUSES)
-BUSINESS_SCHEMA_VERSION = 12
+BUSINESS_SCHEMA_VERSION = 13
 KNOWLEDGE_SCHEMA_VERSION = 2
 SCHEMA_VERSION_TABLE = "yuxi_schema_migrations"
 AGENT_RUN_LEASE_SCHEMA_STATEMENTS = (
@@ -169,6 +169,26 @@ PLANE_SESSION_COMPAT_SCHEMA_STATEMENTS = (
         "CREATE UNIQUE INDEX IF NOT EXISTS uq_plane_session_events_thread_source "
         "ON plane_session_events(thread_id, source_key) WHERE source_key IS NOT NULL"
     ),
+)
+PLANE_RWS_SCHEMA_STATEMENTS = (
+    """
+    CREATE TABLE IF NOT EXISTS plane_rws_runs (
+        run_id VARCHAR(128) PRIMARY KEY,
+        study_id VARCHAR(64) NOT NULL DEFAULT '',
+        working_copy_id VARCHAR(64) NOT NULL DEFAULT '',
+        grant_id VARCHAR(160) NOT NULL DEFAULT '',
+        branch VARCHAR(255) NOT NULL DEFAULT '',
+        execution_workspace TEXT NOT NULL DEFAULT '',
+        execution_assets TEXT NOT NULL DEFAULT '',
+        ok BOOLEAN NOT NULL DEFAULT FALSE,
+        content TEXT NOT NULL DEFAULT '',
+        changed_paths JSONB NOT NULL DEFAULT '[]'::jsonb,
+        outputs JSONB NOT NULL DEFAULT '{}'::jsonb,
+        plane_receipt JSONB NOT NULL DEFAULT '{}'::jsonb,
+        created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW(),
+        updated_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW()
+    )
+    """,
 )
 WORKDIR_PATH_SCHEMA_STATEMENTS = (
     f"""
@@ -592,11 +612,13 @@ class PostgresManager(metaclass=SingletonMeta):
             )
             if version == BUSINESS_SCHEMA_VERSION:
                 return
-            if version not in (None, 9, 10, 11):
+            if version not in (None, 9, 10, 11, 12):
                 raise RuntimeError(f"Unsupported business schema version: {version}")
             for statement in PLANE_COMPAT_SCHEMA_STATEMENTS:
                 await conn.execute(text(statement))
             for statement in PLANE_SESSION_COMPAT_SCHEMA_STATEMENTS:
+                await conn.execute(text(statement))
+            for statement in PLANE_RWS_SCHEMA_STATEMENTS:
                 await conn.execute(text(statement))
             await conn.execute(
                 text(f"""

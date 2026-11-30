@@ -52,12 +52,15 @@ _USERNAME_SAFE_RE = re.compile(r"[^0-9A-Za-z._-]+")
 
 @dataclass(frozen=True)
 class PlaneConfig:
-    """Plane 集成配置（本切片仅含联邦登录所需项）。"""
+    """Plane 集成配置（联邦登录与 RWS 共享执行）。"""
 
     plane_base_url: str = ""
     plane_auth_base_url: str = ""
     plane_allowed_issuers: str = ""
     plane_service_token: str = ""
+    plane_rws_api_url: str = ""
+    plane_rws_runner_url: str = ""
+    plane_rws_runner_token: str = ""
     plane_request_timeout_seconds: float = 3.0
     plane_default_department: str = "OpenEVA用户"
     plane_default_approval_mode: str = "always_allow"
@@ -74,6 +77,9 @@ class PlaneConfig:
             plane_auth_base_url=_env("PLANE_AUTH_BASE_URL"),
             plane_allowed_issuers=_env("PLANE_ALLOWED_ISSUERS"),
             plane_service_token=_env("PLANE_SERVICE_TOKEN"),
+            plane_rws_api_url=_env("PLANE_RWS_API_URL"),
+            plane_rws_runner_url=_env("PLANE_RWS_RUNNER_URL"),
+            plane_rws_runner_token=_env("PLANE_RWS_RUNNER_TOKEN"),
             plane_request_timeout_seconds=float(os.environ.get("PLANE_REQUEST_TIMEOUT_SECONDS", "3.0") or "3.0"),
             plane_default_department=_env("PLANE_DEFAULT_DEPARTMENT", "OpenEVA用户"),
             plane_default_approval_mode=_env("PLANE_DEFAULT_APPROVAL_MODE", "always_allow"),
@@ -81,6 +87,11 @@ class PlaneConfig:
 
 
 plane_config = PlaneConfig.from_env()
+
+
+def plane_rws_configured(config: PlaneConfig) -> bool:
+    """RWS 共享执行三项配置（Plane API、Runner 地址与服务凭证）齐备才可执行。"""
+    return bool(config.plane_rws_api_url and config.plane_rws_runner_url and config.plane_rws_runner_token)
 
 
 def get_plane_deployment_id() -> str:

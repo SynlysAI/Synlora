@@ -79,6 +79,14 @@ PERSISTENT_SANDBOX_MOUNT_ROOTS = (
     "/home/gem/user-data",
     "/home/gem/projects",
 )
+# 共享执行 Sandbox 只持有两个宿主目录：WorkingCopy 读写挂载与只读资产挂载。
+SHARED_WORKSPACE_MOUNT_PATH = "/workspace"
+SHARED_ASSETS_MOUNT_PATH = "/assets"
+# 宿主允许根（DOCKER_SHARED_ROOT_HOST_PATH）在本容器内的只读视图，仅用于校验目录。
+SHARED_MOUNT_ROOT_CONTAINER_PATH = Path("/app/shared-root")
+STORAGE_MODE_PERSISTENT = "persistent"
+STORAGE_MODE_EPHEMERAL = "ephemeral"
+STORAGE_MODE_SHARED = "shared"
 SANDBOX_READY_INITIAL_DELAY_SECONDS = 0.05
 SANDBOX_READY_MAX_DELAY_SECONDS = 1.0
 SANDBOX_READY_BACKOFF_MULTIPLIER = 2.0
@@ -92,6 +100,24 @@ def _is_persistent_sandbox_mount_path(path: str) -> bool:
         path == root or path.startswith(f"{root}/")
         for root in PERSISTENT_SANDBOX_MOUNT_ROOTS
     )
+
+
+def normalize_shared_mount_path(value: str, root: str) -> tuple[str, tuple[str, ...]]:
+    """校验共享挂载宿主路径位于允许根之内，返回宿主路径与其在根下的相对分量。"""
+    raw = str(value or "")
+    pure = PurePosixPath(raw)
+    if (
+        not pure.is_absolute()
+        or "\\" in raw
+        or any(ord(char) < 32 or ord(char) == 127 for char in raw)
+        or any(part in {"", ".", ".."} for part in raw.split("/")[1:])
+        or pure.as_posix() != raw
+    ):
+        raise ValueError("shared mount path must be a normalized absolute POSIX path")
+    prefix = root.rstrip("/") + "/"
+    if not raw.startswith(prefix):
+        raise ValueError("shared mount path is outside the configured shared mount root")
+    return raw, tuple(raw[len(prefix) :].split("/"))
 
 
 def canonical_backend_name(backend: str) -> str:
@@ -373,6 +399,13 @@ def sandbox_proxy_url(sandbox_id: str) -> str:
     return f"{public_url}/api/sandboxes/{sandbox_id}/proxy"
 
 
+class SharedMountsRequest(BaseModel):
+    """共享执行的宿主目录：WorkingCopy 读写挂到 /workspace，资产只读挂到 /assets。"""
+
+    workspace_path: str
+    assets_path: str
+
+
 class CreateSandboxRequest(BaseModel):
     sandbox_id: str
     thread_id: str
@@ -380,6 +413,7 @@ class CreateSandboxRequest(BaseModel):
     uid: str
     env: dict[str, str] = Field(default_factory=dict)
     inherit_env: bool = True
+    shared_mounts: SharedMountsRequest | None = None
 
 
 class SandboxResponse(BaseModel):
@@ -519,11 +553,13 @@ class MemoryProvisionerBackend:
         *,
         workdir_path: str | None = None,
         inherit_env: bool = True,
+        shared_mounts: SharedMountsRequest | None = None,
     ) -> SandboxRecord:
         _ = thread_id
         _ = uid
         _ = env
         _ = inherit_env
+        _ = shared_mounts  # 仅 docker backend 支持共享挂载，HTTP 层已拒绝其他 backend
         normalized_workdir_path = (
             normalize_workdir_path(workdir_path) if workdir_path else None
         )
@@ -652,6 +688,13 @@ class LocalContainerProvisionerBackend:
         self._skill_projections_host_path = self._normalize_host_bind_path(
             self._skill_projections_host_path
         )
+        # 共享挂载为可选能力：未配置允许根时请求方显式被拒绝。
+        configured_shared_root = os.getenv("DOCKER_SHARED_ROOT_HOST_PATH", "").strip()
+        self._shared_root_host_path = (
+            self._normalize_host_bind_path(configured_shared_root).rstrip("/")
+            if configured_shared_root
+            else None
+        )
 
     @staticmethod
     def _normalize_host_bind_path(path_value: str | None) -> str:
@@ -722,8 +765,8 @@ class LocalContainerProvisionerBackend:
     @staticmethod
     def _validate_directory_without_symlinks(
         root: Path, parts: tuple[str, ...], *, label: str
-    ) -> None:
-        """从已挂载根逐层打开既有目录，并拒绝任意 symlink 组件。"""
+    ) -> tuple[int, int]:
+        """从已挂载根逐层打开既有目录，拒绝任意 symlink 组件，并返回目录属主 (uid, gid)。"""
         directory_fd = None
         try:
             directory_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -735,6 +778,7 @@ class LocalContainerProvisionerBackend:
                 )
                 os.close(directory_fd)
                 directory_fd = child_fd
+            stat_result = os.fstat(directory_fd)
         except OSError as exc:
             raise ValueError(
                 f"{label} must reference an existing directory without symlinks"
@@ -742,6 +786,7 @@ class LocalContainerProvisionerBackend:
         finally:
             if directory_fd is not None:
                 os.close(directory_fd)
+        return stat_result.st_uid, stat_result.st_gid
 
     def _is_expected_skills_mount(self, container, uid: str) -> bool:
         expected_source = str(self._user_skills_host_path(uid))
@@ -786,6 +831,51 @@ class LocalContainerProvisionerBackend:
             if _is_persistent_sandbox_mount_path(destination):
                 return False
         return True
+
+    @staticmethod
+    def _has_expected_shared_mounts(container, shared: dict) -> bool:
+        """共享执行 Sandbox 只能持有请求指定的 WorkingCopy 与只读资产两个宿主挂载。"""
+        expected = {
+            SHARED_WORKSPACE_MOUNT_PATH: (shared["workspace"], True),
+            SHARED_ASSETS_MOUNT_PATH: (shared["assets"], False),
+        }
+        seen = set()
+        for mount in container.attrs.get("Mounts") or []:
+            destination = str((mount.get("Destination") or "").rstrip("/"))
+            if destination in expected:
+                source = str((mount.get("Source") or "").rstrip("/"))
+                if expected[destination] != (source, mount.get("RW") is True):
+                    return False
+                seen.add(destination)
+            elif _is_persistent_sandbox_mount_path(destination):
+                return False
+        return seen == set(expected)
+
+    def _resolve_shared_mounts(self, request: SharedMountsRequest) -> dict:
+        """校验共享挂载宿主路径，解析为 Docker bind 来源与 WorkingCopy 属主。"""
+        if not self._shared_root_host_path:
+            raise ValueError("shared mount root is not configured")
+        if not SHARED_MOUNT_ROOT_CONTAINER_PATH.is_dir():
+            raise ValueError("shared mount root is not mounted into the provisioner")
+        workspace, workspace_parts = normalize_shared_mount_path(
+            request.workspace_path, self._shared_root_host_path
+        )
+        assets, assets_parts = normalize_shared_mount_path(
+            request.assets_path, self._shared_root_host_path
+        )
+        if workspace == assets:
+            raise ValueError("shared workspace and assets paths must differ")
+        owner = self._validate_directory_without_symlinks(
+            SHARED_MOUNT_ROOT_CONTAINER_PATH,
+            workspace_parts,
+            label="shared workspace",
+        )
+        self._validate_directory_without_symlinks(
+            SHARED_MOUNT_ROOT_CONTAINER_PATH,
+            assets_parts,
+            label="shared assets",
+        )
+        return {"workspace": workspace, "assets": assets, "owner": owner}
 
     def _resolve_host_paths(self) -> None:
         if self._user_data_host_path and self._skill_projections_host_path:
@@ -882,7 +972,9 @@ class LocalContainerProvisionerBackend:
         message = str(exc).lower()
         return "overlap" in message or "already allocated" in message
 
-    def _create_network(self, network_name: str, sandbox_id: str):
+    def _create_network(
+        self, network_name: str, sandbox_id: str, *, internal: bool = False
+    ):
         """创建 Sandbox 网络，并在跨进程子网竞争时重新选择。"""
         labels = {
             "managed-by": "yuxi-sandbox-provisioner",
@@ -893,6 +985,7 @@ class LocalContainerProvisionerBackend:
                 network_name,
                 driver="bridge",
                 labels=labels,
+                internal=internal,
             )
 
         attempted: set[ipaddress.IPv4Network] = set()
@@ -907,13 +1000,14 @@ class LocalContainerProvisionerBackend:
                     driver="bridge",
                     labels=labels,
                     ipam=ipam,
+                    internal=internal,
                 )
             except Exception as exc:
                 if not self._is_subnet_allocation_conflict(exc):
                     raise
                 attempted.add(subnet)
 
-    def _ensure_network(self, sandbox_id: str) -> str:
+    def _ensure_network(self, sandbox_id: str, *, internal: bool = False) -> str:
         from docker.errors import NotFound
 
         network_name = self._network_name(sandbox_id)
@@ -926,12 +1020,18 @@ class LocalContainerProvisionerBackend:
                 try:
                     network = self._client.networks.get(network_name)
                 except NotFound:
-                    network = self._create_network(network_name, sandbox_id)
+                    network = self._create_network(
+                        network_name, sandbox_id, internal=internal
+                    )
 
         network.reload()
         if not self._has_expected_network_ownership(network, sandbox_id):
             raise RuntimeError(
                 f"sandbox network {network_name} has unexpected ownership"
+            )
+        if bool(network.attrs.get("Internal")) != internal:
+            raise RuntimeError(
+                f"sandbox network {network_name} does not match its storage mode"
             )
 
         containers = network.attrs.get("Containers") or {}
@@ -992,6 +1092,7 @@ class LocalContainerProvisionerBackend:
         *,
         workdir_path: str | None = None,
         inherit_env: bool = True,
+        shared_mounts: SharedMountsRequest | None = None,
     ) -> SandboxRecord:
         with self._sandbox_lock(sandbox_id):
             safe_thread_id = self._validate_thread_id(thread_id)
@@ -999,7 +1100,24 @@ class LocalContainerProvisionerBackend:
             safe_workdir_path = (
                 normalize_workdir_path(workdir_path) if workdir_path else None
             )
-            ephemeral_storage = not inherit_env and safe_workdir_path is None
+            if shared_mounts is not None and (inherit_env or safe_workdir_path):
+                raise ValueError(
+                    "shared mounts cannot be combined with user storage"
+                )
+            shared_execution = (
+                self._resolve_shared_mounts(shared_mounts)
+                if shared_mounts is not None
+                else None
+            )
+            # 三种互斥的存储形态：persistent=User Data+Skill 持久卷；ephemeral=无持久卷；
+            # shared=仅共享执行的两个宿主目录（断网）。
+            if shared_execution is not None:
+                storage_mode = STORAGE_MODE_SHARED
+            elif not inherit_env and safe_workdir_path is None:
+                storage_mode = STORAGE_MODE_EPHEMERAL
+            else:
+                storage_mode = STORAGE_MODE_PERSISTENT
+            user_storage = storage_mode == STORAGE_MODE_PERSISTENT
             existing = self._get_container(sandbox_id)
             if existing is not None:
                 existing.reload()
@@ -1015,46 +1133,43 @@ class LocalContainerProvisionerBackend:
                     raise ValueError(
                         "sandbox workdir identity does not match existing generation"
                     )
-                existing_ephemeral = labels.get("storage-mode") == "ephemeral"
-                if existing_ephemeral != ephemeral_storage:
+                # 历史容器可能没有 storage-mode 标签，按 persistent 处理；
+                # 三种形态互不复用，共享挂载容器绝不被交给其他请求。
+                existing_mode = str(labels.get("storage-mode") or STORAGE_MODE_PERSISTENT)
+                if existing_mode != storage_mode:
                     raise ValueError(
                         "sandbox storage identity does not match existing generation"
                     )
-                if ephemeral_storage and not self._has_no_persistent_file_mounts(
-                    existing
+                stale_reason = ""
+                if storage_mode == STORAGE_MODE_SHARED:
+                    if not self._has_expected_shared_mounts(existing, shared_execution):
+                        stale_reason = "shared mounts are stale"
+                elif storage_mode == STORAGE_MODE_EPHEMERAL and not (
+                    self._has_no_persistent_file_mounts(existing)
                 ):
-                    logger.info(
-                        "Recreating sandbox %s because ephemeral mounts are stale",
-                        sandbox_id,
-                    )
-                    self.delete(sandbox_id)
-                    existing = None
-                elif not ephemeral_storage and not self._is_expected_skills_mount(
+                    stale_reason = "ephemeral mounts are stale"
+                elif user_storage and not self._is_expected_skills_mount(
                     existing, safe_uid
                 ):
-                    logger.info(
-                        "Recreating sandbox %s because skills mount is stale",
-                        sandbox_id,
-                    )
-                    self.delete(sandbox_id)
-                    existing = None
-                elif not self._is_on_expected_network(existing, sandbox_id):
-                    logger.info(
-                        "Recreating sandbox %s because its network is stale", sandbox_id
-                    )
-                    self.delete(sandbox_id)
-                    existing = None
-                elif not ephemeral_storage and not (
+                    stale_reason = "skills mount is stale"
+                if not stale_reason and not self._is_on_expected_network(
+                    existing, sandbox_id
+                ):
+                    stale_reason = "its network is stale"
+                if not stale_reason and user_storage and not (
                     self._has_expected_user_data_mounts(existing, safe_uid)
                 ):
+                    stale_reason = "user-data mounts are stale"
+                if stale_reason:
                     logger.info(
-                        "Recreating sandbox %s because user-data mounts are stale",
-                        sandbox_id,
+                        "Recreating sandbox %s because %s", sandbox_id, stale_reason
                     )
                     self.delete(sandbox_id)
                     existing = None
             if existing is not None:
-                self._ensure_network(sandbox_id)
+                self._ensure_network(
+                    sandbox_id, internal=storage_mode == STORAGE_MODE_SHARED
+                )
                 if existing.status == "running":
                     try:
                         record = self._to_record(existing, sandbox_id)
@@ -1082,7 +1197,7 @@ class LocalContainerProvisionerBackend:
 
             shared_workspace = None
             user_skills = None
-            if not ephemeral_storage:
+            if user_storage:
                 self._validate_directory_without_symlinks(
                     self._user_data_container_path,
                     ("shared", safe_uid, "workspace"),
@@ -1101,7 +1216,9 @@ class LocalContainerProvisionerBackend:
                     PurePosixPath(safe_workdir_path).parts,
                     label="workdir_path",
                 )
-            network_name = self._ensure_network(sandbox_id)
+            network_name = self._ensure_network(
+                sandbox_id, internal=storage_mode == STORAGE_MODE_SHARED
+            )
 
             container_name = self._container_name(sandbox_id)
             run_kwargs = {
@@ -1113,7 +1230,7 @@ class LocalContainerProvisionerBackend:
                     "thread-id": safe_thread_id,
                     "uid": safe_uid,
                     "workdir-path": safe_workdir_path or "",
-                    "storage-mode": "ephemeral" if ephemeral_storage else "persistent",
+                    "storage-mode": storage_mode,
                     "managed-by": "yuxi-sandbox-provisioner",
                 },
                 "volumes": {},
@@ -1125,12 +1242,12 @@ class LocalContainerProvisionerBackend:
                 # 单次执行的资源上界，防止一次命令吃满宿主机。
                 **self._container_limits,
             }
-            if not ephemeral_storage and user_skills is not None:
+            if user_storage and user_skills is not None:
                 run_kwargs["volumes"][str(user_skills)] = {
                     "bind": "/home/gem/skills",
                     "mode": "ro",
                 }
-            if not ephemeral_storage and shared_workspace is not None:
+            if user_storage and shared_workspace is not None:
                 run_kwargs["volumes"][str(shared_workspace)] = {
                     "bind": "/home/gem/user-data",
                     "mode": "rw",
@@ -1139,11 +1256,26 @@ class LocalContainerProvisionerBackend:
                     run_kwargs["working_dir"] = (
                         f"/home/gem/user-data/{safe_workdir_path}"
                     )
+            if shared_execution is not None:
+                run_kwargs["volumes"][shared_execution["workspace"]] = {
+                    "bind": SHARED_WORKSPACE_MOUNT_PATH,
+                    "mode": "rw",
+                }
+                run_kwargs["volumes"][shared_execution["assets"]] = {
+                    "bind": SHARED_ASSETS_MOUNT_PATH,
+                    "mode": "ro",
+                }
+                run_kwargs["working_dir"] = SHARED_WORKSPACE_MOUNT_PATH
             sandbox_env = (
                 merged_sandbox_env(self._sandbox_env, env or {}) if inherit_env else {}
             )
             sandbox_env.update(sandbox_runtime_environment(runtime_profile_name))
             sandbox_env.update({"USER": "gem", "USER_UID": "1000", "USER_GID": "1000"})
+            if shared_execution is not None and shared_execution["owner"][0] != 0:
+                # bind mount 保留宿主属主：容器用户对齐 WorkingCopy 属主才有写权限；
+                # root 属主维持镜像默认非 root 用户。
+                owner_uid, owner_gid = shared_execution["owner"]
+                sandbox_env.update({"USER_UID": str(owner_uid), "USER_GID": str(owner_gid)})
             run_kwargs["environment"] = sandbox_env
 
             try:
@@ -1181,7 +1313,9 @@ class LocalContainerProvisionerBackend:
             return None
         uid = str(labels.get("uid") or "").strip()
         workdir_path = str(labels.get("workdir-path") or "").strip() or None
-        ephemeral_storage = labels.get("storage-mode") == "ephemeral"
+        storage_mode = str(labels.get("storage-mode") or "")
+        # 共享执行与 ephemeral 一样不得持有 User Data、Project 或 Skill 持久卷。
+        ephemeral_storage = storage_mode in {STORAGE_MODE_EPHEMERAL, STORAGE_MODE_SHARED}
         if not uid:
             return None
         self._validate_thread_id(thread_id)
@@ -1202,7 +1336,9 @@ class LocalContainerProvisionerBackend:
                     exc,
                 )
             return None
-        self._ensure_network(sandbox_id)
+        self._ensure_network(
+            sandbox_id, internal=storage_mode == STORAGE_MODE_SHARED
+        )
         if ephemeral_storage and not self._has_no_persistent_file_mounts(container):
             logger.info(
                 "Discarding stale ephemeral sandbox %s with persistent mounts",
@@ -1595,8 +1731,11 @@ class KubernetesProvisionerBackend:
         *,
         workdir_path: str | None = None,
         inherit_env: bool = True,
+        shared_mounts: SharedMountsRequest | None = None,
     ) -> SandboxRecord:
         from kubernetes.client.rest import ApiException
+
+        _ = shared_mounts  # 仅 docker backend 支持共享挂载，HTTP 层已拒绝其他 backend
 
         with self._lock:
             safe_thread_id = LocalContainerProvisionerBackend._validate_thread_id(
@@ -1989,6 +2128,10 @@ def health():
     dependencies=[Depends(require_provisioner_auth)],
 )
 def create_sandbox(payload: CreateSandboxRequest):
+    if payload.shared_mounts is not None and backend_name != "docker":
+        raise HTTPException(
+            status_code=400, detail="shared mounts require the docker backend"
+        )
     try:
         sandbox_quiescence_gate.acquire_create()
     except RuntimeError as exc:
@@ -2005,6 +2148,7 @@ def create_sandbox(payload: CreateSandboxRequest):
                     payload.env,
                     workdir_path=payload.workdir_path,
                     inherit_env=payload.inherit_env,
+                    shared_mounts=payload.shared_mounts,
                 )
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc

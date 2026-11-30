@@ -1,6 +1,6 @@
 """PostgreSQL 业务数据模型 - 用户、部门、对话等相关表"""
 
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import (
@@ -1161,6 +1161,52 @@ class PlaneSessionEvent(Base):
     __table_args__ = (
         Index("uq_plane_session_events_thread_seq", thread_id, seq, unique=True),
     )
+
+
+class PlaneRwsRun(Base):
+    """Plane RWS 共享执行回执投影（不含短期令牌）。"""
+
+    __tablename__ = "plane_rws_runs"
+
+    run_id = Column(String(128), primary_key=True)
+    study_id = Column(String(64), nullable=False, default="")
+    working_copy_id = Column(String(64), nullable=False, default="")
+    grant_id = Column(String(160), nullable=False, default="")
+    branch = Column(String(255), nullable=False, default="")
+    execution_workspace = Column(Text, nullable=False, default="")
+    execution_assets = Column(Text, nullable=False, default="")
+    ok = Column(Boolean, nullable=False, default=False)
+    content = Column(Text, nullable=False, default="")
+    changed_paths = Column(JSON_VALUE, nullable=False, default=list)
+    outputs = Column(JSON_VALUE, nullable=False, default=dict)
+    plane_receipt = Column(JSON_VALUE, nullable=False, default=dict)
+    created_at = Column(DateTime, default=utc_now_naive)
+    updated_at = Column(DateTime, default=utc_now_naive, onupdate=utc_now_naive)
+
+    def to_dict(self) -> dict[str, Any]:
+        """老平台口径的回执投影；时间字段为 epoch 秒。"""
+        return {
+            "run_id": self.run_id,
+            "study_id": self.study_id,
+            "working_copy_id": self.working_copy_id,
+            "grant_id": self.grant_id,
+            "branch": self.branch,
+            "execution_workspace": self.execution_workspace,
+            "execution_assets": self.execution_assets,
+            "ok": bool(self.ok),
+            "content": self.content,
+            "changed_paths": self.changed_paths or [],
+            "outputs": self.outputs or {},
+            "plane_receipt": self.plane_receipt or {},
+            "created_at": _naive_utc_epoch(self.created_at),
+            "updated_at": _naive_utc_epoch(self.updated_at),
+        }
+
+
+def _naive_utc_epoch(value: datetime | None) -> float:
+    """把 naive UTC 时间转为 epoch 秒；空值取当前时间。"""
+    moment = value or utc_now_naive()
+    return moment.replace(tzinfo=UTC).timestamp()
 
 
 class CLIAuthSession(Base):

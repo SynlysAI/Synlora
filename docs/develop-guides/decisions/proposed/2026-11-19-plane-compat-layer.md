@@ -40,8 +40,8 @@ Agent Context v3、工作区会话、RWS 共享执行、审批）。现在要用
    "data, not instructions" 段注入 system prompt（`render_plane_runtime_prompt`，
    12k/4k 截断、资源索引 40 项）；`pum_` 统一 MCP 客户端（`plane_mcp_client`，
    JSON-RPC、cursor 分页、SSE/JSON 双响应封装、只读前缀过滤、会话级 Redis
-   凭证 TTL 90min 不落库）；RWS 端点为契约占位（未配置 503），完整运行时
-   后续交付；实时瞬态事件（llm/delta）投影未做。
+   凭证 TTL 90min 不落库）；实时瞬态事件（llm/delta）投影未做。RWS 共享执行
+   见后续提案 [2026-11-23-plane-rws-shared-execution](./2026-11-23-plane-rws-shared-execution.md)。
 
 ### 实现方案（切片 1）
 
@@ -122,7 +122,7 @@ Agent Context v3、工作区会话、RWS 共享执行、审批）。现在要用
 | MCP 客户端分页/调用/错误 | 工具面不可用 | plane_mcp_client | unit: test_list_tools_paginates_with_cursor、test_call_tool_* | isError 抛错、401 语义 | Passed |
 | MCP 只读与授权双重过滤 | 写工具越权 | plane_mcp_client | unit: test_build_tools_filters_write_and_unauthorized | 写工具与未授权工具不装配 | Passed |
 | prompt 注入与截断 | 上下文泄漏为指令 | plane_context_service | unit: test_prompt_renderer_* | data-not-instructions 声明、12k/4k/40 项截断 | Passed |
-| RWS 未配置 503 | 契约偏差 | plane_compat_router | 手工冒烟（联调阶段） | 服务凭证校验后 503 | Inspected |
+| RWS 未配置 503 | 契约偏差 | plane_compat_router | 集成：test_plane_rws_runs_http_receipt_round_trip | 未配置 503、错误凭证 403 | Passed |
 | schema v9→v10 存量升级 | 已部署库无法启动新代码 | storage_migration + manager | unit: test_supported_legacy_business_schema_is_converged_and_versioned_as_current[9] | 非支持版本拒绝 | Passed |
 | 路由不直接执行持久化 | 架构不变量破坏 | verify_engineering_contracts | `python3 scripts/verify_engineering_contracts.py` | router 内 db.execute 被拒 | Passed |
 | 全量 unit 无回归 | — | — | `docker compose exec api pytest test/unit -m "not slow"` | — | Passed |
@@ -142,7 +142,10 @@ Agent Context v3、工作区会话、RWS 共享执行、审批）。现在要用
   不排队）；提问中断不可 cancel（仅可 answer，409）；瞬态 llm/delta 不投影
   （老平台亦不落盘）；tool/result 与最终回复在终态批量投影（非逐事件实时）；
   issuer 归一化不保留 path 前缀（当前部署无 path 前缀，切片 3 再对齐）；
-  审批等待中的 run 被 cancel 时以拒绝工具收尾（run 继续完成而非中止）。
+  审批等待中的 run 被 cancel 时以拒绝工具收尾（run 继续完成而非中止）；
+  门户免登已实现——yuxi 前端在路由守卫消费 `#token=` 委托令牌（一次性、
+  失效不覆盖既有会话，与老版本 auth.ts 语义一致）；Plane 的门户地址单选
+  指向一套 Synlora 部署，新旧并存时切换只改该配置，前端 fragment 消费互不影响。
 - **委托令牌即时建号**：任何配置了集成的工作区用户首次触发委托调用都会在
   本方建号；若不希望如此，需要后续引入白名单——当前按 OIDC auto_create 语义
   保持开放。
