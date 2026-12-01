@@ -14,6 +14,7 @@ from yuxi.services.plane_context_service import (  # noqa: E402
     ResearchContextError,
     ResearchContextMetadata,
 )
+from yuxi.services.plane_auth_service import PlaneConfig  # noqa: E402
 
 USER = SimpleNamespace(id=7, uid="plane:p1", username="alice", role="user")
 
@@ -250,18 +251,50 @@ async def test_projection_maps_interrupt_and_aborted(monkeypatch):
     assert svc.events.rows[2].payload["reason"] == "cancelled"
 
 
+def _question_interrupt_envelope():
+    return _envelope("interrupt", {"chunk": {"questions": [{"question_id": "q1", "question": "继续？"}]}})
+
+
+def _ask_tool_message(message_id: int, tool_name: str = "ask_user_question"):
+    return SimpleNamespace(
+        id=message_id,
+        content="",
+        execution_status="interrupted",
+        extra_metadata={"tool_name": tool_name, "tool_call_id": f"tc-{message_id}"},
+    )
+
+
 @pytest.mark.asyncio
-async def test_projection_maps_question_interrupt(monkeypatch):
-    db = FakeDb(results=["run-internal"])
+async def test_projection_maps_question_interrupt_with_tool_call_id(monkeypatch):
+    """提问事件带 ask_user_question 的调用 id，Plane 用它把卡片与随后的工具结果对应。"""
+    # 同一 run 里排在后面的其他工具消息不能被误认成提问调用
+    db = FakeDb(results=["run-internal", [_ask_tool_message(91, "ls"), _ask_tool_message(77)]])
     svc = _make_service(db, [_mapping()])
     monkeypatch.setattr(service, "get_async_redis_client", lambda: _async(FakeRedis()))
-    events = [
-        _envelope("interrupt", {"chunk": {"questions": [{"question_id": "q1", "question": "继续？"}]}}),
-    ]
+    events = [_question_interrupt_envelope()]
+    monkeypatch.setattr(service, "list_run_stream_events", lambda *a, **k: _async_return(events))
+    await svc.project_pending_events("t1")
+    assert svc.events.rows[0].event_type == "ask/user"
+    assert svc.events.rows[0].payload == {
+        "kind": "question",
+        "questions": [{"question_id": "q1", "question": "继续？"}],
+        "run_id": "v1-run",
+        "tool_call_id": "tc-77",
+    }
+
+
+@pytest.mark.asyncio
+async def test_projection_omits_tool_call_id_without_ask_tool_message(monkeypatch):
+    """找不到 ask_user_question 工具消息时提问事件仍然投影，只是不带 tool_call_id。"""
+    db = FakeDb(results=["run-internal", [_tool_message(55, "tc-55")]])
+    svc = _make_service(db, [_mapping()])
+    monkeypatch.setattr(service, "get_async_redis_client", lambda: _async(FakeRedis()))
+    events = [_question_interrupt_envelope()]
     monkeypatch.setattr(service, "list_run_stream_events", lambda *a, **k: _async_return(events))
     await svc.project_pending_events("t1")
     assert svc.events.rows[0].event_type == "ask/user"
     assert svc.events.rows[0].payload["kind"] == "question"
+    assert "tool_call_id" not in svc.events.rows[0].payload
 
 
 def _async(value):
@@ -324,6 +357,49 @@ async def test_answer_rejects_when_not_interrupted():
 
 
 @pytest.mark.asyncio
+async def test_answer_passes_structured_question_answers(monkeypatch):
+    """结构化回答原样作为 resume（与 Synlora 网页端同形），全部跳过即空对象。"""
+    for answers in ({"q-1": "current_chain", "q-2": ["a", "b"]}, {}):
+        db = FakeDb(
+            results=[
+                "run-internal",
+                SimpleNamespace(
+                    status="interrupted", error_type="ask_user_question_required", agent_slug="default-chatbot"
+                ),
+            ]
+        )
+        svc = _make_service(db, [_mapping()])
+        calls = {}
+
+        async def fake_resume(**kwargs):
+            calls.update(kwargs)
+            return {"run_id": "run-resumed"}
+
+        monkeypatch.setattr(service, "create_resume_run_view", fake_resume)
+        assert await svc.answer_run("v1-run", USER, "", answers=answers) == {"ok": True}
+        assert calls["resume"] == answers
+        assert svc.runs.updated == ("v1-run", "run-resumed")
+
+
+@pytest.mark.asyncio
+async def test_answer_keeps_legacy_text_shape_without_structured_answers(monkeypatch):
+    """未带结构化回答时沿用纯文本形状，审批桥不受影响。"""
+    interrupted = SimpleNamespace(
+        status="interrupted", error_type="ask_user_question_required", agent_slug="default-chatbot"
+    )
+    svc = _make_service(FakeDb(results=["run-internal", interrupted]), [_mapping()])
+    calls = {}
+
+    async def fake_resume(**kwargs):
+        calls.update(kwargs)
+        return {"run_id": "run-resumed"}
+
+    monkeypatch.setattr(service, "create_resume_run_view", fake_resume)
+    await svc.answer_run("v1-run", USER, "当前这条")
+    assert calls["resume"] == {"answers": [{"answer": "当前这条"}]}
+
+
+@pytest.mark.asyncio
 async def test_cancel_on_running_requests_cancel(monkeypatch):
     db = FakeDb(
         results=["run-internal", SimpleNamespace(status="running", error_type=None, agent_slug="default-chatbot")]
@@ -364,6 +440,51 @@ async def test_cancel_on_question_interrupt_rejected():
     with pytest.raises(HTTPException) as exc:
         await svc.cancel_run("v1-run", USER)
     assert exc.value.status_code == 409
+
+
+# ---------------------------------------------------------------------------
+# 会话智能体绑定
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_create_session_binds_configured_agent(monkeypatch):
+    """新建会话的智能体：请求体 → 部署配置 → 默认智能助手。"""
+    cases = [
+        (PlaneConfig(plane_agent_slug="agent-openeva"), {}, "agent-openeva"),
+        (PlaneConfig(), {}, "default-chatbot"),
+        (PlaneConfig(plane_agent_slug="agent-openeva"), {"assistant_id": "agent-explicit"}, "agent-explicit"),
+    ]
+
+    class FakeConversationRepository:
+        def __init__(self, _db):
+            pass
+
+        async def get_conversation_by_thread_id(self, _thread_id):
+            return SimpleNamespace(
+                thread_id="thread-1",
+                agent_id="default-chatbot",
+                uid=USER.uid,
+                title="",
+                status="active",
+                project_id=None,
+                extra_metadata={"source": "plane", "plane": {}},
+                created_at=None,
+                updated_at=None,
+            )
+
+    monkeypatch.setattr(service, "ConversationRepository", FakeConversationRepository)
+    for config, body, expected in cases:
+        bound = []
+
+        async def fake_thread_view(**kwargs):
+            bound.append(kwargs["agent_slug"])
+            return {"id": "thread-1"}
+
+        monkeypatch.setattr(service, "plane_config", config)
+        monkeypatch.setattr(service, "create_thread_view", fake_thread_view)
+        await service.PlaneSessionCompatService(FakeDb()).create_session(user=USER, body={"title": "t", **body})
+        assert bound == [expected]
 
 
 # ---------------------------------------------------------------------------

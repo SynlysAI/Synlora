@@ -48,6 +48,7 @@ from yuxi.utils.datetime_utils import utc_now_naive
 from yuxi.utils.logging_config import logger
 
 PLANE_SESSION_SOURCE = "plane"
+DEFAULT_PLANE_AGENT_SLUG = "default-chatbot"
 V1_TERMINAL_TURN_EVENTS = ("turn/end", "turn/aborted")
 ARGS_PREVIEW_LIMIT = 600
 # 工具消息的终态；running/interrupted/abandoned 行的内容不是可展示的结果
@@ -177,8 +178,10 @@ class PlaneSessionCompatService:
             },
         }
         plane_project_id = await self.ensure_plane_project(user, body.get("plane_meta"))
+        # Plane 创建会话不带助手标识：请求体 → 部署配置 → 默认智能助手
+        agent_slug = body.get("assistant_id") or plane_config.plane_agent_slug or DEFAULT_PLANE_AGENT_SLUG
         result = await create_thread_view(
-            agent_slug=body.get("assistant_id") or "default-chatbot",
+            agent_slug=agent_slug,
             request_id=request_id,
             title=(body.get("title") or "").strip() or None,
             metadata=metadata,
@@ -451,8 +454,12 @@ class PlaneSessionCompatService:
             run_id = None
         return run_id or fallback
 
-    async def answer_run(self, v1_run_id: str, user, text: str) -> dict:
-        """审批/提问应答：映射为内部 resume run，v1 run id 保持不变。"""
+    async def answer_run(self, v1_run_id: str, user, text: str, answers: dict[str, Any] | None = None) -> dict:
+        """审批/提问应答：映射为内部 resume run，v1 run id 保持不变。
+
+        ``answers`` 是结构化提问回答（``{question_id: answer}``），与 Synlora 网页端
+        提交的 resume 值同形，跳过的题不出现；未提供时沿用纯文本形状。
+        """
         mapping = await self._own_mapping(v1_run_id, user)
         current_run_id = (
             await self._dynamic_current_run_id(mapping.thread_id, user.uid, mapping.uid, mapping.current_run_id) or ""
@@ -464,7 +471,7 @@ class PlaneSessionCompatService:
         if run.error_type == "human_approval_required":
             resume: dict[str, Any] = {"decisions": [{"type": "approve" if text.strip() == "允许" else "reject"}]}
         elif run.error_type == "ask_user_question_required":
-            resume = {"answers": [{"answer": text}]}
+            resume = answers if answers is not None else {"answers": [{"answer": text}]}
         else:
             raise HTTPException(409, "当前没有等待回答的问题")
         view = await create_resume_run_view(
@@ -669,7 +676,7 @@ class PlaneSessionCompatService:
             if event == "messages":
                 await self._project_tool_calls(thread_id, mapping.v1_run_id, inner, source)
             elif event == "interrupt":
-                await self._project_interrupt(thread_id, mapping.v1_run_id, inner, source)
+                await self._project_interrupt(thread_id, mapping.v1_run_id, current_run_id, inner, source)
             elif event == "error":
                 chunk = inner.get("chunk") or {}
                 await self._append_event(
@@ -723,7 +730,9 @@ class PlaneSessionCompatService:
                 source_key=f"{source}:call:{tool_call_id}",
             )
 
-    async def _project_interrupt(self, thread_id: str, v1_run_id: str, payload: dict, source: str) -> None:
+    async def _project_interrupt(
+        self, thread_id: str, v1_run_id: str, current_run_id: str, payload: dict, source: str
+    ) -> None:
         chunk = payload.get("chunk") or {}
         approval = chunk.get("approval") or {}
         requests = approval.get("action_requests") or []
@@ -752,13 +761,32 @@ class PlaneSessionCompatService:
                 source_key=source,
             )
         elif chunk.get("questions"):
+            question: dict[str, Any] = {"kind": "question", "questions": chunk["questions"], "run_id": v1_run_id}
+            # Plane 按 tool_call_id 把提问卡片与随后的 tool/result 对应，得知提问已被回答
+            tool_call_id = await self._question_tool_call_id(current_run_id)
+            if tool_call_id:
+                question["tool_call_id"] = tool_call_id
             await self._append_event(
                 thread_id=thread_id,
                 event_type="ask/user",
                 run_id=v1_run_id,
-                payload={"kind": "question", "questions": chunk["questions"], "run_id": v1_run_id},
+                payload=question,
                 source_key=source,
             )
+
+    async def _question_tool_call_id(self, current_run_id: str) -> str | None:
+        """定位本次提问对应的 ask_user_question 调用 id（同一 run 调用多次时取最后一次）。"""
+        result = await self.db.execute(
+            select(Message)
+            .where(Message.run_id == current_run_id, Message.role == "tool")
+            .order_by(Message.id.desc())
+            .limit(200)
+        )
+        for message in result.scalars():
+            metadata = message.extra_metadata or {}
+            if metadata.get("tool_name") == "ask_user_question":
+                return str(metadata.get("tool_call_id") or "") or None
+        return None
 
     async def _project_end(self, thread_id: str, mapping: PlaneCompatRunModel, end_status: str, source: str) -> None:
         """终态投影：三种终态都先补齐已结束的工具结果；interrupted 不收尾，完成补最终回复后收尾。"""

@@ -120,6 +120,40 @@ async def test_resume_input_message_keeps_invocation_meta_namespaced(monkeypatch
     assert "custom_variables" not in input_message.extra_metadata
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "resume, expected",
+    [
+        ({}, {"answers": [{"answer": agent_run_service.ALL_QUESTIONS_SKIPPED_ANSWER}]}),
+        ({"q-1": "a"}, {"q-1": "a"}),
+        ({"decisions": [{"type": "approve"}]}, {"decisions": [{"type": "approve"}]}),
+    ],
+)
+async def test_resume_replaces_empty_answers_with_skipped_notice(monkeypatch, resume, expected):
+    """空对象 resume 会被运行时当成未回答而再次中断，全部跳过时改为明确的跳过说明；其余回答原样保留。"""
+    db = _patch_agent_run_creation(
+        monkeypatch,
+        parent_run=SimpleNamespace(
+            id="parent-run",
+            conversation_thread_id="thread-1",
+            status="interrupted",
+            input_payload={"model_spec": "parent-model"},
+        ),
+    )
+    await agent_run_service.create_resume_run_view(
+        agent_slug="default",
+        thread_id="thread-1",
+        meta={},
+        current_uid="user-1",
+        db=db,
+        resume=resume,
+        created_by_run_id="parent-run",
+    )
+
+    assert json.loads(db.added[0].content) == expected
+    assert db.added[0].extra_metadata["resume"] == expected
+
+
 def _progress_event(seq: str, chunks: list[dict]) -> dict:
     return {
         "seq": seq,

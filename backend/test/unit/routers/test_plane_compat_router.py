@@ -264,6 +264,49 @@ def test_repair_body_defaults_schema_version():
     assert router.AccountLinkRepairBody(**values).schema_version == "plane-account-link-repair.v1"
 
 
+def test_answer_body_requires_text_or_answers():
+    """空应答被拒绝；结构化回答（含全部跳过的空对象）可以不带文本。"""
+    with pytest.raises(ValidationError):
+        router.RunAnswerBody(text="   ")
+    assert router.RunAnswerBody(answers={}).answers == {}
+    assert router.RunAnswerBody(text=" 允许 ").text == "允许"
+    assert router.RunAnswerBody(text="摘要", answers={"q-1": ["a", "b"]}).answers == {"q-1": ["a", "b"]}
+
+
+@pytest.mark.parametrize(
+    "answers",
+    [
+        {"q": "x" * 4001},
+        {f"q-{index}": "x" for index in range(21)},
+        {"": "x"},
+        {"q": [1, 2]},
+    ],
+)
+def test_answer_body_rejects_unbounded_answers(answers):
+    """超长、过多、空问题标识或非文本选项的回答被拒绝。"""
+    with pytest.raises(ValidationError):
+        router.RunAnswerBody(answers=answers)
+
+
+@pytest.mark.asyncio
+async def test_answer_endpoint_passes_structured_answers(monkeypatch: pytest.MonkeyPatch):
+    """回答端点把文本与结构化回答一并交给兼容层。"""
+    received = {}
+
+    class FakeService:
+        def __init__(self, _db):
+            pass
+
+        async def answer_run(self, v1_run_id, user, text, answers=None):
+            received.update(v1_run_id=v1_run_id, text=text, answers=answers)
+            return {"ok": True}
+
+    monkeypatch.setattr(router, "PlaneSessionCompatService", FakeService)
+    body = router.RunAnswerBody(text="摘要", answers={"q-1": "a"})
+    assert await router.plane_answer_run("v1-run", body, user=_user(), db=FakeDb()) == {"ok": True}
+    assert received == {"v1_run_id": "v1-run", "text": "摘要", "answers": {"q-1": "a"}}
+
+
 @pytest.mark.asyncio
 async def test_repair_rejects_missing_service_credential(monkeypatch: pytest.MonkeyPatch):
     _service_config(monkeypatch)
