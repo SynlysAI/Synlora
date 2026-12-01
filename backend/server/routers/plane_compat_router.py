@@ -12,11 +12,11 @@ import json
 import re
 import time
 from pathlib import PurePosixPath
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from server.utils.auth_middleware import get_current_user, get_db
@@ -301,6 +301,44 @@ class V1MessageBody(BaseModel):
         return value.strip()
 
 
+# 应答负载上限：回答会原样进入模型输入，单个值与条目数都要有界
+ANSWER_VALUE_LIMIT = 4000
+ANSWER_MAX_ITEMS = 20
+
+
+class RunAnswerBody(BaseModel):
+    """v1 审批/提问应答请求体。
+
+    ``text`` 用于审批（"允许"/"拒绝"）与旧的纯文本提问回答；``answers`` 是结构化提问
+    回答（``{question_id: answer}``），跳过的题不出现，全部跳过即空对象。
+    """
+
+    text: str = ""
+    answers: dict[str, str | list[str] | dict[str, Any]] | None = None
+
+    @field_validator("text")
+    @classmethod
+    def _strip(cls, value: str) -> str:
+        return value.strip()
+
+    @model_validator(mode="after")
+    def _bound_payload(self) -> "RunAnswerBody":
+        """拒绝空应答与超长回答。"""
+        if not self.text and self.answers is None:
+            raise ValueError("text 与 answers 至少提供其一")
+        if len(self.text) > ANSWER_VALUE_LIMIT:
+            raise ValueError(f"text 不能超过 {ANSWER_VALUE_LIMIT} 字符")
+        if self.answers is not None:
+            if len(self.answers) > ANSWER_MAX_ITEMS:
+                raise ValueError(f"answers 不能超过 {ANSWER_MAX_ITEMS} 项")
+            for key, value in self.answers.items():
+                if not key or len(key) > 128:
+                    raise ValueError("question_id 不能为空且不能超过 128 字符")
+                if len(json.dumps(value, ensure_ascii=False)) > ANSWER_VALUE_LIMIT:
+                    raise ValueError(f"单题回答不能超过 {ANSWER_VALUE_LIMIT} 字符")
+        return self
+
+
 def _delta_frame(event_name: str, text: str, v1_run_id: str) -> str:
     """构造瞬态增量帧（统一信封格式，seq=0 不参与回放）。"""
     data = json.dumps(
@@ -570,13 +608,13 @@ async def plane_cancel_run(
 @plane_compat.post("/v1/runs/{v1_run_id}/answer")
 async def plane_answer_run(
     v1_run_id: str,
-    body: V1MessageBody,
+    body: RunAnswerBody,
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    """审批/提问应答（"允许"/"拒绝" 或问题回答），v1 run id 不变。"""
+    """审批/提问应答（"允许"/"拒绝"、文本或结构化问题回答），v1 run id 不变。"""
     _require_user(user)
-    return await PlaneSessionCompatService(db).answer_run(v1_run_id, user, body.text)
+    return await PlaneSessionCompatService(db).answer_run(v1_run_id, user, body.text, answers=body.answers)
 
 
 class RWSRunBody(BaseModel):

@@ -52,7 +52,7 @@ _USERNAME_SAFE_RE = re.compile(r"[^0-9A-Za-z._-]+")
 
 @dataclass(frozen=True)
 class PlaneConfig:
-    """Plane 集成配置（联邦登录与 RWS 共享执行）。"""
+    """Plane 集成配置（联邦登录、会话智能体绑定与 RWS 共享执行）。"""
 
     plane_base_url: str = ""
     plane_auth_base_url: str = ""
@@ -64,6 +64,8 @@ class PlaneConfig:
     plane_request_timeout_seconds: float = 3.0
     plane_default_department: str = "OpenEVA用户"
     plane_default_approval_mode: str = "always_allow"
+    # Plane 新建会话未带助手标识时绑定的智能体；空=回落 default-chatbot
+    plane_agent_slug: str = ""
 
     @classmethod
     def from_env(cls) -> PlaneConfig:
@@ -83,6 +85,7 @@ class PlaneConfig:
             plane_request_timeout_seconds=float(os.environ.get("PLANE_REQUEST_TIMEOUT_SECONDS", "3.0") or "3.0"),
             plane_default_department=_env("PLANE_DEFAULT_DEPARTMENT", "OpenEVA用户"),
             plane_default_approval_mode=_env("PLANE_DEFAULT_APPROVAL_MODE", "always_allow"),
+            plane_agent_slug=_env("PLANE_AGENT_SLUG"),
         )
 
 

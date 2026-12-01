@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from server.main import app
 from server.utils.auth_middleware import get_current_user, get_db
 from yuxi.storage.postgres.manager import PostgresManager
+from yuxi.storage.redis import close_async_redis_client
 import yuxi.services.plane_session_compat_service as compat_service
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
@@ -42,6 +43,14 @@ def cleanup_test_knowledge_resources():
 def cleanup_test_sandboxes():
     """该测试不创建 Sandbox 资源。"""
     yield
+
+
+@pytest.fixture(autouse=True)
+async def isolated_redis_client():
+    """确保共享 Redis 客户端只在当前测试的事件循环内使用。"""
+    await close_async_redis_client()
+    yield
+    await close_async_redis_client()
 
 
 async def _seed(session_factory):
@@ -173,7 +182,7 @@ async def _finish_tool_message(session_factory, *, run_id, call_id, content):
         await session.commit()
 
 
-def _tool_call_chunk(thread_id: str, call_id: str) -> str:
+def _tool_call_chunk(thread_id: str, call_id: str, name: str = "plane_list_tasks") -> str:
     """worker 写入 run 事件流的 tool_call 信标（单块 JSON 形式）。"""
     return json.dumps(
         {
@@ -185,12 +194,82 @@ def _tool_call_chunk(thread_id: str, call_id: str) -> str:
                 "type": "tool_call",
                 "message_id": "m1",
                 "tool_call_id": call_id,
-                "name": "plane_list_tasks",
+                "name": name,
                 "args": {"parent": {"id": "stage-1"}},
                 "index": 0,
             },
         }
     )
+
+
+ASK_QUESTIONS = [
+    {
+        "question_id": "q-1",
+        "question": "是哪条科研链下的实验？",
+        "options": [{"label": "当前这条", "value": "current"}],
+    },
+    {"question_id": "q-2", "question": "希望我做什么？", "options": [], "multi_select": False, "allow_other": False},
+]
+
+
+async def _seed_interrupted_question_run(session_factory, *, thread_id, conversation_id, run_id, call_id):
+    """落一条停在提问中断的内部 run 及其 ask_user_question 工具行，即 worker 写入 interrupt 信标后的状态。"""
+    async with session_factory() as session:
+        await session.execute(
+            text(
+                "INSERT INTO agent_runs (id, conversation_id, conversation_thread_id, runtime_scope_id, agent_slug,"
+                " uid, status, request_id, source, channel, origin_metadata, run_type, input_payload, token_usage,"
+                " error_type, error_message, finished_at)"
+                " VALUES (:run_id, :conversation_id, :thread_id, :run_id, 'default-chatbot', :uid, 'interrupted',"
+                " :run_id, 'plane', 'plane', '{}'::json, 'chat', :input_payload, '{}'::jsonb,"
+                " 'ask_user_question_required', '需要用户回答问题', now())"
+            ),
+            {
+                "run_id": run_id,
+                "conversation_id": conversation_id,
+                "thread_id": thread_id,
+                "uid": TEST_USER.uid,
+                "input_payload": json.dumps({"model_spec": "default", "tool_approval_mode": "default"}),
+            },
+        )
+        await session.execute(
+            text(
+                "INSERT INTO messages (conversation_id, role, content, message_type, extra_metadata, run_id,"
+                " delivery_status, execution_status)"
+                " VALUES (:conversation_id, 'tool', '', 'tool_result', CAST(:metadata AS json), :run_id,"
+                " 'complete', 'interrupted')"
+            ),
+            {
+                "conversation_id": conversation_id,
+                "metadata": json.dumps({"tool_name": "ask_user_question", "tool_call_id": call_id}),
+                "run_id": run_id,
+            },
+        )
+        await session.commit()
+
+
+async def _read_resume_run(session_factory, *, parent_run_id):
+    """读取某内部 run 的恢复 run 及其持久化的 resume 输入。"""
+    async with session_factory() as session:
+        resume_id = (
+            await session.execute(
+                text("SELECT id FROM agent_runs WHERE created_by_run_id = :parent AND run_type = 'resume'"),
+                {"parent": parent_run_id},
+            )
+        ).scalar_one()
+        content = (
+            await session.execute(
+                text("SELECT content FROM messages WHERE run_id = :run_id AND message_type = 'resume'"),
+                {"run_id": resume_id},
+            )
+        ).scalar_one()
+        current_run_id = (
+            await session.execute(
+                text("SELECT current_run_id FROM plane_compat_runs WHERE current_run_id = :run_id"),
+                {"run_id": resume_id},
+            )
+        ).scalar_one()
+    return json.loads(content), current_run_id
 
 
 async def _read_events(client: httpx.AsyncClient, thread_id: str, after_seq: int = -1):
@@ -325,6 +404,119 @@ async def test_plane_events_keep_tool_call_before_its_result(monkeypatch):
                 assert late_events[-1]["payload"]["content"] == "晚到的结果"
         finally:
             await redis.delete(f"run:events:{run_id}", f"plane:proj:{run_id}", f"plane:proj:tools:{run_id}")
+
+
+async def test_plane_question_projects_with_tool_call_id_and_accepts_structured_answers(monkeypatch):
+    """提问中断投影为带 tool_call_id 的 ask/user；结构化回答创建恢复 run，全部跳过不以空对象恢复。"""
+    import yuxi.services.agent_run_service as agent_run_service
+    from yuxi.services.run_queue_service import append_run_stream_event
+    from yuxi.storage.redis import get_async_redis_client
+
+    cases = [
+        ({"q-1": "current", "q-2": ["汇总"]}, {"q-1": "current", "q-2": ["汇总"]}),
+        # 全部跳过：空对象会被运行时当成未回答而再次中断，恢复输入应为明确的跳过说明
+        ({}, {"answers": [{"answer": agent_run_service.ALL_QUESTIONS_SKIPPED_ANSWER}]}),
+    ]
+    run_ids = [f"pytest-plane-{uuid.uuid4().hex}" for _ in cases]
+    submissions = iter(run_ids)
+    enqueued: list[str] = []
+
+    async def fake_submit(*, request_input, current_user, db):
+        return {"run_id": next(submissions), "status": "dispatched"}
+
+    async def fake_enqueue(run_id: str):
+        enqueued.append(run_id)
+
+    async with _isolated_plane_api(monkeypatch) as session_factory:
+        monkeypatch.setattr(compat_service, "submit_agent_request", fake_submit)
+        # 恢复 run 只验证落库与映射，不向真实队列投递
+        monkeypatch.setattr(agent_run_service, "enqueue_agent_run", fake_enqueue)
+        async with session_factory() as session:
+            # 创建恢复 run 会解析智能体后端，种子里的占位后端名需要换成真实后端
+            await session.execute(text("UPDATE agents SET backend_id = 'ChatbotAgent' WHERE slug = 'default-chatbot'"))
+            await session.commit()
+        redis = await get_async_redis_client()
+        try:
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                for index, (answers, expected_resume) in enumerate(cases):
+                    thread_id, conversation_id = await _create_session(
+                        client, session_factory, f"YUXI_TEST_CONVERSATION_plane-question-{index}"
+                    )
+                    run_id = run_ids[index]
+                    submitted = await client.post(
+                        f"/api/v1/sessions/{thread_id}/runs",
+                        json={"text": "请向我提问", "external_run_id": f"ext-{run_id}"},
+                        headers=HEADERS,
+                    )
+                    assert submitted.status_code == 202, submitted.text
+                    v1_run_id = submitted.json()["run_id"]
+                    await _seed_interrupted_question_run(
+                        session_factory,
+                        thread_id=thread_id,
+                        conversation_id=conversation_id,
+                        run_id=run_id,
+                        call_id="call-ask",
+                    )
+                    await append_run_stream_event(
+                        run_id,
+                        "messages",
+                        {"items": [_tool_call_chunk(thread_id, "call-ask", name="ask_user_question")]},
+                        thread_id=thread_id,
+                    )
+                    await append_run_stream_event(
+                        run_id,
+                        "interrupt",
+                        {
+                            "reason": "ask_user_question_required",
+                            "chunk": {
+                                "status": "ask_user_question_required",
+                                "questions": ASK_QUESTIONS,
+                                "source": "ask_user_question",
+                                "thread_id": thread_id,
+                            },
+                        },
+                        thread_id=thread_id,
+                    )
+                    await append_run_stream_event(
+                        run_id, "end", {"status": "interrupted", "chunk": {"status": "ask_user_question_required"}}
+                    )
+
+                    events = await _read_events(client, thread_id)
+
+                    assert [event["type"] for event in events] == [
+                        "turn/start",
+                        "user/message",
+                        "tool/call",
+                        "ask/user",
+                    ]
+                    assert events[-1]["payload"] == {
+                        "kind": "question",
+                        "questions": ASK_QUESTIONS,
+                        "run_id": v1_run_id,
+                        "tool_call_id": "call-ask",
+                    }
+
+                    answer_path = f"/api/v1/runs/{v1_run_id}/answer"
+                    assert (await client.post(answer_path, json={"text": "  "}, headers=HEADERS)).status_code == 422
+                    assert (
+                        await client.post(answer_path, json={"answers": {"q-1": "x" * 4001}}, headers=HEADERS)
+                    ).status_code == 422
+                    answered = await client.post(
+                        answer_path, json={"text": "回答摘要", "answers": answers}, headers=HEADERS
+                    )
+                    assert answered.status_code == 200, answered.text
+
+                    resume, mapped_run_id = await _read_resume_run(session_factory, parent_run_id=run_id)
+                    assert resume == expected_resume
+                    # 映射随恢复 run 更新，v1 run id 对外不变
+                    assert mapped_run_id != run_id
+                    assert enqueued[-1] == mapped_run_id
+
+                    # 恢复 run 已创建：同一 v1 run 再次回答没有等待中的提问
+                    assert (await client.post(answer_path, json={"text": "允许"}, headers=HEADERS)).status_code == 409
+        finally:
+            for run_id in run_ids:
+                await redis.delete(f"run:events:{run_id}", f"plane:proj:{run_id}", f"plane:proj:tools:{run_id}")
 
 
 class _SseConnection:

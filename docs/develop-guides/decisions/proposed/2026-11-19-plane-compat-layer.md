@@ -64,8 +64,10 @@ Agent Context v3、工作区会话、RWS 共享执行、审批）。现在要用
   不改 worker 写入路径；Redis 游标 `plane:proj:{run_id}` 保证幂等；
   瞬态增量（llm/delta）切片 2 不投影，最终内容与工具结果在终态从 PG 批量补。
 - **审批桥**：`answer "允许"`→resume decisions approve，其余文本一律 reject
-  （老平台口径）；提问中断以 `{"answers":[{"answer": text}]}` 恢复（简化格式，
-  未带 question_id）；cancel 对审批等待中的 run 以拒绝工具收尾并释放线程
+  （老平台口径）；提问中断默认以 `{"answers":[{"answer": text}]}` 恢复（简化格式，
+  未带 question_id），带 `tool_call_id` 的提问事件与结构化回答见
+  [Plane 提问结构化应答与默认智能体配置](../implemented/2026-12-01-plane-question-answer-and-agent-binding.md)；
+  cancel 对审批等待中的 run 以拒绝工具收尾并释放线程
   （yuxi 的 interrupted 是终态且锁定线程，直接取消无法解锁）。
 - **上下文校验为会话门槛**：research_context 存在时必须带
   `X-Research-Context-Token` 回验 Plane（v2/v3 归一化投影全等比较），

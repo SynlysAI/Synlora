@@ -161,6 +161,9 @@ def _build_run_response(run) -> dict:
     }
 
 
+ALL_QUESTIONS_SKIPPED_ANSWER = "用户跳过了全部问题，请按已知信息继续"
+
+
 def _validate_resume_input(resume: object) -> None:
     if not isinstance(resume, dict) or "decisions" not in resume:
         return
@@ -424,6 +427,10 @@ async def create_resume_run_view(
     if resume is None:
         raise HTTPException(status_code=422, detail="resume 不能为空")
     _validate_resume_input(resume)
+    # LangGraph 不把空对象当作恢复值：原样传入会立刻再次抛出同一个中断。
+    # 提问全部跳过时网页端与 Plane 兼容层都提交 {}，改成明确的跳过说明让模型按已知信息继续。
+    if resume == {}:
+        resume = {"answers": [{"answer": ALL_QUESTIONS_SKIPPED_ANSWER}]}
     if meta.get("request_id"):
         request_id = str(meta["request_id"])
     else:
