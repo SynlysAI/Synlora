@@ -450,9 +450,18 @@ async def test_unique_plane_username_appends_hash_suffix_on_collision():
 
 
 @pytest.mark.asyncio
-async def test_unique_plane_username_falls_back_to_plane_prefix_for_unsafe_name():
+async def test_unique_plane_username_prefixes_cjk_name():
+    # 纯中文显示名不再被整体丢弃：取 plane_ 前缀 + 中文，用户名才不会退化成不透明的 ID
     db = FakeDb(results=[None])
     username = await service._unique_plane_username(db, "中文名", "planeuser12345")
+    assert username == "plane_中文名"
+
+
+@pytest.mark.asyncio
+async def test_unique_plane_username_falls_back_to_plane_id_for_symbol_only_name():
+    # 取不出任何可读字符（纯符号）时仍回落 plane_ + Plane 用户 ID 前缀
+    db = FakeDb(results=[None])
+    username = await service._unique_plane_username(db, "★☆", "planeuser12345")
     assert username == "plane_planeuser123"
 
 

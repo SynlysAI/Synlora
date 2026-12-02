@@ -79,6 +79,10 @@ Agent Context v3、工作区会话、RWS 共享执行、审批）。现在要用
   `PLANE_DEFAULT_DEPARTMENT`），复用 OIDC 联邦先例；不引入老平台的虚拟
   subject（`plane:<pid>` 字符串直接作为会话 owner），保住全部外键、FIFO 与
   权限链。令牌沿用本方 JWT（Plane 从不解析令牌内容，只透传）。
+- **Plane 身份的用户名只是显示名**：显示名含 ASCII 可读字符时取该名（碰撞加
+  哈希后缀），否则取其中的中文并加 `plane_` 前缀（`plane_<中文名>`），两者
+  都取不到时回落 `plane_<Plane 用户 ID 前 12 位>`；`uid` 恒为 `plane:<pid>`，
+  登录与鉴权不依赖用户名。
 - **core 分流照搬老平台**：`core=ai4ms`（缺省）→ OpenEVA 登录与委托令牌收敛
   到绑定账户；`core=plane` → 保持 Plane 身份只合并会话可见性（别名查询在
   切片 2 接入会话列表时实现）。绑定账户删除时回落 Plane 身份。
@@ -108,7 +112,7 @@ Agent Context v3、工作区会话、RWS 共享执行、审批）。现在要用
 | 无绑定委托令牌即时建号 | 401 循环 | plane_compat_router | unit: test_delegated_token_provisions_plane_identity_when_unbound | linked_user_id 为空 | Passed |
 | 服务凭证缺失/错误拒绝 | 未授权建绑定 | plane_compat_router | unit: test_delegated_token_rejects_missing_service_credential | 403 | Passed |
 | 补账幂等/冲突语义 | 重复或错绑 | plane_auth_service | unit: test_repair_*（5 例，service 层） | 用户不匹配 403、一对多 409、绑定冲突 409 | Passed |
-| core 分流收敛/回落/建号语义 | 身份错绑或 401 循环 | plane_auth_service | unit: test_login_resolution_*、test_delegated_resolution_*、test_get_or_create_*、test_unique_plane_username_* | 绑定删除回落、core=plane 跳过、用户名碰撞加后缀 | Passed |
+| core 分流收敛/回落/建号语义 | 身份错绑或 401 循环 | plane_auth_service | unit: test_login_resolution_*、test_delegated_resolution_*、test_get_or_create_*、test_unique_plane_username_* | 绑定删除回落、core=plane 跳过、用户名碰撞加后缀、纯中文名取 plane_ 前缀、纯符号名回落用户 ID 前缀 | Passed |
 | 服务凭证非 ASCII 拒绝 | TypeError 成 500 | plane_compat_router | unit: test_delegated_token_rejects_non_ascii_bearer_without_500 | 403 | Passed |
 | 请求体 schema_version 冻结 | 未知协议被静默接受 | plane_compat_router | unit: test_delegated_body_rejects_unknown_schema_version、test_repair_body_* | 422 | Passed |
 | 事件投影转换矩阵（turn/ask/error/aborted/终态补齐） | 事件字典错乱 | plane_session_compat_service | unit: test_projection_*（4 例） | interrupted 不收尾 turn、cancelled→turn/aborted | Passed |

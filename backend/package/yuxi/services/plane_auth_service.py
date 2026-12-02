@@ -47,7 +47,10 @@ _CODE_RATE_LIMIT = "5900"
 _CODE_INSTANCE_NOT_CONFIGURED = "5000"
 _CODE_PASSWORD_LOGIN_DISABLED = "5018"
 _CODE_ACCOUNT_DEACTIVATED = "5019"
-_USERNAME_SAFE_RE = re.compile(r"[^0-9A-Za-z._-]+")
+# 用户名候选字符集：显示名含 ASCII 可读字符时取该名；否则取中文名并加 plane_ 前缀，
+# 再取不到回落 Plane 用户 ID 前缀。中文范围与 validate_username 的口径一致。
+_USERNAME_ASCII_RE = re.compile(r"[^0-9A-Za-z._-]+")
+_USERNAME_CJK_RE = re.compile(r"[^一-龥]+")
 
 
 @dataclass(frozen=True)
@@ -238,10 +241,11 @@ async def _get_or_create_plane_department(db, config: PlaneConfig) -> Department
 
 
 async def _unique_plane_username(db, base_name: str, plane_user_id: str) -> str:
-    """为 Plane 联邦用户生成不冲突的用户名。"""
-    candidate = _USERNAME_SAFE_RE.sub("", base_name).strip("._-")[:32]
+    """为 Plane 联邦用户生成不冲突的用户名（候选：ASCII 可读名、plane_+中文名、plane_+用户 ID 前缀）。"""
+    candidate = _USERNAME_ASCII_RE.sub("", base_name).strip("._-")[:32]
     if not candidate:
-        candidate = f"plane_{plane_user_id[:12]}"
+        cjk_name = _USERNAME_CJK_RE.sub("", base_name)[:32]
+        candidate = f"plane_{cjk_name or plane_user_id[:12]}"
     result = await db.execute(select(User.id).filter(User.username == candidate))
     if result.scalar_one_or_none() is None:
         return candidate
