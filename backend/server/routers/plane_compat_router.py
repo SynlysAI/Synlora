@@ -215,12 +215,13 @@ async def plane_repair_account_link(
         synlora_user_id=body.synlora_user_id,
         synlora_username=body.synlora_username,
     )
-    if result["idempotent"]:
+    # 幂等命中与改指向都回 200；只有新建绑定才是 201
+    if result["idempotent"] or result.get("updated"):
         return JSONResponse(
             {
                 "schema_version": body.schema_version,
                 "account_link_id": body.account_link_id,
-                "idempotent": True,
+                "idempotent": result["idempotent"],
                 "sessions_backfilled": 0,
             },
             status_code=200,
