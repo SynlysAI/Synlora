@@ -235,6 +235,11 @@ class FakeLinkRepo:
         self.created.update(values)
         return SimpleNamespace(**values)
 
+    async def update(self, link, values):
+        for key, value in values.items():
+            setattr(link, key, value)
+        return link
+
 
 def _link(core="ai4ms", **overrides):
     values = {
@@ -309,6 +314,35 @@ async def test_repair_same_binding_returns_idempotent_without_write(monkeypatch)
     result = await repair_account_link(db, **_repair_kwargs())
     assert result == {"idempotent": True}
     assert repo.created == {}
+    assert db.committed == 0
+
+
+@pytest.mark.asyncio
+async def test_repair_follows_plane_rebinding_to_other_synlora_user(monkeypatch):
+    # Plane 侧把同一用户换绑到别的本方账户：旧映射改指向新账户，而不是 409 让门户跳转一直被拒
+    db = FakeDb()
+    existing = _link(synlora_user_id=3, synlora_username="old-account")
+    repo = FakeLinkRepo(existing_by_link=existing, by_binding=[existing])
+    _patch_repositories(monkeypatch, FakeUserRepo(by_username=_user()), repo)
+    result = await repair_account_link(db, **_repair_kwargs())
+    assert result == {"idempotent": False, "updated": True}
+    assert (existing.synlora_user_id, existing.synlora_username) == (5, "alice")
+    assert repo.created == {}
+    assert db.committed == 1
+
+
+@pytest.mark.asyncio
+async def test_repair_rebinding_keeps_old_mapping_when_new_account_is_taken(monkeypatch):
+    # 新账户已属于别的 Plane 用户：换绑被拒，旧映射保持不动
+    db = FakeDb()
+    existing = _link(synlora_user_id=3)
+    taken = _link(plane_user_id="p-other", account_link_id="link-2")
+    repo = FakeLinkRepo(existing_by_link=existing, by_binding=[existing], by_synlora=[taken])
+    _patch_repositories(monkeypatch, FakeUserRepo(by_username=_user()), repo)
+    with pytest.raises(HTTPException) as exc:
+        await repair_account_link(db, **_repair_kwargs())
+    assert exc.value.status_code == 409
+    assert existing.synlora_user_id == 3
     assert db.committed == 0
 
 

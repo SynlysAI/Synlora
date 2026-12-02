@@ -345,6 +345,22 @@ async def test_repair_returns_idempotent_200_for_same_binding(monkeypatch: pytes
 
 
 @pytest.mark.asyncio
+async def test_repair_returns_200_when_mapping_follows_rebinding(monkeypatch: pytest.MonkeyPatch):
+    """改指向不是新建：回 200，idempotent=False。"""
+    _service_config(monkeypatch)
+
+    async def fake_repair(*_args, **_kwargs):
+        return {"idempotent": False, "updated": True}
+
+    monkeypatch.setattr(router, "repair_account_link", fake_repair)
+    response = await router.plane_repair_account_link(_repair_body(), request=FakeRequest(SERVICE_HEADER), db=FakeDb())
+    assert response.status_code == 200
+    payload = json.loads(response.body)
+    assert payload["idempotent"] is False
+    assert payload["account_link_id"] == "link-1"
+
+
+@pytest.mark.asyncio
 async def test_repair_creates_binding_with_201(monkeypatch: pytest.MonkeyPatch):
     _service_config(monkeypatch)
 

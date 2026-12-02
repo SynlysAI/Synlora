@@ -49,7 +49,7 @@ Agent Context v3、工作区会话、RWS 共享执行、审批）。现在要用
 | 模块 | 职责 |
 |---|---|
 | `server/routers/plane_compat_router.py` | 兼容面 HTTP 端点、请求体 schema_version 冻结校验、服务凭证校验（`PLANE_SERVICE_TOKEN`，字节级常数时间比较，失败 403）、响应装配 |
-| `package/yuxi/services/plane_auth_service.py` | 配置（`PLANE_*` env）、deployment_id、Plane 浏览器登录三步代理（错误码 5900→429/5000→503/5018→403/5019→401，其余 401 防枚举）、身份收敛（登录/委托共用）、绑定补账状态机、Plane 身份建号、令牌签发 |
+| `package/yuxi/services/plane_auth_service.py` | 配置（`PLANE_*` env）、deployment_id、Plane 浏览器登录三步代理（错误码 5900→429/5000→503/5018→403/5019→401，其余 401 防枚举）、身份收敛（登录/委托共用）、绑定补账状态机（同一 Plane 用户换绑后映射跟随）、Plane 身份建号、令牌签发 |
 | `package/yuxi/repositories/plane_account_link_repository.py` | 绑定记录查询与写入 |
 | `package/yuxi/storage/postgres/models_business.py` | `PlaneAccountLink` 模型（core 分流、source；`plane_email`/`synlora_username` 为切片 P1 自服务绑定端点的既定消费字段，FK 级联 CASCADE） |
 | `storage_migration.py` + `manager.py` | business schema v9→v10：`upgrade_plane_compat_schema()` 原子建表并记录版本 |
@@ -83,6 +83,11 @@ Agent Context v3、工作区会话、RWS 共享执行、审批）。现在要用
   哈希后缀），否则取其中的中文并加 `plane_` 前缀（`plane_<中文名>`），两者
   都取不到时回落 `plane_<Plane 用户 ID 前 12 位>`；`uid` 恒为 `plane:<pid>`，
   登录与鉴权不依赖用户名。
+- **账号映射跟随 Plane 当前绑定**：Plane 删除连接或换绑凭证时不会通知本方，`account-links`
+  因此对同一（工作区, Plane 用户）的唯一映射做跟随：它指向别的本方用户时改指向请求中的
+  账户并回 200（`idempotent=false`），该用户的门户跳转不再被旧映射拒绝。目标账户已属于
+  别的 Plane 用户、同一 Plane 用户有多条映射、既有映射的工作区/Plane 用户/委托主体与请求
+  不一致（含 `account_link_id` 命中别的 Plane 用户的记录）时仍回 409，不自动改写。
 - **core 分流照搬老平台**：`core=ai4ms`（缺省）→ OpenEVA 登录与委托令牌收敛
   到绑定账户；`core=plane` → 保持 Plane 身份只合并会话可见性（别名查询在
   切片 2 接入会话列表时实现）。绑定账户删除时回落 Plane 身份。
@@ -111,7 +116,7 @@ Agent Context v3、工作区会话、RWS 共享执行、审批）。现在要用
 | 委托令牌按 core=ai4ms 收敛 | 身份错绑 | plane_compat_router | unit: test_delegated_token_converges_to_bound_account | 已收敛时不回落 | Passed |
 | 无绑定委托令牌即时建号 | 401 循环 | plane_compat_router | unit: test_delegated_token_provisions_plane_identity_when_unbound | linked_user_id 为空 | Passed |
 | 服务凭证缺失/错误拒绝 | 未授权建绑定 | plane_compat_router | unit: test_delegated_token_rejects_missing_service_credential | 403 | Passed |
-| 补账幂等/冲突语义 | 重复或错绑 | plane_auth_service | unit: test_repair_*（5 例，service 层） | 用户不匹配 403、一对多 409、绑定冲突 409 | Passed |
+| 补账幂等/冲突语义 | 重复或错绑 | plane_auth_service | unit: test_repair_*（7 例，service 层）、test_repair_returns_200_when_mapping_follows_rebinding | 用户不匹配 403、一对多 409、绑定冲突 409、新账户已被别的 Plane 用户占用时换绑被拒且旧映射不变 | Passed |
 | core 分流收敛/回落/建号语义 | 身份错绑或 401 循环 | plane_auth_service | unit: test_login_resolution_*、test_delegated_resolution_*、test_get_or_create_*、test_unique_plane_username_* | 绑定删除回落、core=plane 跳过、用户名碰撞加后缀、纯中文名取 plane_ 前缀、纯符号名回落用户 ID 前缀 | Passed |
 | 服务凭证非 ASCII 拒绝 | TypeError 成 500 | plane_compat_router | unit: test_delegated_token_rejects_non_ascii_bearer_without_500 | 403 | Passed |
 | 请求体 schema_version 冻结 | 未知协议被静默接受 | plane_compat_router | unit: test_delegated_body_rejects_unknown_schema_version、test_repair_body_* | 422 | Passed |
@@ -137,6 +142,11 @@ Agent Context v3、工作区会话、RWS 共享执行、审批）。现在要用
 
 ## 风险
 
+- **补账的一对一约束不是数据库约束**：`plane_account_links` 只有 `account_link_id` 唯一，
+  「一个本方用户只对应一个 Plane 用户」是先查后写。两个请求并发时（如同一账户被一个
+  Plane 用户换绑、同时被另一个 Plane 用户首绑）可能各自通过检查后都提交，使该账户同时
+  映射到两个 Plane 用户；此后补账命中 409 且不再自动改写，需要人工处理。调用方仅限持
+  服务令牌的 Plane 服务端，窗口为毫秒级，按已知代价接受。
 - **存量失败**：`test/unit/agents/test_builtin_discovery.py::test_builtin_skill_tool_dependencies_resolve`
   在未含本变更的工作树上同样失败（deep-research 依赖未注册的 `web_search`），
   属 yuxi 分支既有问题，需另行修复，不阻塞本提案。
