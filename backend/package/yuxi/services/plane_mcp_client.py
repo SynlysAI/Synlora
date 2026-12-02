@@ -143,6 +143,16 @@ def _is_read_only(name: str) -> bool:
     return name.startswith(PLANE_READ_ONLY_PREFIXES)
 
 
+def _uuid_hint(prop: dict[str, Any]) -> str:
+    """返回 format=uuid 约束的说明文字；无该约束返回空串。"""
+    if prop.get("format") == "uuid":
+        return "必须填 UUID，不能填名称"
+    items = prop.get("items")
+    if isinstance(items, dict) and items.get("format") == "uuid":
+        return "每个元素都必须填 UUID，不能填名称"
+    return ""
+
+
 def _prop_annotation(prop: dict[str, Any], *, required: bool = False):
     """把单个 JSON Schema 属性映射为 (注解, FieldInfo)；复杂类型宽容降级。
 
@@ -151,6 +161,10 @@ def _prop_annotation(prop: dict[str, Any], *, required: bool = False):
     """
     prop_type = prop.get("type")
     description = str(prop.get("description") or "")[:200]
+    # pydantic 模型不表达 format=uuid：把约束写进说明，否则模型会拿显示名去填 ID 类参数
+    uuid_hint = _uuid_hint(prop)
+    if uuid_hint:
+        description = f"{description}（{uuid_hint}）" if description else uuid_hint
     default = ... if required else prop.get("default", None)
     constraints: dict[str, Any] = {}
     if prop.get("minLength") is not None:

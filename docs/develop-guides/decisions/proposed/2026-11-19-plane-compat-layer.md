@@ -11,7 +11,8 @@ Plane(OpenEVA，`SynlysAI/plane` fork) 已通过 HTTP 契约深度集成老平�
 Agent Context v3、工作区会话、RWS 共享执行、审批）。现在要用 yuxi 分支
 （开源 Yuxi 架构，PostgreSQL/ARQ/LangGraph）完全替换老平台，约束条件：
 
-- **Plane 侧零代码改动**，最多修改 `SYNLORA_BASE_URL` 等集成配置；
+- **Plane 侧尽量零代码改动**，最多修改 `SYNLORA_BASE_URL` 等集成配置；唯一的例外是
+  切片 3 的当前用户身份（Plane 提交运行时附带 `plane_user`，双方各改一处）；
 - 不迁移老平台历史数据（会话、事件、绑定、PAT 一律重新开始）；
 - 用户在 yuxi 上重新创建 `yxkey_` 个人密钥并在 Plane 重新绑定；
 - yuxi 必须支持 OpenEVA 账号登录与本方账号登录（与老平台一致）。
@@ -38,7 +39,12 @@ Agent Context v3、工作区会话、RWS 共享执行、审批）。现在要用
    （`plane_projection_loop`）把 run Redis 事件流转换为 v1 字典并落库。
 3. **运行时集成（已实现主体）**：research_context/page_context 以
    "data, not instructions" 段注入 system prompt（`render_plane_runtime_prompt`，
-   12k/4k 截断、资源索引 40 项）；`pum_` 统一 MCP 客户端（`plane_mcp_client`，
+   12k/4k 截断、资源索引 40 项）；提示词另含当前用户段：Plane 提交运行时在请求体
+   附带 `plane_user`（`id`、`display_name`），随运行保存在 `origin_metadata.plane`，
+   ID 为 UUID 才渲染，并指明按人过滤的参数直接使用该 ID——个人密钥会话的令牌里
+   没有 Plane 身份，此前模型要询问用户并翻成员表才能得到 `assignee_id`；MCP 工具
+   参数的 `format=uuid` 约束在转成 pydantic 后写进参数说明。
+   `pum_` 统一 MCP 客户端（`plane_mcp_client`，
    JSON-RPC、cursor 分页、SSE/JSON 双响应封装、只读前缀过滤、会话级 Redis
    凭证 TTL 90min 不落库）；实时瞬态事件（llm/delta）经会话 SSE 转发、不落
    durable 事件。RWS 共享执行
@@ -133,7 +139,9 @@ Agent Context v3、工作区会话、RWS 共享执行、审批）。现在要用
 | 投影源键幂等 | 游标丢失重复事件 | plane_session_compat_service | unit: test_projection_replay_deduplicates_by_source_key | 游标丢失重放零新增 | Passed |
 | MCP 客户端分页/调用/错误 | 工具面不可用 | plane_mcp_client | unit: test_list_tools_paginates_with_cursor、test_call_tool_* | isError 抛错、401 语义 | Passed |
 | MCP 只读与授权双重过滤 | 写工具越权 | plane_mcp_client | unit: test_build_tools_filters_write_and_unauthorized | 写工具与未授权工具不装配 | Passed |
-| prompt 注入与截断 | 上下文泄漏为指令 | plane_context_service | unit: test_prompt_renderer_* | data-not-instructions 声明、12k/4k/40 项截断 | Passed |
+| MCP 参数保留 UUID 约束 | 模型拿显示名填 ID 类参数 | plane_mcp_client | unit: test_build_tools_keeps_uuid_constraint_hint | 无 uuid 约束的参数不加说明 | Passed |
+| prompt 注入与截断 | 上下文泄漏为指令 | plane_context_service | unit: test_prompt_renderer_sections_and_limits | data-not-instructions 声明、12k/4k/40 项截断 | Passed |
+| 当前用户进入运行时提示词 | 模型询问身份并翻成员表 | plane_context_service | unit: test_prompt_renderer_injects_plane_user_identity、test_start_run_passes_plane_user_to_service、test_submit_run_records_plane_user_in_origin_metadata | ID 非 UUID 整段不渲染、未传时为 None | Passed |
 | RWS 未配置 503 | 契约偏差 | plane_compat_router | 集成：test_plane_rws_runs_http_receipt_round_trip | 未配置 503、错误凭证 403 | Passed |
 | schema v9→v10 存量升级 | 已部署库无法启动新代码 | storage_migration + manager | unit: test_supported_legacy_business_schema_is_converged_and_versioned_as_current[9] | 非支持版本拒绝 | Passed |
 | 路由不直接执行持久化 | 架构不变量破坏 | verify_engineering_contracts | `python3 scripts/verify_engineering_contracts.py` | router 内 db.execute 被拒 | Passed |

@@ -582,6 +582,54 @@ async def test_create_session_binds_configured_agent(monkeypatch):
         assert bound == [expected]
 
 
+@pytest.mark.asyncio
+async def test_submit_run_records_plane_user_in_origin_metadata(monkeypatch):
+    """提交运行时把 Plane 传入的当前用户随运行保存（worker 据此渲染提示词）；未传则为 None。"""
+    conversation = SimpleNamespace(
+        thread_id="thread-1",
+        agent_id="default-chatbot",
+        uid=USER.uid,
+        title="",
+        status="active",
+        project_id=None,
+        extra_metadata={"source": "plane", "plane": {}},
+        created_at=None,
+        updated_at=None,
+    )
+
+    class FakeConversationRepository:
+        def __init__(self, _db):
+            pass
+
+        async def get_conversation_by_thread_id(self, _thread_id):
+            return conversation
+
+    class FakeRunRepository:
+        async def create(self, _values):
+            return None
+
+    async def noop(self, *_args, **_kwargs):
+        return None
+
+    saved = []
+
+    async def fake_submit(*, request_input, current_user, db):
+        saved.append(request_input.origin.metadata["plane"]["plane_user"])
+        return {"status": "queued", "run_id": "run-1"}
+
+    monkeypatch.setattr(service, "ConversationRepository", FakeConversationRepository)
+    monkeypatch.setattr(service, "submit_agent_request", fake_submit)
+    for name in ("_append_turn_start", "_append_user_message_event", "_maybe_set_title"):
+        monkeypatch.setattr(service.PlaneSessionCompatService, name, noop)
+    compat = service.PlaneSessionCompatService(FakeDb())
+    compat.runs = FakeRunRepository()
+
+    plane_user = {"id": "1bf6587e-a3d6-49a6-882a-4dc14740a2b4", "display_name": "肖旭"}
+    await compat.submit_run(thread_id="thread-1", user=USER, text="我有哪些待办", plane_user=plane_user)
+    await compat.submit_run(thread_id="thread-1", user=USER, text="你好")
+    assert saved == [plane_user, None]
+
+
 # ---------------------------------------------------------------------------
 # 上下文校验
 # ---------------------------------------------------------------------------

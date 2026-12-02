@@ -284,6 +284,13 @@ class SessionPatchBody(BaseModel):
         return value
 
 
+class PlaneUserContext(BaseModel):
+    """Plane 随消息传入的当前用户身份；渲染进提示词，供按人过滤时直接使用。"""
+
+    id: str = Field(min_length=1, max_length=64)
+    display_name: str = Field(default="", max_length=255)
+
+
 class V1MessageBody(BaseModel):
     """v1 消息/run 提交请求体。"""
 
@@ -292,6 +299,7 @@ class V1MessageBody(BaseModel):
     plane_mcp: PlaneMcpRuntime | None = None
     plane_meta: dict | None = None
     page_context: dict | None = None
+    plane_user: PlaneUserContext | None = None
     external_run_id: str = ""
 
     @field_validator("text")
@@ -446,6 +454,7 @@ async def plane_start_run(
             text=body.text,
             external_run_id=body.external_run_id,
             page_context=body.page_context,
+            plane_user=body.plane_user.model_dump() if body.plane_user else None,
             context_token=request.headers.get("X-Research-Context-Token", ""),
             mcp_token=request.headers.get("X-Plane-MCP-Token", ""),
             research_context=body.research_context,
