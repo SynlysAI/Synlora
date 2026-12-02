@@ -356,7 +356,8 @@ async def repair_account_link(
     """幂等补记 Plane 委托身份与本方账户的绑定（Plane 管理命令调用）。
 
     Returns:
-        {"idempotent": bool}：True 表示同绑定已存在（路由回 200），False 表示新建。
+        {"idempotent": bool}：True 表示同绑定已存在（路由回 200），False 表示新建（路由回 201）。
+        另带 "updated": True 表示同一 Plane 用户的映射被改指向请求中的账户（路由回 200）。
 
     Raises:
         HTTPException: 用户名/ID 校验失败（403）、一对多或绑定冲突（409）。
@@ -378,14 +379,19 @@ async def repair_account_link(
         and (
             existing.plane_workspace_id != workspace_id
             or existing.plane_user_id != plane_user_id
-            or str(existing.synlora_user_id) != synlora_user_id
             or existing.delegated_subject != external_subject
         )
     ):
         raise HTTPException(409, "Plane 账号绑定冲突")
 
     if existing is not None:
-        return {"idempotent": True}
+        if str(existing.synlora_user_id) == synlora_user_id:
+            return {"idempotent": True}
+        # Plane 换绑时不会通知本方：同一 Plane 用户的唯一映射若指向别的账户，跟随 Plane
+        # 当前已验证的绑定改指向，否则该用户的门户跳转会一直被旧映射拒绝。
+        await repo.update(existing, {"synlora_user_id": matched_user.id, "synlora_username": synlora_username})
+        await db.commit()
+        return {"idempotent": False, "updated": True}
 
     await repo.create(
         {
