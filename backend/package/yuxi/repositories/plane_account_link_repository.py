@@ -57,3 +57,10 @@ class PlaneAccountLinkRepository:
         self.db_session.add(link)
         await self.db_session.flush()
         return link
+
+    async def update(self, link: PlaneAccountLink, values: dict[str, Any]) -> PlaneAccountLink:
+        """更新既有绑定记录的指定字段。"""
+        for key, value in values.items():
+            setattr(link, key, value)
+        await self.db_session.flush()
+        return link
