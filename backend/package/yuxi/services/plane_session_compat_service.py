@@ -304,6 +304,7 @@ class PlaneSessionCompatService:
         research_context: ResearchContextMetadata | None = None,
         plane_mcp: PlaneMcpRuntime | None = None,
         plane_meta: dict | None = None,
+        plane_user: dict | None = None,
     ) -> dict:
         """提交 v1 run：上下文校验、幂等映射、FIFO 提交与 user/message 事件。"""
         conversation = await self.get_own_session(thread_id, user)
@@ -364,6 +365,8 @@ class PlaneSessionCompatService:
             "plane": {
                 "page_context": page_context,
                 "plane_meta": plane_meta,
+                # 当前用户只能由 Plane 给出（个人密钥里没有）：随运行保存，供 worker 渲染提示词
+                "plane_user": plane_user,
                 "research_context": effective_context.model_dump(mode="json") if effective_context else None,
                 "plane_mcp": plane_mcp.model_dump(mode="json") if plane_mcp else None,
             },

@@ -308,6 +308,29 @@ async def test_answer_endpoint_passes_structured_answers(monkeypatch: pytest.Mon
 
 
 @pytest.mark.asyncio
+async def test_start_run_passes_plane_user_to_service(monkeypatch: pytest.MonkeyPatch):
+    """提交运行时把 Plane 传入的当前用户交给兼容层；未传时为 None。"""
+    received = []
+
+    class FakeService:
+        def __init__(self, _db):
+            pass
+
+        async def submit_run(self, **kwargs):
+            received.append(kwargs.get("plane_user"))
+            return {"run_id": "v1-run"}
+
+    monkeypatch.setattr(router, "PlaneSessionCompatService", FakeService)
+    plane_user = {"id": "1bf6587e-a3d6-49a6-882a-4dc14740a2b4", "display_name": "肖旭"}
+    with_user = router.V1MessageBody(text="我有哪些待办", plane_user=plane_user)
+    without_user = router.V1MessageBody(text="你好")
+    for body in (with_user, without_user):
+        response = await router.plane_start_run("thread-1", body, request=FakeRequest({}), user=_user(), db=FakeDb())
+        assert response == {"run_id": "v1-run"}
+    assert received == [plane_user, None]
+
+
+@pytest.mark.asyncio
 async def test_repair_rejects_missing_service_credential(monkeypatch: pytest.MonkeyPatch):
     _service_config(monkeypatch)
     with pytest.raises(HTTPException) as exc:
