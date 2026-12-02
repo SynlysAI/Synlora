@@ -87,6 +87,8 @@ docker compose --profile public up -d --build web-prod
 - **后端**（`backend/`）：源码以 bind mount 挂载，api 由 `uvicorn --reload`、worker 由 `watchfiles` 热重载，保存即生效；修改 Python 依赖（`pyproject.toml` / `uv.lock`）时需重建镜像：`docker compose build api worker && docker compose up -d api worker`。
 - **前端**（`web/`）：对局域网开发地址（5173，HMR）即时生效；对 web-prod 生效需重新执行上面的构建命令。
 
+沙盒 provisioner、生产 Compose 和 schema 变更的更新步骤见[日常更新代码](docs/advanced/deployment.md#日常更新代码)。
+
 公网入口（域名、反向代理与反向隧道）属于部署环境配置，不在本仓库内维护。
 
 ## 文档导航
