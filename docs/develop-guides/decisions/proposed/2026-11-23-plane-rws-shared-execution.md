@@ -31,7 +31,7 @@ sandbox-provisioner + 一次性 Sandbox 容器，且不允许普通 Service 接�
 | `package/yuxi/agents/backends/sandbox/shared_executor.py` | 一次性共享 Sandbox 执行器：经 provisioner 创建（挂载请求）、脚本注入（shlex 全引用、stdin 关闭、输出尾部 64KiB、PIPESTATUS 精确退出码）、轮询完成、deadline 终止、`confirm_stopped` 删除确认 |
 | `docker/sandbox_provisioner/app.py` | `CreateSandboxRequest.shared_mounts`：宿主路径必须在允许根（`DOCKER_SHARED_ROOT_HOST_PATH`，挂载于 `/app/shared-root` 只读视图）内、真实目录、逐层 no-follow 校验；绑定到固定容器路径 `/workspace`（rw）与 `/assets`（ro）；容器用户对齐 WorkingCopy 属主 uid/gid（root 属主维持默认非 root 用户）；共享 Sandbox 使用 internal 网络；storage-mode=shared 与 persistent/ephemeral 互不复用 |
 | `package/yuxi/repositories/plane_rws_run_repository.py` + `models_business.py` + `manager.py` | `plane_rws_runs` 回执表（business schema v12→v13，按 run_id 幂等 upsert，不含 token） |
-| `docker-compose.yml` + `.env.template` | provisioner 挂载 `SANDBOX_SHARED_ROOT_HOST_PATH`（默认 `/dev/null` 占位）并传 `DOCKER_SHARED_ROOT_HOST_PATH`；api/worker 经 `.env` 读取 `PLANE_RWS_API_URL` / `PLANE_RWS_RUNNER_URL` / `PLANE_RWS_RUNNER_TOKEN` |
+| `docker-compose.yml`、`docker-compose.prod.yml` + `.env.template` | 开发与生产 Compose 同样为 provisioner 挂载 `SANDBOX_SHARED_ROOT_HOST_PATH`（默认 `/dev/null` 占位）并传 `DOCKER_SHARED_ROOT_HOST_PATH`；api/worker 经各自的环境文件读取 `PLANE_RWS_API_URL` / `PLANE_RWS_RUNNER_URL` / `PLANE_RWS_RUNNER_TOKEN` |
 
 关键语义决策：
 
@@ -76,6 +76,7 @@ sandbox-provisioner + 一次性 Sandbox 容器，且不允许普通 Service 接�
 | token 不进回执/日志 | 短期令牌泄漏 | plane_rws_runtime.py | unit: TOKEN not in result；集成：响应与 plane_rws_runs 行均无 token | — | Passed |
 | schema v12→v13 存量升级幂等 | 已部署库无法启动 | manager + storage_migration | 集成：test_plane_compat_schema_upgrade_is_idempotent[None/9/10/11/12]；unit: test_storage_migration 全量 | 非支持版本拒绝 | Passed |
 | rws-runs 真实 HTTP + PG 闭环 | mock 掩盖路由/持久化 | plane_compat_router | 集成：test_plane_rws_runs_http_receipt_round_trip（403/503/422/200、重放覆盖同一行、失败不落回执） | 错误凭证 403；未配置 503 | Passed |
+| 生产与开发 Compose 为 provisioner 解析出相同的 `/app/shared-root` 只读挂载与 `DOCKER_SHARED_ROOT_HOST_PATH` | 生产配置了 `SANDBOX_SHARED_ROOT_HOST_PATH` 仍被显式拒绝 | docker-compose.prod.yml + docker-compose.yml | 用同一组临时假凭据对两份 Compose 执行 `docker compose config --format json`，按未配置与已配置两种取值比较 provisioner 的 `volumes` 与 `environment`；同时比较改动前后的生产 Compose，其余服务解析结果不变 | 改动前的生产 Compose 解析结果缺该挂载与环境变量 | Passed |
 | 真实 Runner/Plane 联调 | 契约形状偏差 | plane_rws_runtime.py | 待 Runner 对 yuxi 容器可达后执行（见风险） | — | Not run |
 
 ## 风险
