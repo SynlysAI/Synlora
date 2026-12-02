@@ -1,6 +1,6 @@
 # 生产部署
 
-本页说明如何用 Docker Compose 部署 Yuxi、验证服务状态，以及从 v0.7.1 或 v0.7.2 升级到 `v0.7.3`。重要数据上线前请先在备份环境演练恢复。
+本页说明如何用 Docker Compose 部署 Yuxi、验证服务状态、日常更新代码，以及从 v0.7.1 或 v0.7.2 升级到 `v0.7.3`。重要数据上线前请先在备份环境演练恢复。
 
 ## 前置条件
 
@@ -163,6 +163,67 @@ worker 的 Compose 健康检查通过 `python -m yuxi.services.worker_health` �
 就绪接口返回 `ready` 后，再用浏览器完成登录和一次真实对话。健康或就绪状态不能证明知识库、模型、沙盒或外部服务的业务链路正确。
 
 公开头像和智能体图片通过同源 `/minio/public/...` 只读代理访问。不要把 MinIO 的 9000 对象 API 或 9001 控制台暴露到公网；知识库等私有 bucket 不经过该代理。需要单独的静态资源域名时，设置 `MINIO_PUBLIC_URL`，并在域名侧保持同样的只读限制。
+
+## 日常更新代码
+
+本节说明拉取新代码后，让变更在开发 Compose（`docker-compose.yml`）或生产 Compose（`docker-compose.prod.yml`）中生效的步骤。开发 Compose 把后端源码挂载进容器并热重载；生产 Compose 把代码打包在镜像里，需要重建镜像和容器。
+
+先更新代码：
+
+```bash
+git pull --ff-only
+```
+
+### 开发环境
+
+拉取后 `api`（`uvicorn --reload`）和 `worker`（`watchfiles`）自动重载，几秒内恢复服务，不需要重建镜像。热重载期间正在处理的请求和 Run 会中断，更新前先确认没有进行中的对话。
+
+只有改动涉及下表内容时才需要额外操作：
+
+| 改动内容 | 命令 |
+| --- | --- |
+| Python 依赖（`backend/pyproject.toml`、`backend/uv.lock`） | `docker compose build api worker && docker compose up -d api worker` |
+| 前端依赖（`web/package.json`、`web/pnpm-lock.yaml`） | `docker compose build web && docker compose up -d web` |
+| 前端生产构建 `web-prod`（已启用 `public` profile） | `docker compose --profile public up -d --build web-prod` |
+| `docker/sandbox_provisioner/` 下的代码（`app.py` 挂载进容器，没有热重载） | `docker compose up -d --no-deps --force-recreate sandbox-provisioner` |
+| Dockerfile 或 Compose 中某个服务的定义 | `docker compose up -d --build <服务名>` |
+
+前端源码（`web/src`、`web/public`、`web/index.html`）挂载进 `web` 开发服务器，改动即时生效；`web-prod` 是打包进镜像的静态站点，前端代码有任何改动都要按上表重建。
+
+更新后确认重载完成且没有报错，再请求就绪接口：
+
+```bash
+docker compose logs --tail=50 api worker
+curl --fail http://localhost:5050/api/system/ready
+```
+
+### 生产环境
+
+下面的步骤对任何代码改动都适用：镜像没有变化的服务不会被重建。重建 `api`、`worker` 会中断进行中的请求和 Run，执行前确认没有运行中的对话和沙盒会话。
+
+```bash
+docker compose --env-file .env.prod -f docker-compose.prod.yml build api sandbox-provisioner web
+docker compose --env-file .env.prod -f docker-compose.prod.yml up -d api worker sandbox-provisioner web
+docker compose --env-file .env.prod -f docker-compose.prod.yml restart web
+```
+
+- `build` 产出三个镜像：`api` 镜像同时供 `api`、`worker` 和 `storage-migrator` 使用，另两个是 `sandbox-provisioner` 和 `web`（nginx 托管的前端生产构建）。
+- `up -d` 先运行 `storage-migrator`，它以退出码 0 结束后才启动 `api` 和 `worker`；迁移器失败时 `up` 中止，`api` 和 `worker` 不会被重建，按「常用检查顺序」查看 `storage-migrator` 日志。
+- `web` 的 nginx 在启动时解析一次 `api` 的地址。`api` 容器重建后地址可能变化，此时 `web` 不重启会让 `/api` 请求全部返回 502，所以每次更新后都执行 `restart web`。
+
+`api` 的健康检查启动宽限期最长 3 分钟。等 `api`、`worker`、`sandbox-provisioner` 显示 healthy 后，经 Web 入口请求就绪接口，再完成一次真实登录和对话（见「验证部署」）：
+
+```bash
+docker compose --env-file .env.prod -f docker-compose.prod.yml ps
+curl --fail http://localhost/api/system/ready
+```
+
+### 包含 schema 变更的更新
+
+目标版本改动了 schema 版本常量（`backend/package/yuxi/storage/postgres/manager.py` 中的 `BUSINESS_SCHEMA_VERSION`、`KNOWLEDGE_SCHEMA_VERSION`）或 `backend/package/yuxi/storage_migrations/` 时，新旧代码要求的数据结构不同，不能在旧进程运行期间迁移。
+
+- 开发环境：先停止 `api` 和 `worker` 再拉取代码，否则热重载会让新代码在未迁移的数据库上启动。拉取后执行 `docker compose up -d api worker`，它会先运行 `storage-migrator`，迁移成功后再启动两个服务。
+- 生产环境：按上文「升级到 v0.7.3」中的「停机、备份与迁移」执行停机、备份和 `scripts/migrate-storage.sh`，不使用上面的直接重建步骤；迁移成功后再执行上面的 `build` 和 `up -d`。
 
 ## 开发环境端口与入口
 
