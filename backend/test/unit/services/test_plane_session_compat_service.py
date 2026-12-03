@@ -576,6 +576,30 @@ def test_plane_metadata_scope_validation():
         )
 
 
+def test_plane_metadata_scope_accepts_node_target_id():
+    """节点目标的 target.id 是 chain_node_id，不能与 project_id 比较。"""
+    node_context = _context(
+        target={
+            "type": "RESEARCH_CHAIN_NODE",
+            "workspace_id": "ws-1",
+            "workspace_slug": "ws-slug",
+            "project_id": "proj-1",
+            "research_chain_id": "chain-1",
+            "chain_node_id": "node-1",
+        }
+    )
+    meta = {
+        "workspace": {"id": "ws-1", "slug": "ws-slug"},
+        "target": {"type": "RESEARCH_CHAIN_NODE", "id": "node-1"},
+    }
+    context_service.validate_plane_metadata_scope(meta, node_context)
+    with pytest.raises(ResearchContextError):
+        context_service.validate_plane_metadata_scope(
+            {**meta, "target": {"type": "RESEARCH_CHAIN_NODE", "id": "other-node"}},
+            node_context,
+        )
+
+
 def test_v2_context_synthesizes_target():
     v2 = ResearchContextMetadata(
         schema_version="agent-context.v2",
