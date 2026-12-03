@@ -88,6 +88,7 @@ class DashboardService:
         agent_id: str | None = None,
         status: str = "all",
         search: str | None = None,
+        origin: str | None = None,
         limit: int = 100,
         offset: int = 0,
     ) -> dict[str, Any]:
@@ -97,6 +98,7 @@ class DashboardService:
             agent_id=agent_id,
             status=status,
             search=search,
+            origin=origin,
             limit=limit,
             offset=offset,
         )

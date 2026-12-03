@@ -183,6 +183,20 @@
           </a-select>
 
           <a-select
+            v-model:value="selectedOrigin"
+            aria-label="按会话来源筛选"
+            allow-clear
+            placeholder="全部来源"
+            size="small"
+            class="filter-select origin-filter"
+            @change="handleSearch"
+          >
+            <a-select-option v-for="option in ORIGIN_OPTIONS" :key="option.value" :value="option.value">
+              {{ option.label }}
+            </a-select-option>
+          </a-select>
+
+          <a-select
             v-model:value="selectedAgentId"
             aria-label="按智能体筛选"
             allow-clear
@@ -324,6 +338,12 @@
               <a-tag v-else>{{ record.status }}</a-tag>
             </template>
 
+            <template v-if="column.key === 'origin'">
+              <a-tag v-if="record.origin === 'automation'" color="purple">自动化</a-tag>
+              <a-tag v-else-if="record.origin === 'plane'" color="geekblue">Plane</a-tag>
+              <a-tag v-else color="default">Synlora</a-tag>
+            </template>
+
             <template v-if="column.key === 'message_count'">
               <span class="count-badge">{{ record.message_count }} 条</span>
             </template>
@@ -384,8 +404,14 @@ const timeRange = ref('30days')
 const includeSubagents = ref(false)
 const searchKeyword = ref('')
 const selectedStatus = ref('all')
+const selectedOrigin = ref(undefined)
 const selectedAgentId = ref(undefined)
 const selectedUid = ref(undefined)
+const ORIGIN_OPTIONS = [
+  { value: 'automation', label: '科研自动化' },
+  { value: 'plane', label: 'Plane 交互' },
+  { value: 'synlora', label: 'Synlora' }
+]
 const threadData = ref(null)
 const filterOptions = ref({ users: [], agents: [] })
 const conversationList = ref([])
@@ -424,6 +450,7 @@ const conversationColumns = [
   { title: '所属智能体', key: 'agent', width: 190 },
   { title: '用户', key: 'user', width: 180 },
   { title: '会话状态', key: 'status', width: '90px', align: 'center' },
+  { title: '来源', key: 'origin', width: '90px', align: 'center' },
   { title: '消息数', key: 'message_count', width: '90px', align: 'center' },
   { title: 'Token 消耗', key: 'total_tokens', width: '110px', align: 'right' },
   { title: '更新时间', key: 'updated_at', width: '160px' },
@@ -488,6 +515,7 @@ const loadConversations = async () => {
     const offset = (tablePagination.value.current - 1) * tablePagination.value.pageSize
     const res = await dashboardApi.getConversations({
       status: selectedStatus.value,
+      origin: selectedOrigin.value,
       search: searchKeyword.value.trim() || undefined,
       agent_id: selectedAgentId.value,
       uid: selectedUid.value,
@@ -509,6 +537,7 @@ const loadConversations = async () => {
 const resetFilters = () => {
   searchKeyword.value = ''
   selectedStatus.value = 'all'
+  selectedOrigin.value = undefined
   selectedAgentId.value = undefined
   selectedUid.value = undefined
   handleSearch()

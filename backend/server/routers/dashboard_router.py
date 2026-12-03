@@ -58,6 +58,7 @@ class ConversationListItem(BaseModel):
     agent_deleted: bool = False
     title: str | None
     status: str
+    origin: str = "synlora"
     is_pinned: bool = False
     message_count: int
     total_tokens: int | None = None
@@ -291,6 +292,7 @@ async def get_all_conversations(
     uid: str | None = None,
     agent_id: str | None = None,
     status: Literal["active", "archived", "deleted", "subagent", "all"] = "all",
+    origin: Literal["automation", "plane", "synlora"] | None = None,
     search: Annotated[str | None, Query(max_length=255)] = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 100,
     offset: Annotated[int, Query(ge=0)] = 0,
@@ -303,6 +305,7 @@ async def get_all_conversations(
         agent_id=agent_id,
         status=status,
         search=search,
+        origin=origin,
         limit=limit,
         offset=offset,
     )
