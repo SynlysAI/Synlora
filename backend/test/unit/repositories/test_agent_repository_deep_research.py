@@ -48,6 +48,7 @@ async def test_discovered_presets_creates_orchestrator_and_subagents(monkeypatch
         "poly-agent",
         "sciverse",
         "academic-research",
+        "plane-alert-judge",
     }
 
     explorer = created["research-explorer"]
@@ -63,6 +64,15 @@ async def test_discovered_presets_creates_orchestrator_and_subagents(monkeypatch
     assert academic.backend_id == DEFAULT_AGENT_BACKEND_ID and academic.is_subagent is False
     assert academic.config_json["context"]["tools"] == ["web_search"]
     assert created["spec-agent"].config_json["context"]["preload_skills"] == ["spec-nmr", "spec-spectra"]
+    # Plane 自动化 preset 以主智能体落库且零能力
+    judge = created["plane-alert-judge"]
+    assert judge.backend_id == DEFAULT_AGENT_BACKEND_ID and judge.is_subagent is False
+    assert judge.config_json["context"] == {
+        "system_prompt": judge.config_json["context"]["system_prompt"],
+        "tools": [],
+        "skills": [],
+        "subagents": [],
+    }
 
     orchestrator = created["deep-research"]
     assert orchestrator.backend_id == DEFAULT_AGENT_BACKEND_ID
