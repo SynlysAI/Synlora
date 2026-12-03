@@ -2,11 +2,39 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
 import pytest
 
 loop_mod = importlib.import_module("yuxi.services.plane_projection_loop")
+
+
+@pytest.mark.asyncio
+async def test_loop_logs_automation_metrics_on_interval(monkeypatch):
+    """指标按周期输出：活跃队列与近 24 小时终态分布进入结构化日志。"""
+    batches = iter([[("pending", 2), ("running", 1)], [("completed", 5), ("interrupted", 1)]])
+
+    class FakeSession:
+        async def execute(self, _query):
+            return SimpleNamespace(all=lambda: next(batches))
+
+    @asynccontextmanager
+    async def fake_session_context():
+        yield FakeSession()
+
+    monkeypatch.setattr(loop_mod, "pg_manager", SimpleNamespace(get_async_session_context=fake_session_context))
+    captured = []
+    sink_id = loop_mod.logger.add(lambda message: captured.append(str(message)), level="INFO")
+    try:
+        await loop_mod._log_automation_metrics_once()
+    finally:
+        loop_mod.logger.remove(sink_id)
+    assert any(
+        "plane.automation.metrics pending=2 running=1 cancel_requested=0 completed_24h=5 failed_24h=0"
+        " cancelled_24h=0 interrupted_24h=1" in line
+        for line in captured
+    )
 
 
 @pytest.mark.asyncio
