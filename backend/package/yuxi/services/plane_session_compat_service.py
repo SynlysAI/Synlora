@@ -1167,7 +1167,10 @@ class PlaneSessionCompatService:
                 {"session_id": session_id, "transport": transport},
             )
         )
-        return await poll_write_result(client, workspace_slug, request_id)
+        published = await poll_write_result(client, workspace_slug, request_id)
+        # ``plane_get_write_result`` 返回的是传输会话投影，业务结果在 ``result`` 内层。
+        transfer_result = published.get("result") if isinstance(published.get("result"), dict) else {}
+        return {**transfer_result, "business_published": published.get("business_published")}
 
     async def _project_tool_results(
         self, thread_id: str, v1_run_id: str, current_run_id: str | None, source: str
