@@ -11,11 +11,12 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
+from datetime import timedelta
 from pathlib import PurePosixPath
 from typing import Any
 
 from fastapi import HTTPException
-from sqlalchemy import select, update
+from sqlalchemy import and_, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -954,14 +955,21 @@ class PlaneSessionCompatService:
         ).scalar_one_or_none()
         if project is None:
             return
+        stale_before = utc_now_naive() - timedelta(minutes=10)
         rows = (
             (
                 await self.db.execute(
                     select(PlaneArtifactDelivery)
                     .where(
                         PlaneArtifactDelivery.thread_id == thread_id,
-                        PlaneArtifactDelivery.state.in_(("PENDING", "FAILED")),
                         PlaneArtifactDelivery.attempts < 3,
+                        or_(
+                            PlaneArtifactDelivery.state.in_(("PENDING", "FAILED")),
+                            and_(
+                                PlaneArtifactDelivery.state == "DELIVERING",
+                                PlaneArtifactDelivery.updated_at < stale_before,
+                            ),
+                        ),
                     )
                     .order_by(PlaneArtifactDelivery.id.asc())
                     .limit(10)
@@ -975,7 +983,7 @@ class PlaneSessionCompatService:
                 update(PlaneArtifactDelivery)
                 .where(
                     PlaneArtifactDelivery.id == row.id,
-                    PlaneArtifactDelivery.state.in_(("PENDING", "FAILED")),
+                    PlaneArtifactDelivery.state.in_(("PENDING", "FAILED", "DELIVERING")),
                 )
                 .values(state="DELIVERING", attempts=row.attempts + 1)
             )
