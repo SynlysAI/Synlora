@@ -25,7 +25,12 @@ def _context(summary_threshold: int = 123) -> SimpleNamespace:
 
 
 def _patch_common_graph_deps(monkeypatch: pytest.MonkeyPatch, graph_module, captured: dict) -> None:
-    monkeypatch.setattr(graph_module, "create_agent_filesystem_middleware", lambda *_args, **_kwargs: object())
+    def create_filesystem_middleware(limit: int, **_kwargs):
+        """记录构图传入的工具结果淘汰阈值。"""
+        captured["tool_token_limit_before_evict"] = limit
+        return object()
+
+    monkeypatch.setattr(graph_module, "create_agent_filesystem_middleware", create_filesystem_middleware)
 
     def create_summary_middleware_from_context(context, *, backend):
         captured["summary_context"] = context
@@ -68,6 +73,36 @@ async def test_graph_uses_shared_summary_middleware_factory(
     assert middleware_names.index("NetworkRetryMiddleware") < middleware_names.index(
         "ImageInputCompatibilityMiddleware"
     )
+
+
+@pytest.mark.parametrize(
+    ("graph_module", "agent_class", "build_args"),
+    [
+        (chatbot_graph, chatbot_graph.ChatbotAgent, (object(),)),
+        (subagent_graph, subagent_graph.SubAgentBackend, (object(), "default")),
+    ],
+)
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_graph_uses_configured_tool_token_limit(monkeypatch, graph_module, agent_class, build_args) -> None:
+    """智能体配置的工具结果淘汰阈值经 Context 装配后决定文件系统中间件的阈值。"""
+    captured: dict = {}
+    _patch_common_graph_deps(monkeypatch, graph_module, captured)
+
+    async def no_optional_middleware(_context):
+        return None
+
+    # 记忆与子智能体任务中间件只有主智能体图装配，且与本断言无关。
+    for name in ("create_memory_middleware", "create_subagent_task_middleware"):
+        monkeypatch.setattr(graph_module, name, no_optional_middleware, raising=False)
+
+    context = agent_class.context_schema()
+    context.update_config({"tool_token_limit": 6})
+    context.workdir_relative_path = "projects/11111111-1111-4111-8111-111111111111"
+
+    await graph_module._build_middlewares(context, *build_args)
+
+    assert captured["tool_token_limit_before_evict"] == 6 * 1024
 
 
 @pytest.mark.unit
