@@ -1090,9 +1090,7 @@ class PlaneAccountLink(Base):
     account_link_id = Column(String(128), nullable=False, unique=True, index=True)
     plane_workspace_id = Column(String(128), nullable=False, default="", index=True)
     plane_user_id = Column(String(128), nullable=False, index=True)
-    synlora_user_id = Column(
-        Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
-    )
+    synlora_user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
     # 历史委托身份（如 "plane-ws-{ws}-user-{user}"），用于别名会话可见性
     delegated_subject = Column(String(255), nullable=False, default="")
     # 绑定核心方：ai4ms=OpenEVA 登录收敛到本方账户；plane=只合并会话可见性
@@ -1158,8 +1156,32 @@ class PlaneSessionEvent(Base):
     payload = Column(JSON, nullable=False, default=dict)
     ts = Column(DateTime(timezone=True), nullable=False, default=utc_now)
 
+    __table_args__ = (Index("uq_plane_session_events_thread_seq", thread_id, seq, unique=True),)
+
+
+class PlaneArtifactDelivery(Base):
+    """Plane 课题 Workspace 交付幂等记录（不含文件字节）。"""
+
+    __tablename__ = "plane_artifact_deliveries"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    thread_id = Column(String(64), nullable=False)
+    run_id = Column(String(64), nullable=False)
+    source_path = Column(String(1024), nullable=False)
+    file_name = Column(String(255), nullable=False)
+    size = Column(BigInteger, nullable=False)
+    sha256 = Column(String(64), nullable=False)
+    transfer_id = Column(String(64), nullable=True)
+    state = Column(String(32), nullable=False, default="PENDING")
+    result = Column(JSON_VALUE, nullable=False, default=dict)
+    error_code = Column(String(128), nullable=True)
+    attempts = Column(Integer, nullable=False, default=0)
+    created_at = Column(DateTime, default=utc_now_naive)
+    updated_at = Column(DateTime, default=utc_now_naive, onupdate=utc_now_naive)
+
     __table_args__ = (
-        Index("uq_plane_session_events_thread_seq", thread_id, seq, unique=True),
+        Index("uq_plane_artifact_deliveries", "thread_id", "sha256", "source_path", unique=True),
+        Index("ix_plane_artifact_deliveries_thread_state", "thread_id", "state"),
     )
 
 

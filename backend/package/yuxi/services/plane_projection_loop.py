@@ -45,6 +45,7 @@ async def _project_once() -> None:
         for thread_id in thread_ids:
             try:
                 await service.project_pending_events(thread_id)
+                await service.deliver_pending_artifacts(thread_id)
             except Exception as exc:
                 logger.warning(f"plane projection failed: thread={thread_id} type={type(exc).__name__}")
 

@@ -258,6 +258,7 @@ PRESENT_ARTIFACTS_DESCRIPTION = """
 1. 可以传入当前 Project Workdir、User Data 或已授权 Skills 中的普通文件
 2. 不要传入中间过程文件，只有真正需要给用户看的结果文件才调用
 3. 可以一次传多个文件
+4. 在 Plane 会话中，展示的文件会自动交付到课题 Workspace，并在对话中生成可下载卡片
 """
 
 
