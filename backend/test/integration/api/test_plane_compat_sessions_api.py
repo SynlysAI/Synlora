@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from server.main import app
 from server.utils.auth_middleware import get_current_user, get_db
+from yuxi.services.agent_config_service import initialize_agent_presets
 from yuxi.storage.postgres.manager import PostgresManager
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
@@ -178,6 +179,161 @@ async def test_plane_v1_sessions_http_round_trip(monkeypatch):
         await admin_engine.dispose()
 
 
+async def test_plane_v1_session_binds_automation_preset_and_rejects_concurrent_run(monkeypatch):
+    """自动化 preset 可按 slug 绑定、审批模式覆盖语义成立，同会话并发提交返回 429 且不写映射。"""
+    schema = f"pytest_plane_automation_{uuid.uuid4().hex[:16]}"
+    admin_engine = create_async_engine(os.environ["POSTGRES_URL"], pool_pre_ping=True)
+    async with admin_engine.begin() as connection:
+        await connection.execute(text(f'CREATE SCHEMA "{schema}"'))
+    scoped_engine = create_async_engine(
+        os.environ["POSTGRES_URL"],
+        pool_pre_ping=True,
+        connect_args={"server_settings": {"search_path": schema}},
+    )
+    manager = object.__new__(PostgresManager)
+    PostgresManager.__init__(manager)
+    manager.async_engine = scoped_engine
+    manager._initialized = True
+    session_factory = async_sessionmaker(scoped_engine, expire_on_commit=False)
+
+    async def provide_db():
+        async with session_factory() as session:
+            yield session
+
+    test_user = SimpleNamespace(id=1, uid="plane:it-user", username="plane_it", role="user")
+
+    async def provide_user(authorization: str | None = Header(None)):
+        return test_user if authorization else None
+
+    await manager.create_business_tables()
+    await _seed(session_factory)
+    async with session_factory() as session:
+        await initialize_agent_presets(session)
+
+    import yuxi.services.plane_session_compat_service as compat_service
+    from yuxi.services.plane_auth_service import PlaneConfig
+
+    real_submit = compat_service.submit_agent_request
+    submitted: list[dict] = []
+
+    async def fake_submit(*, request_input, current_user, db):
+        submitted.append(
+            {
+                "agent_slug": request_input.agent_slug,
+                "approval": request_input.tool_approval_mode,
+                "external_run_id": (request_input.origin.metadata or {}).get("external_run_id"),
+            }
+        )
+        return {"run_id": f"run-http-{len(submitted)}", "status": "dispatched"}
+
+    monkeypatch.setattr(compat_service, "submit_agent_request", fake_submit)
+    monkeypatch.setattr(compat_service, "plane_config", PlaneConfig(plane_default_approval_mode="always_allow"))
+    previous_overrides = app.dependency_overrides.copy()
+    app.dependency_overrides[get_db] = provide_db
+    app.dependency_overrides[get_current_user] = provide_user
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            headers = {"Authorization": "Bearer test"}
+            created = await client.post(
+                "/api/v1/sessions",
+                json={
+                    "title": "[自动化] research_alert.action_match · e2e",
+                    "assistant_id": "plane-alert-judge",
+                    "approval_mode": "ask_for_dangerous",
+                },
+                headers=headers,
+            )
+            assert created.status_code == 201, created.text
+            session_doc = created.json()
+            thread_id = session_doc["_id"]
+            assert session_doc["assistant_id"] == "plane-alert-judge"
+            assert session_doc["approval_mode"] == "ask_for_dangerous"
+            async with session_factory() as session:
+                context = (
+                    await session.execute(
+                        text("SELECT config_json->'context' FROM agents WHERE slug = 'plane-alert-judge'")
+                    )
+                ).scalar_one()
+            assert context["tools"] == [] and context["skills"] == [] and context["subagents"] == []
+            assert "不向用户提问" in context["system_prompt"]
+
+            # 部署默认 always_allow 为覆盖语义：会话要求 ask_for_dangerous 仍提交 always_trust
+            run = await client.post(
+                f"/api/v1/sessions/{thread_id}/runs",
+                json={"text": "判定", "external_run_id": "automation:run-1"},
+                headers=headers,
+            )
+            assert run.status_code == 202, run.text
+            assert submitted[-1] == {
+                "agent_slug": "plane-alert-judge",
+                "approval": "always_trust",
+                "external_run_id": "automation:run-1",
+            }
+
+            # 部署默认非 always_allow 时按会话审批模式映射
+            monkeypatch.setattr(
+                compat_service, "plane_config", PlaneConfig(plane_default_approval_mode="ask_for_dangerous")
+            )
+            second = await client.post(
+                f"/api/v1/sessions/{thread_id}/runs",
+                json={"text": "再判定", "external_run_id": "automation:run-2"},
+                headers=headers,
+            )
+            assert second.status_code == 202, second.text
+            assert submitted[-1]["approval"] == "default"
+
+            # 同会话已有 FIFO 队头：真实提交路径按老平台口径 429，且不写兼容映射
+            monkeypatch.setattr(compat_service, "submit_agent_request", real_submit)
+            async with session_factory() as session:
+                conversation_id = (
+                    await session.execute(text("SELECT id FROM conversations WHERE thread_id = :t"), {"t": thread_id})
+                ).scalar_one()
+                message_id = (
+                    await session.execute(
+                        text(
+                            "INSERT INTO messages (conversation_id, role, content, message_type, delivery_status)"
+                            " VALUES (:cid, 'user', '排队的请求', 'text', 'complete') RETURNING id"
+                        ),
+                        {"cid": conversation_id},
+                    )
+                ).scalar_one()
+                await session.execute(
+                    text(
+                        "INSERT INTO agent_run_requests (request_id, uid, agent_slug, conversation_thread_id, source,"
+                        " channel, origin_metadata, queue_policy, status, input_message_id, input_payload,"
+                        " created_at, updated_at)"
+                        " VALUES ('queued-head', :uid, 'plane-alert-judge', :thread, 'plane', 'plane', '{}'::json,"
+                        " 'enqueue', 'queued', :mid, '{}'::json, now(), now())"
+                    ),
+                    {"uid": test_user.uid, "thread": thread_id, "mid": message_id},
+                )
+                await session.commit()
+            concurrent = await client.post(
+                f"/api/v1/sessions/{thread_id}/runs",
+                json={"text": "并发", "external_run_id": "automation:run-3"},
+                headers=headers,
+            )
+            assert concurrent.status_code == 429, concurrent.text
+            async with session_factory() as session:
+                mappings = (
+                    (
+                        await session.execute(
+                            text("SELECT external_run_id FROM plane_compat_runs WHERE thread_id = :t"), {"t": thread_id}
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+            assert "automation:run-3" not in mappings
+    finally:
+        app.dependency_overrides.clear()
+        app.dependency_overrides.update(previous_overrides)
+        async with admin_engine.begin() as connection:
+            await connection.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
+        await scoped_engine.dispose()
+        await admin_engine.dispose()
+
+
 @pytest.mark.asyncio
 async def test_plane_session_attaches_to_workspace_project(monkeypatch):
     """带 plane_meta 的会话归属确定性 Plane 工作区项目（uuid5 确定性 id）。"""
@@ -222,8 +378,8 @@ async def test_plane_session_attaches_to_workspace_project(monkeypatch):
             text(
                 "INSERT INTO agents (slug, backend_id, name, pics, config_json, share_config, is_default, is_subagent)"
                 " VALUES ('default-chatbot', 'chatbot', 'IT', '[]'::jsonb, '{}'::jsonb,"
-                " ('{ \"version\": 2, \"read_scope\": { \"access_level\": \"global\","
-                " \"department_ids\": [], \"user_uids\": [] } }')::jsonb, TRUE, FALSE)"
+                ' (\'{ "version": 2, "read_scope": { "access_level": "global",'
+                ' "department_ids": [], "user_uids": [] } }\')::jsonb, TRUE, FALSE)'
             )
         )
         await session.commit()

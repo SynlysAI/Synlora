@@ -21,6 +21,19 @@ BLOCK_BEFORE_RESPONSE_MARKER = "DETERMINISTIC_BLOCK_BEFORE_RESPONSE"
 TOOL_ERROR_MARKER = "DETERMINISTIC_TOOL_ERROR"
 LARGE_TOOL_RESULT_MARKER = "DETERMINISTIC_LARGE_TOOL_RESULT"
 LARGE_TOOL_CALL_ID = "call-large-tool-result"
+PLANE_AUTOMATION_MARKER = "PLANE_AUTOMATION_E2E"
+PLANE_INTERRUPT_MARKER = "PLANE_INTERRUPT_E2E"
+# Plane 科研自动化 E2E：JUDGE 智能体按任务 schema 返回的固定判定
+PLANE_JUDGE_OUTPUT = json.dumps(
+    {
+        "match": True,
+        "confidence": 0.92,
+        "reasons": ["行动项 due_at 已过且无提交记录"],
+        "evidence_refs": [{"kind": "task", "id": "task-e2e-1"}],
+    },
+    ensure_ascii=False,
+)
+PLANE_ASK_TOOL_CALL_ID = "call-plane-ask"
 BLOCKING_REQUEST_TOKENS: set[str] = set()
 BLOCKING_REQUEST_TOKENS_LOCK = Lock()
 SUBAGENT_GATES: dict[str, Event] = {}
@@ -39,6 +52,21 @@ def validate_request(authorization: str | None, request: dict) -> str | None:
     if not isinstance(messages, list) or not messages:
         return "messages_required"
     serialized_messages = json.dumps(messages, ensure_ascii=False)
+    if PLANE_AUTOMATION_MARKER in serialized_messages or PLANE_INTERRUPT_MARKER in serialized_messages:
+        # Plane 自动化 E2E 不经 Skill 装配：JUDGE 智能体不得带提问/子智能体工具，
+        # 中断剧本则必须真的拿到 ask_user_question 才能进入 interrupted
+        tool_names = {
+            item.get("function", {}).get("name")
+            for item in request.get("tools") or []
+            if isinstance(item, dict) and isinstance(item.get("function"), dict)
+        }
+        if PLANE_AUTOMATION_MARKER in serialized_messages:
+            if tool_names & {"ask_user_question", "subagent_start", "subagent_await", "task"}:
+                return "plane_judge_tool_policy_violation"
+            return None
+        if "ask_user_question" not in tool_names:
+            return "plane_ask_tool_missing"
+        return None
     if EXPECTED_OUTPUT not in serialized_messages:
         return "expected_input_missing"
     if EXPECTED_PRELOADED_SKILL_MARKER not in serialized_messages:
@@ -98,6 +126,62 @@ def _stream_payloads(model: str, messages: list[dict]) -> list[dict]:
         "created": int(time.time()),
         "model": model,
     }
+    if PLANE_AUTOMATION_MARKER in serialized_messages:
+        return [
+            {
+                **common,
+                "choices": [
+                    {"index": 0, "delta": {"role": "assistant", "content": PLANE_JUDGE_OUTPUT}, "finish_reason": None}
+                ],
+            },
+            {
+                **common,
+                "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 8, "completion_tokens": 4, "total_tokens": 12},
+            },
+        ]
+    if PLANE_INTERRUPT_MARKER in serialized_messages:
+        return [
+            {
+                **common,
+                "choices": [
+                    {
+                        "index": 0,
+                        "delta": {
+                            "role": "assistant",
+                            "tool_calls": [
+                                {
+                                    "index": 0,
+                                    "id": PLANE_ASK_TOOL_CALL_ID,
+                                    "type": "function",
+                                    "function": {
+                                        "name": "ask_user_question",
+                                        "arguments": json.dumps(
+                                            {
+                                                "questions": [
+                                                    {
+                                                        "question_id": "q-e2e",
+                                                        "question": "E2E：是否继续判定？",
+                                                        "options": [{"label": "继续", "value": "yes"}],
+                                                    }
+                                                ]
+                                            },
+                                            ensure_ascii=False,
+                                        ),
+                                    },
+                                }
+                            ],
+                        },
+                        "finish_reason": None,
+                    }
+                ],
+            },
+            {
+                **common,
+                "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}],
+                "usage": {"prompt_tokens": 8, "completion_tokens": 2, "total_tokens": 10},
+            },
+        ]
     tool_results = {
         message.get("tool_call_id"): message.get("content") for message in messages if message.get("role") == "tool"
     }

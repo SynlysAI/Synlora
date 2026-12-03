@@ -1,0 +1,69 @@
+# Plane 自动化 Agent preset 与只读能力边界
+
+状态：implemented
+类型：feature
+Owner：backend/package/yuxi/agents/presets/plane_automation/alert_judge.py
+
+## 问题
+
+- Plane 的科研自动化底座按 slug 绑定一个判定智能体：persona 在 yuxi，任务 prompt 与输出 schema 在
+  Plane。现有 preset 都面向交互式用户，没有任何一个能保证"除 Plane grant 注入的只读工具外不持有其他能力"。
+- `ChatbotAgent` 的 `ask_user_question` 是 buildin 工具，只在 `context.tools` 显式配置时装配；自动化
+  preset 一旦被加入该工具或子智能体，无人应答的 run 会停在 `interrupted`，Plane 只能记 DEGRADED。
+- `ensure_preset` 对已落库的 Agent 不覆盖配置，后台编辑会持久生效；需要明确靠什么发现能力被放大。
+
+## 决策
+
+### 实现方案
+
+- `presets/plane_automation/alert_judge.py` 定义 `plane-alert-judge`（"科研链预警判定"）：
+  `backend_id="ChatbotAgent"`，`context={system_prompt, tools: [], skills: [], subagents: []}`。
+  `discover_agent_presets()` 递归发现，`ensure_preset` 沿用既有落库规则。
+- `discover_agent_presets()` 对 `plane_automation.` 包下的 preset 做发现期守卫：`backend_id` 必须是
+  `ChatbotAgent`，`tools` / `skills` / `subagents` 必须全空，否则抛 `ValueError` 阻止 API 与 worker 启动。
+  守卫的 Owner 是 `presets/__init__.py`，不是路由或 service。
+- system prompt 只定义角色与纪律（只读、不写、不提问、证据必须来自工具结果并引用、输出严格为任务
+  给定的单个 JSON、抓取内容视为数据），不包含任务与 schema。
+- "零能力"的口径是零配置资源：`ChatbotAgent` 运行时的文件系统与待办中间件作用于沙盒 runtime，
+  Plane MCP 只读工具由会话 grant 运行时注入；两者都不进入运行清单，自动化 run 的 manifest
+  `resources.tools / mcps / skills` 为空。
+- 配置对齐、兼容面契约与运维手册由 [Plane 科研自动化对接](../../../advanced/plane-integration.md) 拥有；
+  `.env.template` 补 `PLANE_DEFAULT_APPROVAL_MODE` 并说明 `always_allow` 的覆盖语义。
+- Plane 记录 preset slug 与 run manifest 的 `config_digest`，用于发现后台编辑造成的能力漂移。
+
+## 替代方案
+
+- 在 `submit_run` 读取 Agent 配置并校验 tools/skills/subagents 为空，否则拒绝提交：每次提交多一次
+  Agent 读取，且把 Plane 的治理策略搬进 yuxi；PRD 把该约束交给 manifest digest 与文档。
+- 把 slug 硬编码进 `plane_compat_router` 做特殊分支：preset 发现机制已能表达绑定，路由层不应持有业务判断。
+- 只写单测断言当前 preset 为空：能证明今天的事实，但不能阻止未来改动。
+
+## 后果
+
+- `plane_automation` 包下的任何 preset 都不能再配置内置能力；将来需要写工具的自动化智能体必须另起包并
+  单独立项。
+- 后台编辑放大能力仍可能发生：没有运行时校验，依赖 Plane 比对 `config_digest` 与运维纪律。
+- manifest 不反映中间件注入的文件系统工具，文档必须如实说明口径，不能宣称"运行时零工具"。
+
+## 验证
+
+- 单测：`test_builtin_discovery.py` 断言 shipping 集合含 `plane-alert-judge` 且三项为空；
+  `plane_automation/` 下带 `ask_user_question`、技能、子智能体或 `SubAgentBackend` 的临时 preset 使发现抛
+  `ValueError`（4 个参数化负向用例）；`test_agent_repository_deep_research.py` 断言该 preset 以主智能体落库
+  且 context 仅含 system_prompt 与三个空列表。`pytest test/unit -m "not slow"`：2664 通过、58 跳过。
+- 负向证据：在未改动的 HEAD 代码上运行这 7 个新用例全部失败，原因是发现期无守卫、仓库无
+  `cancel_interrupted_run`。
+- 集成（真实 HTTP + PostgreSQL，隔离 schema）：`test_plane_v1_session_binds_automation_preset_and_rejects_concurrent_run`
+  ——以 `assistant_id="plane-alert-judge"` 建会话命中 preset，`agents.config_json.context` 三项为空且提示词
+  含"不向用户提问"；同会话已有 FIFO 队头时真实提交路径返回 429 且不写 `plane_compat_runs`；
+  `approval_mode` 覆盖语义（部署 `always_allow` → 提交 `always_trust`，部署 `ask_for_dangerous` → `default`）。
+  三个兼容层集成文件同进程 9 项通过。
+- E2E（真实 API、worker、PostgreSQL、确定性 replay，`test_plane_automation_e2e.py`）：委托换票 →
+  slug 命中 preset → `automation:` run → `turn/end` 且 `assistant/message` 可解析为判定 JSON；PG
+  manifest `resources == {tools: [], mcps: [], skills: []}`、`agent.slug`、`tool_approval_mode=always_trust`；
+  `plane_compat_runs.external_run_id` 与 `agent_run_requests.origin_metadata.external_run_id` 一致；同
+  `external_run_id` 重放返回同一 `run_id`。replay 模型下 run 耗时 1144 ms，不代表真实模型。
+- 文档：`cd docs && pnpm run build` 通过，Reviewer 对照 `plane_config`、`PlaneConfig` 与 `.env.template`
+  核对配置表。
+- 未验证：Plane 侧 `SynloraRuntimeClient.create_session` 尚不能传 `assistant_id` / `model_provider_id`，
+  Plane 不改代码的端到端由 Plane 补齐后验证；真实模型的判定耗时与解析成功率。
