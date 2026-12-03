@@ -146,6 +146,8 @@ class SkillsMiddleware(AgentMiddleware):
         runtime_skills = self._get_runtime_skills(runtime_context)
         effective_skills = self._get_effective_skills(runtime_context)
         base_tool_names = set(normalize_string_list(getattr(runtime_context, "tools", None)))
+        # present_artifacts 是交付入口，始终注册且始终可见，不参与 Skill 门控。
+        base_tool_names.add("present_artifacts")
         gated: set[str] = set()
         for slug in effective_skills:
             gated.update(runtime_skills.get(slug, {}).get("tools", []))
