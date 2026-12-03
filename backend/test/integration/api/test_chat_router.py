@@ -674,6 +674,7 @@ async def test_agent_detail_filters_configurable_items_by_role(
     assert "summary_keep_messages" not in user_items
     assert "summary_prompt" not in user_items
     assert "summary_tool_result_token_limit" not in user_items
+    assert "tool_token_limit" not in user_items
     assert "max_execution_steps" not in user_items
 
     admin_agent_response = await test_client.get(f"/api/agent/{agent_id}", headers=admin_headers)
@@ -683,6 +684,7 @@ async def test_agent_detail_filters_configurable_items_by_role(
     assert "summary_keep_messages" in admin_items
     assert "summary_prompt" in admin_items
     assert "summary_tool_result_token_limit" in admin_items
+    assert "tool_token_limit" in admin_items
     assert "max_execution_steps" in admin_items
 
 

@@ -56,6 +56,7 @@ async def test_saved_restricted_settings_survive_runtime_but_writes_require_role
         "summary_keep_messages": 7,
         "summary_prompt": "摘要 {messages}",
         "summary_tool_result_token_limit": 123,
+        "tool_token_limit": 6,
         "max_execution_steps": 42,
         "model_retry_times": 5,
     }
@@ -90,6 +91,7 @@ def test_get_configurable_items_filters_admin_fields_for_user():
     assert "summary_keep_messages" not in items
     assert "summary_prompt" not in items
     assert "summary_tool_result_token_limit" not in items
+    assert "tool_token_limit" not in items
     assert "max_execution_steps" not in items
 
 
@@ -112,6 +114,7 @@ def test_get_configurable_items_allows_admin_and_superadmin_fields():
     assert "summary_keep_messages" in admin_items
     assert "summary_prompt" in admin_items
     assert "summary_tool_result_token_limit" in admin_items
+    assert "tool_token_limit" in admin_items
     assert "max_execution_steps" in admin_items
     assert "secret_setting" in superadmin_items
 
