@@ -212,8 +212,10 @@ ASK_QUESTIONS = [
 ]
 
 
-async def _seed_interrupted_question_run(session_factory, *, thread_id, conversation_id, run_id, call_id):
-    """落一条停在提问中断的内部 run 及其 ask_user_question 工具行，即 worker 写入 interrupt 信标后的状态。"""
+async def _seed_interrupted_question_run(
+    session_factory, *, thread_id, conversation_id, run_id, call_id, error_type="ask_user_question_required"
+):
+    """落一条停在中断的内部 run（提问时附带 ask_user_question 工具行），即 worker 写入 interrupt 信标后的状态。"""
     async with session_factory() as session:
         await session.execute(
             text(
@@ -222,7 +224,7 @@ async def _seed_interrupted_question_run(session_factory, *, thread_id, conversa
                 " error_type, error_message, finished_at)"
                 " VALUES (:run_id, :conversation_id, :thread_id, :run_id, 'default-chatbot', :uid, 'interrupted',"
                 " :run_id, 'plane', 'plane', '{}'::json, 'chat', :input_payload, '{}'::jsonb,"
-                " 'ask_user_question_required', '需要用户回答问题', now())"
+                " :error_type, '等待用户处理', now())"
             ),
             {
                 "run_id": run_id,
@@ -230,8 +232,12 @@ async def _seed_interrupted_question_run(session_factory, *, thread_id, conversa
                 "thread_id": thread_id,
                 "uid": TEST_USER.uid,
                 "input_payload": json.dumps({"model_spec": "default", "tool_approval_mode": "default"}),
+                "error_type": error_type,
             },
         )
+        if error_type != "ask_user_question_required":
+            await session.commit()
+            return
         await session.execute(
             text(
                 "INSERT INTO messages (conversation_id, role, content, message_type, extra_metadata, run_id,"
@@ -517,6 +523,102 @@ async def test_plane_question_projects_with_tool_call_id_and_accepts_structured_
         finally:
             for run_id in run_ids:
                 await redis.delete(f"run:events:{run_id}", f"plane:proj:{run_id}", f"plane:proj:tools:{run_id}")
+
+
+@pytest.mark.parametrize(
+    ("error_type", "interrupt_chunk", "expected_ask_kind"),
+    [
+        ("ask_user_question_required", {"questions": ASK_QUESTIONS, "source": "ask_user_question"}, "question"),
+        (
+            "human_approval_required",
+            {"approval": {"action_requests": [{"name": "execute", "id": "tc-approve", "args": {"cmd": "ls"}}]}},
+            "approval",
+        ),
+    ],
+)
+async def test_plane_cancel_on_interrupted_run_converges_to_cancelled(
+    monkeypatch, error_type, interrupt_chunk, expected_ask_kind
+):
+    """提问与审批中断经 v1 cancel 都收敛为 cancelled：不创建 resume run，投影 turn/aborted 供 Plane 对账。"""
+    from yuxi.services.run_queue_service import append_run_stream_event
+    from yuxi.storage.redis import get_async_redis_client
+
+    run_id = f"pytest-plane-{uuid.uuid4().hex}"
+
+    async def fake_submit(*, request_input, current_user, db):
+        return {"run_id": run_id, "status": "dispatched"}
+
+    async with _isolated_plane_api(monkeypatch) as session_factory:
+        monkeypatch.setattr(compat_service, "submit_agent_request", fake_submit)
+        redis = await get_async_redis_client()
+        try:
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                thread_id, conversation_id = await _create_session(
+                    client, session_factory, f"YUXI_TEST_CONVERSATION_plane-cancel-{error_type}"
+                )
+                submitted = await client.post(
+                    f"/api/v1/sessions/{thread_id}/runs",
+                    json={"text": "判定", "external_run_id": f"automation:{run_id}"},
+                    headers=HEADERS,
+                )
+                assert submitted.status_code == 202, submitted.text
+                v1_run_id = submitted.json()["run_id"]
+                await _seed_interrupted_question_run(
+                    session_factory,
+                    thread_id=thread_id,
+                    conversation_id=conversation_id,
+                    run_id=run_id,
+                    call_id="call-ask",
+                    error_type=error_type,
+                )
+                await append_run_stream_event(
+                    run_id,
+                    "interrupt",
+                    {"reason": error_type, "chunk": {"status": error_type, **interrupt_chunk}},
+                    thread_id=thread_id,
+                )
+                await append_run_stream_event(run_id, "end", {"status": "interrupted"}, thread_id=thread_id)
+                before = await _read_events(client, thread_id)
+                assert before[-1]["type"] == "ask/user" and before[-1]["payload"]["kind"] == expected_ask_kind
+
+                cancelled = await client.post(f"/api/v1/runs/{v1_run_id}/cancel", headers=HEADERS)
+                assert cancelled.status_code == 200, cancelled.text
+                assert cancelled.json() == {"ok": True}
+
+                async with session_factory() as session:
+                    row = (
+                        await session.execute(
+                            text(
+                                "SELECT status, error_type, finished_at, worker_id FROM agent_runs WHERE id = :run_id"
+                            ),
+                            {"run_id": run_id},
+                        )
+                    ).one()
+                    resume_count = (
+                        await session.execute(
+                            text("SELECT count(*) FROM agent_runs WHERE created_by_run_id = :run_id"),
+                            {"run_id": run_id},
+                        )
+                    ).scalar_one()
+                    current_run_id = (
+                        await session.execute(
+                            text("SELECT current_run_id FROM plane_compat_runs WHERE v1_run_id = :v1"),
+                            {"v1": v1_run_id},
+                        )
+                    ).scalar_one()
+                assert row.status == "cancelled" and row.error_type == "cancelled"
+                assert row.finished_at is not None and row.worker_id is None
+                assert resume_count == 0 and current_run_id == run_id
+
+                after = await _read_events(client, thread_id)
+                assert after[-1]["type"] == "turn/aborted"
+                assert after[-1]["payload"] == {"reason": "cancelled", "run_id": v1_run_id}
+                runs = await client.get(f"/api/v1/sessions/{thread_id}/runs", headers=HEADERS)
+                assert runs.json()[0]["status"] == "aborted"
+                # 已是终态：再次取消不再改变事实
+                assert (await client.post(f"/api/v1/runs/{v1_run_id}/cancel", headers=HEADERS)).json() == {"ok": False}
+        finally:
+            await redis.delete(f"run:events:{run_id}", f"plane:proj:{run_id}", f"plane:proj:tools:{run_id}")
 
 
 class _SseConnection:

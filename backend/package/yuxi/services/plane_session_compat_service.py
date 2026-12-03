@@ -39,7 +39,7 @@ from yuxi.services.plane_context_service import (
     validate_research_context,
 )
 from yuxi.services.project_service import create_project_record
-from yuxi.services.run_queue_service import list_run_stream_events
+from yuxi.services.run_queue_service import append_run_stream_event, list_run_stream_events, publish_cancel_signals
 from yuxi.workspace.paths import ensure_bound_user_workdir
 from yuxi.storage.redis import get_async_redis_client
 from yuxi.storage.postgres.models_business import AgentRun, Conversation, Message, Project, User
@@ -51,6 +51,8 @@ PLANE_SESSION_SOURCE = "plane"
 DEFAULT_PLANE_AGENT_SLUG = "default-chatbot"
 V1_TERMINAL_TURN_EVENTS = ("turn/end", "turn/aborted")
 ARGS_PREVIEW_LIMIT = 600
+# Plane 科研自动化 run 的对账键前缀；来源筛拣与观测按此识别
+AUTOMATION_EXTERNAL_RUN_ID_PREFIX = "automation:"
 # 工具消息的终态；running/interrupted/abandoned 行的内容不是可展示的结果
 TOOL_RESULT_STATUSES = ("completed", "failed")
 
@@ -71,6 +73,41 @@ def _yuxi_status_to_v1(status: str) -> str:
         "cancelled": "aborted",
         "interrupted": "running",
     }.get(status, status)
+
+
+def run_origin(external_run_id: str | None) -> str:
+    """按 Plane 对账键前缀区分自动化 run 与交互式 Plane run。"""
+    if str(external_run_id or "").startswith(AUTOMATION_EXTERNAL_RUN_ID_PREFIX):
+        return "automation"
+    return PLANE_SESSION_SOURCE
+
+
+def _log_run_event(
+    event: str,
+    *,
+    v1_run_id: str,
+    external_run_id: str | None,
+    run: AgentRun | None,
+    agent_slug: str | None = None,
+    model_spec: str | None = None,
+    status: str | None = None,
+) -> None:
+    """以固定字段记录 v1 run 的提交与终态，供按来源筛拣与统计自动化流量。"""
+    manifest = (run.manifest or {}) if run is not None else {}
+    duration_ms = None
+    if run is not None and run.created_at and run.finished_at and run.finished_at >= run.created_at:
+        duration_ms = int((run.finished_at - run.created_at).total_seconds() * 1000)
+    logger.info(
+        "plane.run.{} run_id={} external_run_id={} origin={} agent={} model={} status={} duration_ms={}",
+        event,
+        v1_run_id,
+        external_run_id,
+        run_origin(external_run_id),
+        agent_slug or (run.agent_slug if run is not None else None),
+        model_spec or ((manifest.get("model") or {}).get("spec") if manifest else None),
+        status,
+        duration_ms,
+    )
 
 
 def _tool_result_payload(message: Message, v1_run_id: str) -> dict[str, Any]:
@@ -411,6 +448,14 @@ class PlaneSessionCompatService:
             if existing is not None and existing.thread_id == thread_id:
                 return {"session_id": thread_id, "run_id": existing.v1_run_id}
             raise
+        _log_run_event(
+            "submitted",
+            v1_run_id=v1_run_id,
+            external_run_id=external_run_id or None,
+            run=None,
+            agent_slug=conversation.agent_id,
+            model_spec=plane_meta_store.get("model_provider_id") or None,
+        )
         await self._append_turn_start(thread_id, v1_run_id)
         await self._append_user_message_event(thread_id, v1_run_id, text)
         await self._maybe_set_title(conversation, text)
@@ -491,7 +536,7 @@ class PlaneSessionCompatService:
         return {"ok": True}
 
     async def cancel_run(self, v1_run_id: str, user) -> dict:
-        """取消 run；审批等待中的 run 以拒绝工具恢复，释放线程。"""
+        """取消 run；等待回答或审批的 run 直接收敛为 cancelled，释放线程。"""
         mapping = await self._own_mapping(v1_run_id, user)
         current_run_id = (
             await self._dynamic_current_run_id(mapping.thread_id, user.uid, mapping.uid, mapping.current_run_id) or ""
@@ -501,22 +546,25 @@ class PlaneSessionCompatService:
         if run is None:
             return {"ok": False}
         if run.status == "interrupted":
-            if run.error_type != "human_approval_required":
-                raise HTTPException(409, "当前没有等待审批的问题，无法取消")
-            view = await create_resume_run_view(
-                agent_slug=run.agent_slug,
-                thread_id=mapping.thread_id,
-                meta={},
-                current_uid=user.uid,
-                db=self.db,
-                resume={"decisions": [{"type": "reject"}]},
-                created_by_run_id=current_run_id,
-                source=PLANE_SESSION_SOURCE,
-                channel="plane",
-                external_id=v1_run_id,
+            # interrupted 已失去 worker lease，没有 owner 处理取消请求；在 owning transaction
+            # 内直接收敛为 cancelled，再向 run 事件流补终态信标供投影
+            _cancelled, changed, descendants = await repo.cancel_interrupted_run(
+                run_id=current_run_id,
+                uid=str(user.uid),
             )
-            await self.runs.set_current_run_id(mapping, view["run_id"])
+            if not changed:
+                return {"ok": False}
             await self.db.commit()
+            await publish_cancel_signals([child_id for child_id, _thread_id in descendants])
+            try:
+                await append_run_stream_event(
+                    current_run_id,
+                    "end",
+                    {"status": "cancelled", "chunk": {"status": "interrupted", "message": "对话已取消"}},
+                    thread_id=mapping.thread_id,
+                )
+            except Exception:
+                logger.warning(f"plane cancel end event publish failed: run={current_run_id}", exc_info=True)
             return {"ok": True}
         if run.status in ("completed", "failed", "cancelled"):
             return {"ok": False}
@@ -791,18 +839,27 @@ class PlaneSessionCompatService:
     async def _project_end(self, thread_id: str, mapping: PlaneCompatRunModel, end_status: str, source: str) -> None:
         """终态投影：三种终态都先补齐已结束的工具结果；interrupted 不收尾，完成补最终回复后收尾。"""
         v1_run_id = mapping.v1_run_id
-        if await self.events.source_exists(thread_id, f"{source}:assistant") or await self.events.source_exists(
-            thread_id, f"{source}:end"
+        if (
+            await self.events.source_exists(thread_id, f"{source}:assistant")
+            or await self.events.source_exists(thread_id, f"{source}:end")
+            or await self.events.source_exists(thread_id, f"{source}:aborted")
         ):
             return  # 该 run 的终态已投影（重复 end 信标）
+        run_result = await self.db.execute(select(AgentRun).where(AgentRun.id == mapping.current_run_id))
+        run = run_result.scalar_one_or_none()
+        _log_run_event(
+            "finished",
+            v1_run_id=v1_run_id,
+            external_run_id=mapping.external_run_id,
+            run=run,
+            status=end_status,
+        )
         if end_status == "interrupted":
             # 审批等待前已执行的工具结果仍需可见（老平台按发生时落盘）
             await self._project_tool_results(thread_id, v1_run_id, mapping.current_run_id, source)
             return
         if end_status == "completed":
             current_run_id = mapping.current_run_id
-            result = await self.db.execute(select(AgentRun).where(AgentRun.id == current_run_id))
-            run = result.scalar_one_or_none()
             output = None
             if run is not None and run.output_message_id:
                 output_result = await self.db.execute(select(Message).where(Message.id == run.output_message_id))

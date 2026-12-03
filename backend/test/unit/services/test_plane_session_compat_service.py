@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib
 import json
+from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
@@ -127,6 +128,18 @@ def _mapping(v1="v1-run", thread="t1", current="run-internal"):
     )
 
 
+def _completed_run(output_message_id=11):
+    """completed 内部 run 的最小投影形状（含 ORM 行上的时间与 manifest 字段）。"""
+    return SimpleNamespace(
+        status="completed",
+        output_message_id=output_message_id,
+        agent_slug="default-chatbot",
+        created_at=None,
+        finished_at=None,
+        manifest=None,
+    )
+
+
 def _envelope(event, payload):
     return {"seq": f"1-{event}", "event_type": event, "payload": {"schema_version": 1, "payload": payload}, "ts": 1}
 
@@ -148,7 +161,7 @@ async def test_projection_converts_full_lifecycle(monkeypatch):
     db = FakeDb(
         results=[
             "run-internal",
-            SimpleNamespace(status="completed", output_message_id=11),
+            _completed_run(),
             SimpleNamespace(id=9, content="最终回复"),
         ]
     )
@@ -182,7 +195,7 @@ async def test_projection_converts_full_lifecycle(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_projection_is_idempotent_via_cursor(monkeypatch):
-    db = FakeDb(results=[None, SimpleNamespace(status="completed", output_message_id=None), None])
+    db = FakeDb(results=[None, _completed_run(output_message_id=None), None])
     svc = _make_service(db, [_mapping()])
     redis = FakeRedis()
     redis.store["plane:proj:run-internal"] = "1-end"
@@ -203,7 +216,7 @@ async def test_projection_replay_deduplicates_by_source_key(monkeypatch):
     db = FakeDb(
         results=[
             "run-internal",
-            SimpleNamespace(status="completed", output_message_id=11),
+            _completed_run(),
             SimpleNamespace(id=9, content="回复"),
         ]
     )
@@ -226,7 +239,8 @@ async def test_projection_replay_deduplicates_by_source_key(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_projection_maps_interrupt_and_aborted(monkeypatch):
-    db = FakeDb(results=["run-internal", [], None])
+    # 每个终态信标先读取内部 run 供结构化日志，再补齐工具结果
+    db = FakeDb(results=["run-internal", None, [], None, []])
     svc = _make_service(db, [_mapping()])
     monkeypatch.setattr(service, "get_async_redis_client", lambda: _async(FakeRedis()))
     events = [
@@ -427,19 +441,100 @@ async def test_cancel_on_terminal_returns_not_ok():
 
 
 @pytest.mark.asyncio
-async def test_cancel_on_question_interrupt_rejected():
+@pytest.mark.parametrize("error_type", ["ask_user_question_required", "human_approval_required"])
+async def test_cancel_on_interrupted_run_transitions_to_cancelled(monkeypatch, error_type):
+    """提问与审批中断统一收敛为 cancelled：不创建拒绝 resume run，发布后代停止信号与 end 信标。"""
     db = FakeDb(
         results=[
             "run-internal",
-            SimpleNamespace(
-                status="interrupted", error_type="ask_user_question_required", agent_slug="default-chatbot"
-            ),
+            SimpleNamespace(status="interrupted", error_type=error_type, agent_slug="default-chatbot"),
         ]
     )
     svc = _make_service(db, [_mapping()])
-    with pytest.raises(HTTPException) as exc:
-        await svc.cancel_run("v1-run", USER)
-    assert exc.value.status_code == 409
+    cancelled = SimpleNamespace(status="interrupted", error_type=error_type, agent_slug="default-chatbot")
+    transitions, signals, envelopes = [], [], []
+
+    async def fake_transition(_repo, *, run_id, uid):
+        transitions.append((run_id, uid))
+        return cancelled, True, [("child-1", "t1")]
+
+    async def fake_resume(**kwargs):
+        raise AssertionError("interrupted 取消不应创建 resume run")
+
+    async def fake_signals(run_ids):
+        signals.extend(run_ids)
+
+    async def fake_append(run_id, event_type, payload, *, thread_id=None):
+        envelopes.append((run_id, event_type, payload, thread_id))
+
+    monkeypatch.setattr(service.AgentRunRepository, "cancel_interrupted_run", fake_transition)
+    monkeypatch.setattr(service, "create_resume_run_view", fake_resume)
+    monkeypatch.setattr(service, "publish_cancel_signals", fake_signals)
+    monkeypatch.setattr(service, "append_run_stream_event", fake_append)
+    assert await svc.cancel_run("v1-run", USER) == {"ok": True}
+    assert transitions == [("run-internal", USER.uid)]
+    assert db.commits == 1
+    assert signals == ["child-1"]
+    assert envelopes == [
+        (
+            "run-internal",
+            "end",
+            {"status": "cancelled", "chunk": {"status": "interrupted", "message": "对话已取消"}},
+            "t1",
+        )
+    ]
+    assert svc.runs.updated is None  # 映射仍指向原 run，未换 resume run
+
+
+@pytest.mark.asyncio
+async def test_cancel_on_interrupted_run_lost_race_returns_not_ok(monkeypatch):
+    """取消与回答竞争时未转换：不提交、不发信号、不发终态事件。"""
+    db = FakeDb(
+        results=[
+            "run-internal",
+            SimpleNamespace(status="interrupted", error_type="ask_user_question_required", agent_slug="a"),
+        ]
+    )
+    svc = _make_service(db, [_mapping()])
+    published = []
+
+    async def fake_transition(_repo, *, run_id, uid):
+        return None, False, []
+
+    async def fail_publish(*args, **kwargs):
+        published.append((args, kwargs))
+
+    monkeypatch.setattr(service.AgentRunRepository, "cancel_interrupted_run", fake_transition)
+    monkeypatch.setattr(service, "publish_cancel_signals", fail_publish)
+    monkeypatch.setattr(service, "append_run_stream_event", fail_publish)
+    assert await svc.cancel_run("v1-run", USER) == {"ok": False}
+    assert db.commits == 0 and published == []
+
+
+def test_run_origin_and_terminal_log_fields():
+    """自动化来源按对账键前缀识别；终态日志带 run、对账键、来源、智能体、模型、状态与耗时。"""
+    assert service.run_origin("automation:7f1c") == "automation"
+    assert service.run_origin("agent-dock-run") == "plane"
+    assert service.run_origin(None) == "plane"
+    run = SimpleNamespace(
+        agent_slug="plane-alert-judge",
+        created_at=datetime(2026, 12, 3, 9, 0, 0),
+        finished_at=datetime(2026, 12, 3, 9, 0, 1, 500000),
+        manifest={"model": {"spec": "ci-replay:deterministic-chat"}},
+    )
+    captured = []
+    sink_id = service.logger.add(lambda message: captured.append(str(message)), level="INFO")
+    try:
+        service._log_run_event(
+            "finished", v1_run_id="v1-run", external_run_id="automation:7f1c", run=run, status="cancelled"
+        )
+    finally:
+        service.logger.remove(sink_id)
+    assert any(
+        "plane.run.finished run_id=v1-run external_run_id=automation:7f1c origin=automation" in line
+        and "agent=plane-alert-judge model=ci-replay:deterministic-chat status=cancelled duration_ms=1500" in line
+        for line in captured
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -641,7 +736,7 @@ async def test_projection_duplicate_end_envelope_projects_once(monkeypatch):
     db = FakeDb(
         results=[
             "run-internal",
-            SimpleNamespace(status="completed", output_message_id=11),
+            _completed_run(),
             SimpleNamespace(id=9, content="回复"),
             [
                 SimpleNamespace(
@@ -772,7 +867,7 @@ async def test_projection_marks_failed_tool_results_at_run_end(monkeypatch):
     db = FakeDb(
         results=[
             "run-internal",
-            SimpleNamespace(status="completed", output_message_id=11),
+            _completed_run(),
             SimpleNamespace(id=9, content="回复"),
             [
                 _tool_message(61, "tc-failed", content="Error: exit 1", execution_status="failed"),
@@ -805,6 +900,7 @@ async def test_projection_emits_finished_tool_results_before_turn_aborted(monkey
     db = FakeDb(
         results=[
             "run-internal",
+            None,
             [
                 _tool_message(61, "tc-done", content="完成"),
                 _tool_message(62, "tc-running", content="", execution_status="running"),

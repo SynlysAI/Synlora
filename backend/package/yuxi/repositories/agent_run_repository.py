@@ -658,6 +658,46 @@ class AgentRunRepository:
             )
         return run, cancelled_ids
 
+    async def cancel_interrupted_run(
+        self,
+        *,
+        run_id: str,
+        uid: str,
+        now: datetime | None = None,
+    ) -> tuple[AgentRun | None, bool, list[tuple[str, str]]]:
+        """把等待人工回答的 interrupted Run 直接收敛为 cancelled。
+
+        interrupted 已失去 worker lease，取消请求没有 owner 可以处理；与 pending 不同，
+        它也不能经 resume 表达"取消"。只有仍是 interrupted 的 Run 才转换，竞争下返回未转换。
+        Returns:
+            (run, 是否转换, 需发布停止信号的后代)。
+        """
+        run = await self.lock_run_for_user(run_id, str(uid))
+        if run is None or run.status != "interrupted":
+            return run, False, []
+        current_time = now or utc_now_naive()
+        run.status = "cancelled"
+        run.error_type = "cancelled"
+        run.error_message = "对话已取消"
+        run.finished_at = current_time
+        run.updated_at = current_time
+        run.worker_id = None
+        run.heartbeat_at = None
+        run.lease_expires_at = None
+        # runtime cleanup 沿用 worker 收尾 interrupted 时的事实；失败项由 reconcile 兜底
+        await self._project_input_delivery_status(run)
+        await self._close_running_audits(run.id, execution_status="interrupted", now=current_time)
+        await self._close_open_attempts(
+            run.id,
+            outcome="cancelled",
+            error_type="cancelled",
+            error_message="对话已取消",
+            now=current_time,
+        )
+        await self.db.flush()
+        cancelled_descendants = await self.cancel_active_execution_tree_descendants(run)
+        return run, True, cancelled_descendants
+
     async def _request_cancel_locked(self, run: AgentRun) -> None:
         """转换一条已由当前事务锁定的 Run。"""
         if run.status in TERMINAL_RUN_STATUSES:
