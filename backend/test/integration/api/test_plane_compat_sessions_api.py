@@ -13,7 +13,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from server.main import app
-from server.utils.auth_middleware import get_current_user, get_db
+from server.utils.auth_middleware import get_current_user, get_db, get_plane_runtime_user
 from yuxi.services.agent_config_service import initialize_agent_presets
 from yuxi.storage.postgres.manager import PostgresManager
 
@@ -101,6 +101,7 @@ async def test_plane_v1_sessions_http_round_trip(monkeypatch):
     previous_overrides = app.dependency_overrides.copy()
     app.dependency_overrides[get_db] = provide_db
     app.dependency_overrides[get_current_user] = provide_user
+    app.dependency_overrides[get_plane_runtime_user] = provide_user
     try:
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
             health = await client.get("/api/health")
@@ -231,6 +232,7 @@ async def test_plane_v1_session_binds_automation_preset_and_rejects_concurrent_r
     previous_overrides = app.dependency_overrides.copy()
     app.dependency_overrides[get_db] = provide_db
     app.dependency_overrides[get_current_user] = provide_user
+    app.dependency_overrides[get_plane_runtime_user] = provide_user
     try:
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
             headers = {"Authorization": "Bearer test"}
@@ -398,6 +400,7 @@ async def test_plane_sessions_get_isolated_implicit_projects(monkeypatch):
     previous_overrides = app.dependency_overrides.copy()
     app.dependency_overrides[get_db] = provide_db
     app.dependency_overrides[get_current_user] = provide_user
+    app.dependency_overrides[get_plane_runtime_user] = provide_user
     try:
         plane_meta = {
             "workspace": {"id": "ws-uuid-1", "slug": "ws", "name": "研发工作区"},

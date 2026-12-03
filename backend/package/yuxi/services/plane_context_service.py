@@ -3,14 +3,26 @@
 from __future__ import annotations
 
 import re
+from hmac import compare_digest
 from typing import Any
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import quote, urlsplit, urlunsplit
 
 import httpx
 from pydantic import BaseModel, Field
 
-from yuxi.services.plane_auth_service import plane_config
+from yuxi.services.plane_auth_service import plane_config, system_plane_identity
 from yuxi.utils.logging_config import logger
+
+SYSTEM_SCOPE = "SYSTEM_AUTOMATION"
+SYSTEM_READ_TOOLS = frozenset(
+    {"list_research_node_tasks", "list_research_stage_tasks", "get_research_automation_stage_facts"}
+)
+
+
+def system_automation_context(plane_runtime: dict | None) -> dict | None:
+    """从已经回验的运行元数据中取出系统授权。"""
+    context = (plane_runtime or {}).get("research_context") or {}
+    return context if (context.get("subject") or {}).get("scope_kind") == SYSTEM_SCOPE else None
 
 
 class ResearchContextError(Exception):
@@ -88,6 +100,11 @@ class ResearchContextMetadata(BaseModel):
     def allowed_tools(self) -> list[str]:
         return list((self.policy or {}).get("allowed_tools") or [])
 
+    @property
+    def is_system_automation(self) -> bool:
+        """识别签发策略声明的系统自动化范围。"""
+        return (self.subject or {}).get("scope_kind") == SYSTEM_SCOPE
+
     def target_workspace(self) -> tuple[str, str]:
         target = self.target or {}
         return str(target.get("workspace_id") or ""), str(target.get("workspace_slug") or "")
@@ -104,6 +121,19 @@ class PlaneMcpRuntime(BaseModel):
 def validate_plane_mcp_scope(plane_mcp: PlaneMcpRuntime, context: ResearchContextMetadata) -> None:
     """plane_mcp 必须由签发 context 的同一 Plane 实例提供且工具不越权。"""
     issuer = _normalize_origin(context.issuer)
+    if context.is_system_automation:
+        slug = quote(context.target_workspace()[1], safe="")
+        allowed = set(plane_mcp.allowed_tools)
+        if (
+            not issuer
+            or not slug
+            or plane_mcp.url != f"{issuer}/api/research/workspaces/{slug}/agent-access/mcp/"
+            or plane_mcp.connection_id != context.context_id
+            or not allowed
+            or not allowed <= SYSTEM_READ_TOOLS.intersection(context.allowed_tools())
+        ):
+            raise ResearchContextError(403, "科研系统 MCP 必须绑定已授权目标与只读工具")
+        return
     if not issuer or not plane_mcp.url.startswith(f"{issuer}/"):
         raise ResearchContextError(403, "Plane MCP 地址与上下文签发方不一致")
     if not plane_mcp.connection_id:
@@ -111,6 +141,37 @@ def validate_plane_mcp_scope(plane_mcp: PlaneMcpRuntime, context: ResearchContex
     allowed = set(context.allowed_tools())
     if allowed and not set(plane_mcp.allowed_tools).issubset(allowed):
         raise ResearchContextError(403, "Plane MCP 工具超出上下文授权范围")
+
+
+def validate_system_runtime(
+    context: ResearchContextMetadata,
+    *,
+    uid: str,
+    agent_slug: str,
+    context_token: str,
+    mcp_token: str,
+    plane_mcp: PlaneMcpRuntime | None,
+) -> None:
+    """系统判定只接受系统委托用户、判定预设和同一份短期凭证。"""
+    if not context.is_system_automation:
+        return
+    plane_user_id = (context.subject or {}).get("plane_user_id")
+    workspace_id, _ = context.target_workspace()
+    if (
+        not workspace_id
+        or not plane_user_id
+        or uid != f"plane:{system_plane_identity(workspace_id, plane_user_id)}"
+        or agent_slug != "plane-alert-judge"
+    ):
+        raise ResearchContextError(403, "科研系统授权与委托用户或判定预设不匹配")
+    if (
+        plane_mcp is None
+        or not mcp_token
+        or not context_token.isascii()
+        or not mcp_token.isascii()
+        or not compare_digest(context_token, mcp_token)
+    ):
+        raise ResearchContextError(403, "科研系统 MCP 必须使用同一上下文凭证")
 
 
 def validate_plane_metadata_scope(plane_meta: dict[str, Any], context: ResearchContextMetadata) -> None:

@@ -26,6 +26,7 @@ from yuxi.agents.middlewares.subagent_task import create_subagent_task_middlewar
 from yuxi.agents.tool_approval import create_tool_approval_middleware, normalize_tool_approval_mode
 from yuxi.agents.toolkits.service import resolve_configured_runtime_tools
 from yuxi.models.chat import load_chat_model, resolve_chat_model_spec
+from yuxi.services.plane_context_service import system_automation_context
 
 from .context import ChatBotContext
 from .prompt import TODO_MID_PROMPT, build_prompt_with_context
@@ -85,21 +86,31 @@ class ChatbotAgent(BaseAgent):
         """从显式准备的 Context 构建执行图。"""
         if not getattr(context, "_runtime_prepared", False):
             raise ValueError("构图需要已准备的 Context")
-        await sync_agent_context_skills(context)
-
-        # DeepAgents 0.7 移除 backend factory：每次 graph 构造创建本 Run 独享的
-        # CompositeBackend，filesystem 与 summary middleware 共用同一实例。
-        backend = create_agent_composite_backend(context)
         model_spec = resolve_chat_model_spec(context.model)
+        plane_runtime = getattr(context, "plane_runtime", None)
+        if (system_context := system_automation_context(plane_runtime)) is not None:
+            from yuxi.services.plane_mcp_client import build_plane_runtime_tools
+
+            mcp = plane_runtime.get("plane_mcp")
+            tools = (
+                await build_plane_runtime_tools(context.thread_id, mcp, system_context=system_context) if mcp else []
+            )
+            # 通用中间件会自行注入文件、记忆、待办等工具，不进入系统判定图。
+            middlewares = [PatchToolCallsMiddleware(), NetworkRetryMiddleware(), TokenUsageMiddleware()]
+        else:
+            await sync_agent_context_skills(context)
+            backend = create_agent_composite_backend(context)
+            tools = await resolve_configured_runtime_tools(context)
+            middlewares = await _build_middlewares(context, backend)
         graph = create_agent(
             model=load_chat_model(
                 fully_specified_name=model_spec,
                 session_id=context.thread_id,
                 uid=context.uid,
             ),
-            tools=await resolve_configured_runtime_tools(context),
+            tools=tools,
             system_prompt=build_prompt_with_context(context),
-            middleware=await _build_middlewares(context, backend),
+            middleware=middlewares,
             state_schema=ChatBotState,
             checkpointer=await self._get_checkpointer(),
         )

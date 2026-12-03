@@ -16,7 +16,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from server.main import app
-from server.utils.auth_middleware import get_current_user, get_db
+from server.utils.auth_middleware import get_current_user, get_db, get_plane_runtime_user
 from yuxi.storage.postgres.manager import PostgresManager
 from yuxi.storage.redis import close_async_redis_client
 import yuxi.services.plane_session_compat_service as compat_service
@@ -103,6 +103,7 @@ async def _isolated_plane_api(monkeypatch):
     previous_overrides = app.dependency_overrides.copy()
     app.dependency_overrides[get_db] = provide_db
     app.dependency_overrides[get_current_user] = provide_user
+    app.dependency_overrides[get_plane_runtime_user] = provide_user
     try:
         yield session_factory
     finally:

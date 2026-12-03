@@ -31,7 +31,7 @@ from yuxi.services.agent_request_service import AgentRequestInput, RunOrigin, su
 from yuxi.services.agent_run_service import create_resume_run_view, request_cancel_agent_run
 from yuxi.services.conversation_service import create_thread_view
 from yuxi.services.input_message_service import build_chat_input_message
-from yuxi.services.plane_auth_service import plane_config
+from yuxi.services.plane_auth_service import SYSTEM_PLANE_IDENTITY_PREFIX, plane_config
 from yuxi.services.plane_artifact_delivery import (
     ArtifactDeliveryError,
     HTTP_PUT_MIN_BYTES,
@@ -50,6 +50,7 @@ from yuxi.services.plane_context_service import (
     ResearchContextError,
     ResearchContextMetadata,
     validate_plane_mcp_scope,
+    validate_system_runtime,
     validate_plane_metadata_scope,
     validate_research_context,
 )
@@ -224,12 +225,16 @@ class PlaneSessionCompatService:
             raise HTTPException(404, "会话不存在")
         if conversation.uid == user.uid:
             return conversation
+        if conversation.uid.startswith(f"plane:{SYSTEM_PLANE_IDENTITY_PREFIX}"):
+            raise HTTPException(404, "会话不存在")
         if user.id in await self._alias_user_ids(user):
             raise HTTPException(409, "历史 Plane 会话为只读记录，请发起新会话")
         raise HTTPException(404, "会话不存在")
 
     async def _alias_user_ids(self, user) -> list[int]:
         """当前用户经绑定连通的别名账户 id 集合（含自身）。"""
+        if user.uid.startswith(f"plane:{SYSTEM_PLANE_IDENTITY_PREFIX}"):
+            return [user.id]
         links = await PlaneAccountLinkRepository(self.db).list_for_synlora_user(user.id)
         alias_ids = [user.id]
         for link in links:
@@ -335,9 +340,16 @@ class PlaneSessionCompatService:
         conversation = await self.get_own_session(thread_id, user)
         plane_meta_store = dict((conversation.extra_metadata or {}).get("plane") or {})
         stored_context = plane_meta_store.get("research_context")
-        effective_context = research_context or (
-            ResearchContextMetadata.model_validate(stored_context) if stored_context else None
-        )
+        bound_context = ResearchContextMetadata.model_validate(stored_context) if stored_context else None
+        effective_context = research_context or bound_context
+        if (bound_context and bound_context.is_system_automation) or (
+            effective_context and effective_context.is_system_automation
+        ):
+            if not bound_context or bound_context.normalized_projection() != effective_context.normalized_projection():
+                raise HTTPException(403, "科研系统会话不能变更授权目标")
+            if not external_run_id.startswith(AUTOMATION_EXTERNAL_RUN_ID_PREFIX):
+                raise HTTPException(422, "科研系统运行缺少自动化标识")
+        effective_mcp = None
         if plane_meta is not None and effective_context is None:
             raise HTTPException(403, "Plane 元数据需要有效的科研上下文")
         if effective_context is not None:
@@ -349,6 +361,14 @@ class PlaneSessionCompatService:
                 PlaneMcpRuntime.model_validate(plane_meta_store["plane_mcp"])
                 if plane_meta_store.get("plane_mcp")
                 else None
+            )
+            validate_system_runtime(
+                effective_context,
+                uid=user.uid,
+                agent_slug=conversation.agent_id,
+                context_token=context_token,
+                mcp_token=mcp_token,
+                plane_mcp=effective_mcp,
             )
             if effective_mcp is not None:
                 try:
@@ -389,7 +409,7 @@ class PlaneSessionCompatService:
                 # 当前用户只能由 Plane 给出（个人密钥里没有）：随运行保存，供 worker 渲染提示词
                 "plane_user": plane_user,
                 "research_context": effective_context.model_dump(mode="json") if effective_context else None,
-                "plane_mcp": plane_mcp.model_dump(mode="json") if plane_mcp else None,
+                "plane_mcp": effective_mcp.model_dump(mode="json") if effective_mcp else None,
             },
         }
         request_view = await submit_agent_request(
