@@ -117,6 +117,7 @@ async def test_admin_settings_are_readable_but_not_writable_by_delegated_user(
         "summary_keep_messages": 7,
         "summary_prompt": "摘要 {messages}",
         "summary_tool_result_token_limit": 123,
+        "tool_token_limit": 6,
         "max_execution_steps": 42,
         "model_retry_times": 5,
     }
@@ -149,6 +150,7 @@ async def test_admin_settings_are_readable_but_not_writable_by_delegated_user(
             "summary_keep_messages": 20,
             "summary_prompt": "替换 {messages}",
             "summary_tool_result_token_limit": 900,
+            "tool_token_limit": 60,
             "max_execution_steps": 900,
             "model_retry_times": 9,
         }

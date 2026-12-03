@@ -334,6 +334,21 @@ class BaseContext:
         },
     )
 
+    tool_token_limit: int = field(
+        default=DEFAULT_TOOL_RESULT_EVICTION_K_TOKENS,
+        metadata={
+            "name": "工具结果淘汰阈值 (K)",
+            "description": (
+                "单个工具返回结果超过该 token 数时，完整内容写入 outputs/large_tool_results/，"
+                "模型只收到首尾预览和文件路径；ls、grep、read_file 等自带分页的工具不受限制。"
+                f"同一阈值也是 read_file 单次返回的上限。按约 4 个字符折算 1 token，须为正整数，单位为 K，"
+                f"默认值为 {DEFAULT_TOOL_RESULT_EVICTION_K_TOKENS}K。"
+            ),
+            "type": "number",
+            "auth": "admin",
+        },
+    )
+
     max_execution_steps: int = field(
         default=DEFAULT_MAX_EXECUTION_STEPS,
         metadata={
