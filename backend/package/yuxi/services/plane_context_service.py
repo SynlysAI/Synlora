@@ -10,6 +10,7 @@ import httpx
 from pydantic import BaseModel, Field
 
 from yuxi.services.plane_auth_service import plane_config
+from yuxi.utils.logging_config import logger
 
 
 class ResearchContextError(Exception):
@@ -239,6 +240,17 @@ def render_plane_runtime_prompt(plane_runtime: dict) -> str:
         summary = _clip(manifest.get("summary"), _PLANE_PROMPT_SUMMARY_LIMIT)
         if summary:
             lines.append(f"## Context summary\n{summary}")
+        lines.extend(
+            [
+                "## Delivery & write rules",
+                "- 最终交付文件放在当前 Project 的 outputs/ 下，并调用 present_artifacts；"
+                "系统会自动把展示的文件交付到 Plane 课题 Workspace 并生成下载卡片。",
+                "- 只把真正给用户看的结果文件传入 present_artifacts，不要传中间过程文件。",
+                "- allowed_actions 中的 append_research_note / create_task 等是动作名，不是工具名；"
+                "写操作必须通过 plane_prepare_research_operation(action=...) 提交，不要调用不存在的 "
+                "plane_append_research_note。",
+            ]
+        )
         sections.append("\n".join(lines))
 
     if page:
@@ -250,7 +262,8 @@ def render_plane_runtime_prompt(plane_runtime: dict) -> str:
         ]
         if focus:
             lines.append(
-                f"- 焦点：{_clip(focus.get('type'), 32)} {_clip(focus.get('id'), 128)} — {_clip(focus.get('title'), 300)}"
+                f"- 焦点：{_clip(focus.get('type'), 32)} {_clip(focus.get('id'), 128)} — "
+                f"{_clip(focus.get('title'), 300)}"
             )
         selected = _clip(page.get("selected_text"), _PLANE_PROMPT_SELECTED_LIMIT)
         if selected:

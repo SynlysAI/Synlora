@@ -68,6 +68,7 @@ async def _build_middlewares(context, backend):
     approval_middleware = create_tool_approval_middleware(
         normalize_tool_approval_mode(getattr(context, "tool_approval_mode", "default")),
         current_project_path=runtime_workdir_path(context.workdir_relative_path),
+        plane_bound=bool((getattr(context, "plane_runtime", None) or {}).get("plane_mcp")),
     )
     if approval_middleware:
         middlewares.append(approval_middleware)

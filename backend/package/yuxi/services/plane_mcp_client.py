@@ -22,11 +22,26 @@ from yuxi.utils.logging_config import logger
 MCP_PROTOCOL_VERSION = "2025-03-26"
 CALL_TIMEOUT_SECONDS = 120.0
 TOKEN_TTL_SECONDS = 90 * 60
-# 只读工具名前缀：与老平台 Permission.ALLOW 集合对齐；其余（写类）不装配
+# 只读工具名前缀：与老平台 Permission.ALLOW 集合对齐。
 PLANE_READ_ONLY_PREFIXES = (
     "plane_list_",
     "plane_get_",
     "plane_read_",
+)
+# 显式允许装配的 Plane 写工具。只有 PLANE_WRITE_TOOLS_ENABLED 开启、且会话
+# allowed_tools 明确包含时才会进入工具面；执行前由审批中间件拦截确认。
+PLANE_WRITE_TOOL_NAMES = frozenset(
+    {
+        "plane_prepare_file_upload",
+        "plane_upload_file_chunk",
+        "plane_complete_file_upload",
+        "plane_upload_markdown",
+        "plane_prepare_research_operation",
+        "plane_get_research_operation",
+        "plane_execute_research_operation",
+        "plane_get_write_result",
+        "plane_edit_repository_file",
+    }
 )
 
 
@@ -139,8 +154,20 @@ def _result_text(result: dict[str, Any]) -> str:
     return "\n".join(part for part in parts if part)
 
 
-def _is_read_only(name: str) -> bool:
-    return name.startswith(PLANE_READ_ONLY_PREFIXES)
+def _write_tools_enabled() -> bool:
+    """Return whether Plane write tools may be assembled for this deployment."""
+    from yuxi.services.plane_auth_service import plane_config
+
+    return bool(getattr(plane_config, "plane_write_tools_enabled", False))
+
+
+def _is_assemblable(name: str, allowed: set[str]) -> bool:
+    """Return whether one Plane MCP tool may enter this session's tool surface."""
+    if allowed and name not in allowed:
+        return False
+    if name.startswith(PLANE_READ_ONLY_PREFIXES):
+        return True
+    return _write_tools_enabled() and name in PLANE_WRITE_TOOL_NAMES
 
 
 def _uuid_hint(prop: dict[str, Any]) -> str:
@@ -229,7 +256,7 @@ def _build_object_model(schema: dict[str, Any], *, model_name: str, depth: int) 
 
 
 async def build_plane_runtime_tools(thread_id: str, plane_mcp: dict[str, Any]) -> list[StructuredTool]:
-    """按会话凭证与授权范围装配只读 Plane 工具（失败降级为空集并告警）。"""
+    """按会话凭证与授权范围装配 Plane 工具（失败降级为空集并告警）。"""
     token = await load_plane_mcp_token(thread_id)
     if not token:
         logger.warning(f"plane mcp token missing, tools not loaded: thread={thread_id}")
@@ -249,7 +276,7 @@ async def build_plane_runtime_tools(thread_id: str, plane_mcp: dict[str, Any]) -
     tools: list[StructuredTool] = []
     for tool_def in tool_defs:
         name = str(tool_def.get("name") or "")
-        if not _is_read_only(name) or (allowed and name not in allowed):
+        if not _is_assemblable(name, allowed):
             continue
         tools.append(_make_tool(client, tool_def))
     return tools
@@ -258,6 +285,8 @@ async def build_plane_runtime_tools(thread_id: str, plane_mcp: dict[str, Any]) -
 def _make_tool(client: PlaneUnifiedMcpClient, tool_def: dict[str, Any]) -> StructuredTool:
     name = str(tool_def.get("name") or "")
     description = str(tool_def.get("description") or "")[:1000]
+    if name in PLANE_WRITE_TOOL_NAMES:
+        description = f"{description} 该工具会写入 Plane，执行前需要用户确认。"
 
     async def _call(**kwargs: Any) -> str:
         # 模型省略的可选参数会以 None 传入，剔除；嵌套参数经 pydantic 校验后
@@ -278,4 +307,5 @@ def _make_tool(client: PlaneUnifiedMcpClient, tool_def: dict[str, Any]) -> Struc
         description=description,
         args_schema=_build_args_schema(tool_def),
         infer_schema=True,
+        metadata={"requires_approval": name in PLANE_WRITE_TOOL_NAMES},
     )

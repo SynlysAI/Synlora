@@ -105,6 +105,58 @@ async def test_build_tools_filters_write_and_unauthorized(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_build_tools_includes_write_tools_when_enabled(monkeypatch):
+    """开启写工具后，只装配显式白名单内的 Plane 写工具。"""
+    tool_defs = [
+        {"name": "plane_list_nodes", "description": "列节点", "inputSchema": {}},
+        {"name": "plane_upload_markdown", "description": "写 Markdown", "inputSchema": {}},
+        {"name": "plane_prepare_file_upload", "description": "上传", "inputSchema": {}},
+    ]
+
+    class FakeClient:
+        def __init__(self, url, token, timeout=30.0):
+            pass
+
+        async def list_tools(self):
+            return tool_defs
+
+    monkeypatch.setattr(client_mod, "load_plane_mcp_token", lambda _t: _async("pum_token"))
+    monkeypatch.setattr(client_mod, "PlaneUnifiedMcpClient", FakeClient)
+    monkeypatch.setattr(client_mod, "_write_tools_enabled", lambda: True)
+    tools = await client_mod.build_plane_runtime_tools(
+        "t1",
+        {
+            "url": "http://plane.test/api/mcp/",
+            "allowed_tools": ["plane_list_nodes", "plane_upload_markdown", "plane_prepare_file_upload"],
+        },
+    )
+    assert [t.name for t in tools] == ["plane_list_nodes", "plane_upload_markdown", "plane_prepare_file_upload"]
+    assert tools[1].metadata["requires_approval"] is True
+    assert "需要用户确认" in tools[1].description
+
+
+def test_approval_middleware_includes_plane_write_tools(monkeypatch):
+    """Plane 会话的写工具与交付工具必须进入人工审批。"""
+    from types import SimpleNamespace
+
+    from yuxi.agents import tool_approval
+    from yuxi.services import plane_auth_service
+
+    monkeypatch.setattr(
+        plane_auth_service,
+        "plane_config",
+        SimpleNamespace(plane_write_tools_enabled=True, plane_artifact_delivery_enabled=True),
+    )
+    middleware = tool_approval.create_tool_approval_middleware("default", plane_bound=True)
+    assert "plane_prepare_file_upload" in middleware.interrupt_on
+    assert "plane_upload_markdown" in middleware.interrupt_on
+    assert "present_artifacts" in middleware.interrupt_on
+    assert middleware.interrupt_on["plane_prepare_file_upload"] == {
+        "allowed_decisions": tool_approval._ALLOWED_DECISIONS
+    }
+
+
+@pytest.mark.asyncio
 async def test_build_tools_keeps_uuid_constraint_hint(monkeypatch):
     """Plane 用 format=uuid 声明的 ID 类参数，转换后仍向模型声明必须是 UUID。"""
     tool_defs = [

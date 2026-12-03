@@ -23,19 +23,28 @@ def create_tool_approval_middleware(
     mode: ToolApprovalMode,
     *,
     current_project_path: str | None = None,
+    plane_bound: bool = False,
 ):
     """按审批模式与当前 Project 构造敏感工具审批。"""
     if mode == "always_trust":
         return None
 
     write_requires_approval = _project_write_requires_approval(current_project_path or "")
-    return HumanInTheLoopMiddleware(
-        interrupt_on={
-            "write_file": {"allowed_decisions": _ALLOWED_DECISIONS, "when": write_requires_approval},
-            "edit_file": {"allowed_decisions": _ALLOWED_DECISIONS, "when": write_requires_approval},
-            "execute": {"allowed_decisions": _ALLOWED_DECISIONS},
-        }
-    )
+    interrupt_on = {
+        "write_file": {"allowed_decisions": _ALLOWED_DECISIONS, "when": write_requires_approval},
+        "edit_file": {"allowed_decisions": _ALLOWED_DECISIONS, "when": write_requires_approval},
+        "execute": {"allowed_decisions": _ALLOWED_DECISIONS},
+    }
+    if plane_bound:
+        from yuxi.services.plane_auth_service import plane_config
+        from yuxi.services.plane_mcp_client import PLANE_WRITE_TOOL_NAMES
+
+        if getattr(plane_config, "plane_write_tools_enabled", False):
+            for name in sorted(PLANE_WRITE_TOOL_NAMES):
+                interrupt_on[name] = {"allowed_decisions": _ALLOWED_DECISIONS}
+        if getattr(plane_config, "plane_artifact_delivery_enabled", False):
+            interrupt_on["present_artifacts"] = {"allowed_decisions": _ALLOWED_DECISIONS}
+    return HumanInTheLoopMiddleware(interrupt_on=interrupt_on)
 
 
 def _project_write_requires_approval(current_project_path: str):

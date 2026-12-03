@@ -8,12 +8,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
+from pathlib import PurePosixPath
 from typing import Any
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -29,7 +31,19 @@ from yuxi.services.agent_run_service import create_resume_run_view, request_canc
 from yuxi.services.conversation_service import create_thread_view
 from yuxi.services.input_message_service import build_chat_input_message
 from yuxi.services.plane_auth_service import plane_config
-from yuxi.services.plane_mcp_client import store_plane_mcp_token
+from yuxi.services.plane_artifact_delivery import (
+    ArtifactDeliveryError,
+    HTTP_PUT_MIN_BYTES,
+    content_type_for,
+    kind_for,
+    parse_mcp_json,
+    poll_write_result,
+    resolve_host_file,
+    sha256_file,
+    upload_via_chunks,
+    upload_via_http,
+)
+from yuxi.services.plane_mcp_client import PlaneUnifiedMcpClient, load_plane_mcp_token, store_plane_mcp_token
 from yuxi.services.plane_context_service import (
     PlaneMcpRuntime,
     ResearchContextError,
@@ -42,7 +56,14 @@ from yuxi.services.project_service import create_project_record
 from yuxi.services.run_queue_service import append_run_stream_event, list_run_stream_events, publish_cancel_signals
 from yuxi.workspace.paths import ensure_bound_user_workdir
 from yuxi.storage.redis import get_async_redis_client
-from yuxi.storage.postgres.models_business import AgentRun, Conversation, Message, Project, User
+from yuxi.storage.postgres.models_business import (
+    AgentRun,
+    Conversation,
+    Message,
+    PlaneArtifactDelivery,
+    Project,
+    User,
+)
 from yuxi.storage.postgres.models_business import PlaneCompatRun as PlaneCompatRunModel
 from yuxi.utils.datetime_utils import utc_now_naive
 from yuxi.utils.logging_config import logger
@@ -635,6 +656,10 @@ class PlaneSessionCompatService:
             await self.project_pending_events(thread_id)
         except Exception as exc:
             logger.warning(f"plane lazy projection failed: thread={thread_id} type={type(exc).__name__}")
+        try:
+            await self.deliver_pending_artifacts(thread_id)
+        except Exception as exc:
+            logger.warning(f"plane artifact delivery sweep failed: thread={thread_id} type={type(exc).__name__}")
         rows = await self.events.events_after(thread_id, after_seq)
         return [
             {"seq": row.seq, "type": row.event_type, "payload": row.payload, "ts": row.ts.isoformat()} for row in rows
@@ -926,8 +951,223 @@ class PlaneSessionCompatService:
                 payload=_tool_result_payload(message, v1_run_id),
                 source_key=f"{current_run_id}:terminal:tool:{message.id}",
             )
+            if (message.extra_metadata or {}).get("tool_name") == "present_artifacts":
+                await self._enqueue_artifact_deliveries(thread_id, v1_run_id, message)
             marker = message.id
         await redis.set(marker_key, marker, ex=7 * 24 * 3600)
+
+    async def _enqueue_artifact_deliveries(self, thread_id: str, v1_run_id: str, message: Message) -> None:
+        """Record every ``present_artifacts`` file for asynchronous Workspace delivery."""
+        if not getattr(plane_config, "plane_artifact_delivery_enabled", False):
+            return
+        metadata = message.extra_metadata or {}
+        filepaths = (metadata.get("input") or {}).get("filepaths") or []
+        for raw_path in filepaths:
+            source_path = str(raw_path or "").strip()
+            if not source_path:
+                continue
+            existing = await self.db.execute(
+                select(PlaneArtifactDelivery.id).where(
+                    PlaneArtifactDelivery.thread_id == thread_id,
+                    PlaneArtifactDelivery.source_path == source_path,
+                    PlaneArtifactDelivery.state != "FAILED",
+                )
+            )
+            if existing.scalar_one_or_none() is not None:
+                continue
+            self.db.add(
+                PlaneArtifactDelivery(
+                    thread_id=thread_id,
+                    run_id=v1_run_id,
+                    source_path=source_path,
+                    file_name=str(PurePosixPath(source_path).name or "artifact")[:255],
+                    size=0,
+                    sha256="",
+                    state="PENDING",
+                )
+            )
+        await self.db.commit()
+
+    async def deliver_pending_artifacts(self, thread_id: str) -> None:
+        """Deliver pending files and append one ``artifact.upserted`` per success."""
+        if not getattr(plane_config, "plane_artifact_delivery_enabled", False):
+            return
+        conversation = await ConversationRepository(self.db).get_conversation_by_thread_id(thread_id)
+        if conversation is None or conversation.status == "deleted":
+            return
+        plane = (conversation.extra_metadata or {}).get("plane") or {}
+        plane_mcp = plane.get("plane_mcp") or {}
+        context = plane.get("research_context") or {}
+        target = context.get("target") or {}
+        chain_id = str(target.get("research_chain_id") or "")
+        node_id = str(target.get("chain_node_id") or "")
+        workspace_slug = str(target.get("workspace_slug") or "")
+        if not plane_mcp.get("url") or not chain_id or not workspace_slug:
+            return
+        project = (
+            await self.db.execute(
+                select(Project).where(Project.id == conversation.project_id, Project.uid == conversation.uid)
+            )
+        ).scalar_one_or_none()
+        if project is None:
+            return
+        rows = (
+            (
+                await self.db.execute(
+                    select(PlaneArtifactDelivery)
+                    .where(
+                        PlaneArtifactDelivery.thread_id == thread_id,
+                        PlaneArtifactDelivery.state.in_(("PENDING", "FAILED")),
+                        PlaneArtifactDelivery.attempts < 3,
+                    )
+                    .order_by(PlaneArtifactDelivery.id.asc())
+                    .limit(10)
+                )
+            )
+            .scalars()
+            .all()
+        )
+        for row in list(rows):
+            claimed = await self.db.execute(
+                update(PlaneArtifactDelivery)
+                .where(
+                    PlaneArtifactDelivery.id == row.id,
+                    PlaneArtifactDelivery.state.in_(("PENDING", "FAILED")),
+                )
+                .values(state="DELIVERING", attempts=row.attempts + 1)
+            )
+            await self.db.commit()
+            if not claimed.rowcount:
+                continue
+            try:
+                result = await self._deliver_artifact(
+                    row, conversation, project, plane_mcp, chain_id, node_id, workspace_slug
+                )
+            except ArtifactDeliveryError as exc:
+                await self.db.execute(
+                    update(PlaneArtifactDelivery)
+                    .where(PlaneArtifactDelivery.id == row.id)
+                    .values(state="FAILED", error_code=exc.code)
+                )
+                await self.db.commit()
+                await self._append_event(
+                    thread_id=thread_id,
+                    event_type="artifact.delivery_failed",
+                    run_id=row.run_id,
+                    payload={
+                        "artifact": {"name": row.file_name, "kind": kind_for(row.file_name)},
+                        "error_code": exc.code,
+                        "message": exc.message,
+                        "run_id": row.run_id,
+                    },
+                    source_key=f"artifact-failed:{thread_id}:{row.id}:{row.attempts}",
+                )
+                logger.warning(f"plane artifact delivery failed thread={thread_id} code={exc.code}")
+                continue
+            await self.db.execute(
+                update(PlaneArtifactDelivery)
+                .where(PlaneArtifactDelivery.id == row.id)
+                .values(state="DELIVERED", result=result, error_code=None)
+            )
+            await self.db.commit()
+            await self._append_event(
+                thread_id=thread_id,
+                event_type="artifact.upserted",
+                run_id=row.run_id,
+                payload={
+                    "artifact": {
+                        "name": row.file_name,
+                        "kind": kind_for(row.file_name),
+                        "description": "已交付到课题 Workspace",
+                    },
+                    "refs": [
+                        {
+                            "kind": "workspace_file",
+                            "id": str(result.get("reference_digest") or ""),
+                            "file_name": row.file_name,
+                            "size": int(row.size or 0),
+                            "sha256": str(row.sha256 or ""),
+                            "download_url": str(result.get("download_url") or ""),
+                        }
+                    ],
+                    "workspace": {
+                        "study_id": str(result.get("study_id") or ""),
+                        "branch": str(result.get("branch") or ""),
+                        "commit": str(result.get("commit") or ""),
+                        "path": str(result.get("path") or ""),
+                    },
+                    "node_id": node_id,
+                    "summary": "已交付到课题 Workspace",
+                    "run_id": row.run_id,
+                },
+                source_key=f"artifact:{thread_id}:{row.sha256 or row.id}",
+            )
+
+    async def _deliver_artifact(
+        self,
+        row: PlaneArtifactDelivery,
+        conversation: Conversation,
+        project: Project,
+        plane_mcp: dict[str, Any],
+        chain_id: str,
+        node_id: str,
+        workspace_slug: str,
+    ) -> dict[str, Any]:
+        """Upload one file through Plane MCP and wait for the Workspace publication."""
+        token = await load_plane_mcp_token(row.thread_id)
+        if not token:
+            raise ArtifactDeliveryError("mcp_token_missing", "Plane MCP 凭证已过期，请重新发送消息。")
+        client = PlaneUnifiedMcpClient(url=str(plane_mcp.get("url") or ""), token=token)
+        host = await asyncio.to_thread(resolve_host_file, conversation.uid, project.workdir_path, row.source_path)
+        size = host.stat().st_size
+        sha256 = await asyncio.to_thread(sha256_file, host)
+        await self.db.execute(
+            update(PlaneArtifactDelivery).where(PlaneArtifactDelivery.id == row.id).values(size=size, sha256=sha256)
+        )
+        await self.db.commit()
+        row.size, row.sha256 = size, sha256
+        # 每次重试使用新的 request_id：失败的 Plane 传输不可复用，内容寻址引用
+        # 与节点入口仍会按 sha256 去重，不会产生重复文件。
+        request_id = f"plane-delivery:{row.thread_id}:{sha256}:{row.attempts}"
+        target: dict[str, Any] = {
+            "parent": {
+                "domain": "research",
+                "object_type": "ResearchChain",
+                "workspace_slug": workspace_slug,
+                "id": chain_id,
+            },
+            "location": "workspace_file",
+        }
+        if node_id:
+            target["node_id"] = node_id
+        prepared = parse_mcp_json(
+            await client.call_tool(
+                "plane_prepare_file_upload",
+                {
+                    "target": target,
+                    "file_name": row.file_name,
+                    "content_type": content_type_for(row.file_name),
+                    "size": size,
+                    "sha256": sha256,
+                    "request_id": request_id,
+                },
+            )
+        )
+        session_id = str(prepared.get("session_id") or "")
+        if not session_id:
+            raise ArtifactDeliveryError("invalid_mcp_response", "Plane 未返回上传会话。")
+        transport = "mcp"
+        if size >= HTTP_PUT_MIN_BYTES and await upload_via_http(prepared, host):
+            transport = "http"
+        else:
+            await upload_via_chunks(client, session_id, host, size)
+        parse_mcp_json(
+            await client.call_tool(
+                "plane_complete_file_upload",
+                {"session_id": session_id, "transport": transport},
+            )
+        )
+        return await poll_write_result(client, workspace_slug, request_id)
 
     async def _project_tool_results(
         self, thread_id: str, v1_run_id: str, current_run_id: str | None, source: str
@@ -948,3 +1188,5 @@ class PlaneSessionCompatService:
                 payload=_tool_result_payload(message, v1_run_id),
                 source_key=f"{source}:tool:{message.id}",
             )
+            if (message.extra_metadata or {}).get("tool_name") == "present_artifacts":
+                await self._enqueue_artifact_deliveries(thread_id, v1_run_id, message)

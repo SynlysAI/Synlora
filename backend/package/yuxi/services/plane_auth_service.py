@@ -69,6 +69,10 @@ class PlaneConfig:
     plane_default_approval_mode: str = "always_allow"
     # Plane 新建会话未带助手标识时绑定的智能体；空=回落 default-chatbot
     plane_agent_slug: str = ""
+    # 是否向 Plane 会话装配写工具（plane_prepare_* / plane_upload_* 等）。
+    plane_write_tools_enabled: bool = False
+    # 是否把 present_artifacts 的交付文件自动投递到 Plane 课题 Workspace。
+    plane_artifact_delivery_enabled: bool = False
 
     @classmethod
     def from_env(cls) -> PlaneConfig:
@@ -76,6 +80,12 @@ class PlaneConfig:
 
         def _env(name: str, default: str = "") -> str:
             return os.environ.get(name, default).strip()
+
+        def _env_bool(name: str, default: bool = False) -> bool:
+            raw = os.environ.get(name)
+            if raw is None:
+                return default
+            return raw.strip().lower() in {"1", "true", "yes", "on"}
 
         return cls(
             plane_base_url=_env("PLANE_BASE_URL"),
@@ -89,6 +99,8 @@ class PlaneConfig:
             plane_default_department=_env("PLANE_DEFAULT_DEPARTMENT", "OpenEVA用户"),
             plane_default_approval_mode=_env("PLANE_DEFAULT_APPROVAL_MODE", "always_allow"),
             plane_agent_slug=_env("PLANE_AGENT_SLUG"),
+            plane_write_tools_enabled=_env_bool("PLANE_WRITE_TOOLS_ENABLED", False),
+            plane_artifact_delivery_enabled=_env_bool("PLANE_ARTIFACT_DELIVERY_ENABLED", False),
         )
 
 
