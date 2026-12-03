@@ -335,9 +335,10 @@ async def test_plane_v1_session_binds_automation_preset_and_rejects_concurrent_r
 
 
 @pytest.mark.asyncio
-async def test_plane_session_attaches_to_workspace_project(monkeypatch):
-    """带 plane_meta 的会话归属确定性 Plane 工作区项目（uuid5 确定性 id）。"""
+async def test_plane_sessions_get_isolated_implicit_projects(monkeypatch):
+    """带 plane_meta 的每个会话各自获得 implicit Project 与独立 Workdir，不再共享 Plane 工作区项目。"""
     import yuxi.services.plane_context_service as context_service
+    import yuxi.services.plane_session_compat_service as compat_service
 
     schema = f"pytest_plane_proj_{uuid.uuid4().hex[:16]}"
     admin_engine = create_async_engine(os.environ["POSTGRES_URL"], pool_pre_ping=True)
@@ -388,6 +389,12 @@ async def test_plane_session_attaches_to_workspace_project(monkeypatch):
     import server.routers.plane_compat_router as router_mod
 
     monkeypatch.setattr(router_mod, "validate_research_context", fake_validate)
+    monkeypatch.setattr(compat_service, "validate_research_context", fake_validate)
+
+    async def fake_submit(*, request_input, current_user, db):
+        return {"run_id": "run-isolated-1", "status": "dispatched"}
+
+    monkeypatch.setattr(compat_service, "submit_agent_request", fake_submit)
     previous_overrides = app.dependency_overrides.copy()
     app.dependency_overrides[get_db] = provide_db
     app.dependency_overrides[get_current_user] = provide_user
@@ -408,28 +415,68 @@ async def test_plane_session_attaches_to_workspace_project(monkeypatch):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
             created = await client.post(
                 "/api/v1/sessions",
-                json={"title": "项目归属", "plane_meta": plane_meta, "research_context": research_context},
+                json={"title": "节点 A", "plane_meta": plane_meta, "research_context": research_context},
                 headers={"Authorization": "Bearer test", "X-Research-Context-Token": "t"},
             )
             assert created.status_code == 201, created.text
-            project_id = created.json()["project_id"]
-            import uuid as uuid_mod
-
-            assert str(uuid_mod.UUID(project_id)) == project_id  # 必须是合法 UUID
+            first_project_id = created.json()["project_id"]
+            assert str(uuid.UUID(first_project_id)) == first_project_id  # 必须是合法 UUID
             async with session_factory() as session:
-                row = await session.execute(
-                    text("SELECT id, name, selection_status FROM projects WHERE id = :pid"), {"pid": project_id}
+                rows = await session.execute(
+                    text(
+                        "SELECT id, name, selection_status, workdir_path FROM projects"
+                        " WHERE uid = :uid ORDER BY created_at, id"
+                    ),
+                    {"uid": test_user.uid},
                 )
-                project = row.one()
-            assert project.name.startswith("Plane · ")
-            assert project.selection_status == "selectable"
-            # 再次创建同工作区会话 → 复用同一项目
+                projects = rows.all()
+            assert [(row.id, row.selection_status, row.name) for row in projects] == [
+                (first_project_id, "implicit", None)
+            ]
+            workdir_paths = {row.workdir_path for row in projects}
+
+            # 同一 Plane 工作区的第二个会话获得另一个 implicit Project 与 Workdir
             again = await client.post(
                 "/api/v1/sessions",
-                json={"title": "第二会话", "plane_meta": plane_meta, "research_context": research_context},
+                json={"title": "节点 B", "plane_meta": plane_meta, "research_context": research_context},
                 headers={"Authorization": "Bearer test", "X-Research-Context-Token": "t"},
             )
-            assert again.json()["project_id"] == project_id
+            assert again.status_code == 201, again.text
+            second_project_id = again.json()["project_id"]
+            assert second_project_id != first_project_id
+            async with session_factory() as session:
+                rows = await session.execute(
+                    text("SELECT id, selection_status, workdir_path FROM projects WHERE uid = :uid"),
+                    {"uid": test_user.uid},
+                )
+                projects = rows.all()
+            assert {row.id for row in projects} == {first_project_id, second_project_id}
+            assert {row.selection_status for row in projects} == {"implicit"}
+            assert {row.workdir_path for row in projects} != workdir_paths
+            assert len({row.workdir_path for row in projects}) == 2
+
+            # 提交 run 不再把会话重绑到共享工作区项目
+            run = await client.post(
+                f"/api/v1/sessions/{created.json()['_id']}/runs",
+                json={"text": "继续", "plane_meta": plane_meta, "research_context": research_context},
+                headers={"Authorization": "Bearer test", "X-Research-Context-Token": "t"},
+            )
+            assert run.status_code == 202, run.text
+            async with session_factory() as session:
+                row = await session.execute(
+                    text("SELECT project_id FROM conversations WHERE thread_id = :tid"),
+                    {"tid": created.json()["_id"]},
+                )
+                assert row.scalar_one() == first_project_id
+
+            # plane_meta 的工作区仍必须与签名上下文一致
+            mismatched = dict(plane_meta, workspace={"id": "ws-other", "slug": "other", "name": "别处"})
+            rejected = await client.post(
+                "/api/v1/sessions",
+                json={"title": "越权", "plane_meta": mismatched, "research_context": research_context},
+                headers={"Authorization": "Bearer test", "X-Research-Context-Token": "t"},
+            )
+            assert rejected.status_code == 403, rejected.text
     finally:
         app.dependency_overrides.clear()
         app.dependency_overrides.update(previous_overrides)

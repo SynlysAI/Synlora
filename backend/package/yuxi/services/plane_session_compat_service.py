@@ -53,9 +53,7 @@ from yuxi.services.plane_context_service import (
     validate_plane_metadata_scope,
     validate_research_context,
 )
-from yuxi.services.project_service import create_project_record
 from yuxi.services.run_queue_service import append_run_stream_event, list_run_stream_events, publish_cancel_signals
-from yuxi.workspace.paths import ensure_bound_user_workdir
 from yuxi.storage.redis import get_async_redis_client
 from yuxi.storage.postgres.models_business import (
     AgentRun,
@@ -174,45 +172,13 @@ class PlaneSessionCompatService:
     # 会话
     # ------------------------------------------------------------------
 
-    async def ensure_plane_project(self, user, plane_meta: dict[str, Any] | None) -> str | None:
-        """按 Plane 工作区确定性建共享项目（对齐老平台 ensure_plane_project）。"""
-        workspace = (plane_meta or {}).get("workspace") or {}
-        workspace_id = str(workspace.get("id") or "")
-        if not workspace_id:
-            return None
-        # Project id 必须是合法 UUID（workspace/paths 按 uuid.UUID 规范化）；
-        # uuid5 保证同 (uid, workspace) 确定性复用
-        project_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"plane:{user.uid}:{workspace_id}"))
-        result = await self.db.execute(select(Project).where(Project.id == project_id, Project.uid == user.uid))
-        existing = result.scalar_one_or_none()
-        if existing is not None and existing.status == "active":
-            if existing.name != f"Plane · {workspace.get('name') or workspace.get('slug')}"[:120]:
-                existing.name = f"Plane · {workspace.get('name') or workspace.get('slug')}"[:120]
-                await self.db.commit()
-            return project_id
-        if existing is not None:  # 已删除：恢复
-            existing.status = "active"
-            existing.deleted_at = None
-            await self.db.commit()
-            return project_id
-        try:
-            project = await create_project_record(
-                uid=user.uid,
-                name=f"Plane · {workspace.get('name') or workspace.get('slug')}"[:120],
-                directory_mode="managed",
-                selection_status="selectable",
-                db=self.db,
-                project_id=project_id,
-            )
-            await self.db.commit()
-            # selectable Project 在会话绑定时要求目录已物化（Workdir.open_existing）
-            ensure_bound_user_workdir(str(user.uid), project.workdir_path)
-        except IntegrityError:
-            await self.db.rollback()  # 并发建：幂等返回，目录由先到者物化
-        return project_id
-
     async def create_session(self, *, user, body: dict[str, Any]) -> dict:
-        """创建 v1 会话：落 yuxi Conversation，plane 专属字段进 metadata。"""
+        """创建 v1 会话：落 yuxi Conversation，plane 专属字段进 metadata。
+
+        每个 Plane 会话（Route）独享一个 implicit Project 与 Workdir：历史文件、
+        摘要与工具结果只留在产生它们的会话目录，Workspace 只负责持久化，
+        不作为新 Run 的默认上下文。
+        """
         request_id = str(uuid.uuid4())
         if not body.get("approval_mode"):
             body = {
@@ -236,7 +202,6 @@ class PlaneSessionCompatService:
                 )
             },
         }
-        plane_project_id = await self.ensure_plane_project(user, body.get("plane_meta"))
         # Plane 创建会话不带助手标识：请求体 → 部署配置 → 默认智能助手
         agent_slug = body.get("assistant_id") or plane_config.plane_agent_slug or DEFAULT_PLANE_AGENT_SLUG
         result = await create_thread_view(
@@ -244,7 +209,8 @@ class PlaneSessionCompatService:
             request_id=request_id,
             title=(body.get("title") or "").strip() or None,
             metadata=metadata,
-            project_id=plane_project_id or body.get("project_id") or None,
+            # 不传 project_id 时由原生链路创建 implicit Project，会话之间不共享 Workdir
+            project_id=body.get("project_id") or None,
             db=self.db,
             current_uid=user.uid,
         )
@@ -397,10 +363,6 @@ class PlaneSessionCompatService:
                     validate_plane_metadata_scope(plane_meta, effective_context)
                 except ResearchContextError as exc:
                     raise HTTPException(exc.status_code, exc.message)
-                plane_project_id = await self.ensure_plane_project(user, plane_meta)
-                if plane_project_id and conversation.project_id != plane_project_id:
-                    conversation.project_id = plane_project_id
-                    await self.db.commit()
         elif plane_mcp is not None:
             raise HTTPException(403, "Plane MCP 需要有效的科研上下文")
         if plane_meta is not None:

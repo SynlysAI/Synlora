@@ -583,6 +583,125 @@ async def test_create_session_binds_configured_agent(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_create_session_passes_no_shared_project_for_plane_sessions(monkeypatch):
+    """Plane 会话不再绑定共享的 Plane 工作区项目，由原生链路按会话创建 implicit Project。"""
+    plane_meta = {"workspace": {"id": "ws-1", "slug": "ws", "name": "研发工作区"}, "target": {"type": "WORKSPACE"}}
+    captured: list[str | None] = []
+
+    async def fake_thread_view(**kwargs):
+        captured.append(kwargs["project_id"])
+        return {"id": "thread-1"}
+
+    class FakeConversationRepository:
+        def __init__(self, _db):
+            pass
+
+        async def get_conversation_by_thread_id(self, _thread_id):
+            return SimpleNamespace(
+                thread_id="thread-1",
+                agent_id="default-chatbot",
+                uid=USER.uid,
+                title="",
+                status="active",
+                project_id="implicit-project",
+                extra_metadata={"source": "plane", "plane": {"plane_meta": plane_meta}},
+                created_at=None,
+                updated_at=None,
+            )
+
+    class RecordingDb(FakeDb):
+        def __init__(self):
+            super().__init__()
+            self.execute_calls = 0
+
+        async def execute(self, _query):
+            self.execute_calls += 1
+            return await super().execute(_query)
+
+    monkeypatch.setattr(service, "ConversationRepository", FakeConversationRepository)
+    monkeypatch.setattr(service, "create_thread_view", fake_thread_view)
+    db = RecordingDb()
+    compat = service.PlaneSessionCompatService(db)
+
+    first = await compat.create_session(user=USER, body={"title": "节点 A", "plane_meta": plane_meta})
+    second = await compat.create_session(user=USER, body={"title": "节点 B", "plane_meta": plane_meta})
+
+    assert captured == [None, None]
+    assert first["project_id"] == second["project_id"] == "implicit-project"
+    assert db.execute_calls == 0  # 没有查询或创建共享项目
+    assert db.commits == 0
+
+    await compat.create_session(user=USER, body={"title": "t", "project_id": "proj-explicit"})
+    assert captured[-1] == "proj-explicit"
+
+
+@pytest.mark.asyncio
+async def test_submit_run_keeps_session_project_without_rebinding_shared_workspace(monkeypatch):
+    """提交运行不再把会话重绑到 Plane 共享工作区项目，历史文件不进入新 Run 的 Workdir。"""
+    conversation = SimpleNamespace(
+        thread_id="thread-1",
+        agent_id="default-chatbot",
+        uid=USER.uid,
+        title="",
+        status="active",
+        project_id="implicit-project",
+        extra_metadata={"source": "plane", "plane": {}},
+        created_at=None,
+        updated_at=None,
+    )
+
+    class FakeConversationRepository:
+        def __init__(self, _db):
+            pass
+
+        async def get_conversation_by_thread_id(self, _thread_id):
+            return conversation
+
+    class FakeRunRepository:
+        async def create(self, _values):
+            return None
+
+    class RecordingDb(FakeDb):
+        def __init__(self):
+            super().__init__()
+            self.execute_calls = 0
+
+        async def execute(self, _query):
+            self.execute_calls += 1
+            return await super().execute(_query)
+
+    async def noop(self, *_args, **_kwargs):
+        return None
+
+    async def fake_validate(*, token, expected):
+        return None
+
+    async def fake_submit(*, request_input, current_user, db):
+        return {"status": "queued", "run_id": "run-1"}
+
+    monkeypatch.setattr(service, "ConversationRepository", FakeConversationRepository)
+    monkeypatch.setattr(service, "validate_research_context", fake_validate)
+    monkeypatch.setattr(service, "submit_agent_request", fake_submit)
+    for name in ("_append_turn_start", "_append_user_message_event", "_maybe_set_title"):
+        monkeypatch.setattr(service.PlaneSessionCompatService, name, noop)
+    db = RecordingDb()
+    compat = service.PlaneSessionCompatService(db)
+    compat.runs = FakeRunRepository()
+
+    await compat.submit_run(
+        thread_id="thread-1",
+        user=USER,
+        text="继续",
+        research_context=_context(target={"type": "WORKSPACE", "workspace_id": "ws-1", "workspace_slug": "ws"}),
+        plane_meta={"workspace": {"id": "ws-1", "slug": "ws", "name": "研发工作区"}, "target": {"type": "WORKSPACE"}},
+    )
+
+    assert conversation.project_id == "implicit-project"
+    assert db.execute_calls == 0  # 未查询/创建共享项目
+    assert db.commits == 1  # 只有 run 映射落库，没有重绑提交
+
+
+@pytest.mark.asyncio
 async def test_submit_run_records_plane_user_in_origin_metadata(monkeypatch):
     """提交运行时把 Plane 传入的当前用户随运行保存（worker 据此渲染提示词）；未传则为 None。"""
     conversation = SimpleNamespace(

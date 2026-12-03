@@ -543,7 +543,10 @@ async def prepare_agent_runtime_context(
     from yuxi.repositories.user_repository import UserRepository
     from yuxi.storage.postgres.manager import pg_manager
 
-    await _append_workspace_agent_prompt(context)
+    # Plane 会话的上下文只来自当前 Route 签发的快照与显式引用，不默认加载
+    # UserWorkspace 的 AGENTS.md / USER.md；其他运行保持工作区基础说明。
+    if not getattr(context, "plane_runtime", None):
+        await _append_workspace_agent_prompt(context)
 
     async with pg_manager.get_async_session_context() as db:
         if not str(getattr(context, "model", "") or "").strip():

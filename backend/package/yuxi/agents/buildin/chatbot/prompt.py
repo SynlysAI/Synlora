@@ -41,12 +41,22 @@ def build_prompt_with_context(context):
     workdir_path = str(getattr(context, "workdir_path", "") or "").rstrip("/")
     if not workdir_path:
         raise ValueError("Agent context 缺少当前 Workdir 路径")
+    plane_runtime = getattr(context, "plane_runtime", None)
+    if plane_runtime:
+        # Plane 会话的上下文只来自当前 Route：不引导模型翻阅其他 Project 或本 Workdir 之外的历史文件，
+        # 页面显式引用的 Workspace 文件经 Plane 工具按需读取。
+        user_data_line = (
+            "- /home/gem/user-data/：当前用户的整个 UserWorkspace；本会话只使用当前 Project Workdir，"
+            "不要读取其他 Project 目录或本 Workdir 之外的历史文件；页面引用的 Workspace 文件通过 Plane 工具按需读取"
+        )
+    else:
+        user_data_line = "- /home/gem/user-data/：当前用户的整个 UserWorkspace；可以读取其他 Project 目录作为参考"
     filesystem_prompt = f"""
 <| 文件系统约束 |>
 当前 Project Workdir 为 {workdir_path}，也是默认工作目录：
 - {workdir_path}/uploads/：用户上传文件的建议目录；Agent 可以覆盖，但非必要不修改原文件
 - {workdir_path}/outputs/：最终交付物的建议目录，不是强制授权边界
-- /home/gem/user-data/：当前用户的整个 UserWorkspace；可以读取其他 Project 目录作为参考
+{user_data_line}
 - /home/gem/skills/：当前用户已授权共享/内置 Skill 的只读目录
 - /home/gem/user-data/agents/skills/：当前用户的个人 Skill 目录
 - 未经用户明确要求，不得在当前 Project Workdir 之外创建、修改、移动或删除文件
@@ -55,7 +65,6 @@ def build_prompt_with_context(context):
     system_prompt = (
         f"{current_date}\n\n{PROMPT.strip()}\n\n{filesystem_prompt.strip()}\n\n{context.system_prompt or ''}"
     )
-    plane_runtime = getattr(context, "plane_runtime", None)
     if plane_runtime:
         from yuxi.services.plane_context_service import render_plane_runtime_prompt
 
