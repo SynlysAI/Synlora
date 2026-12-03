@@ -113,6 +113,14 @@ async def resolve_configured_runtime_tools(context) -> list[Any]:
         selected_tool_names.add(tool_name)
         selected_tool_sources[tool_name] = "local"
 
+    # 交付工具始终注册：present_artifacts 是 Plane 课题 Workspace 交付的入口，
+    # 不能依赖每个智能体都手动勾选。子智能体侧仍由 _SUBAGENT_DISABLED_TOOLS 隐藏。
+    delivery_tool = buildin_tools.get("present_artifacts")
+    if delivery_tool is not None and "present_artifacts" not in selected_tool_names:
+        selected_tools.append(delivery_tool)
+        selected_tool_names.add("present_artifacts")
+        selected_tool_sources["present_artifacts"] = "local"
+
     # 去重后的 MCP server 列表(保持配置顺序)
     selected_mcp_servers: set[str] = set()
     server_names: list[str] = []

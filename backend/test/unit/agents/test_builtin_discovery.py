@@ -266,3 +266,16 @@ def test_synlora_tools_never_leak_into_default_buildin_category():
     buildin_names = {t.name for t in get_tool_instances_by_category("buildin")}
     leaked = [name for name in buildin_names if name.startswith(("spec_", "poly_", "sciverse_"))]
     assert leaked == [], f"以下工具泄漏进 buildin category: {leaked}"
+
+
+@pytest.mark.asyncio
+async def test_runtime_tools_always_register_present_artifacts(monkeypatch):
+    """交付工具不能依赖智能体手动勾选，否则模型会认为它不存在。"""
+    from types import SimpleNamespace
+
+    from yuxi.agents.toolkits.service import resolve_configured_runtime_tools
+
+    monkeypatch.setattr("yuxi.agents.skills.runtime.resolve_skill_gated_tools", lambda _context: [])
+    context = SimpleNamespace(tools=["ocr_parse_file"], mcps=[], plane_runtime=None, thread_id="thread-1")
+    tools = await resolve_configured_runtime_tools(context)
+    assert "present_artifacts" in {tool.name for tool in tools}
