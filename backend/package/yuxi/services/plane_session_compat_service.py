@@ -39,8 +39,8 @@ from yuxi.services.plane_artifact_delivery import (
     kind_for,
     parse_mcp_json,
     poll_write_result,
-    resolve_host_file,
     sha256_file,
+    staged_artifact,
     upload_via_chunks,
     upload_via_http,
 )
@@ -1126,49 +1126,48 @@ class PlaneSessionCompatService:
         if not token:
             raise ArtifactDeliveryError("mcp_token_missing", "Plane MCP 凭证已过期，请重新发送消息。")
         client = PlaneUnifiedMcpClient(url=str(plane_mcp.get("url") or ""), token=token)
-        host = await asyncio.to_thread(resolve_host_file, conversation.uid, project.workdir_path, row.source_path)
-        size = host.stat().st_size
-        sha256 = await asyncio.to_thread(sha256_file, host)
-        await self.db.execute(
-            update(PlaneArtifactDelivery).where(PlaneArtifactDelivery.id == row.id).values(size=size, sha256=sha256)
-        )
-        await self.db.commit()
-        row.size, row.sha256 = size, sha256
-        # 每次重试使用新的 request_id：失败的 Plane 传输不可复用，内容寻址引用
-        # 与节点入口仍会按 sha256 去重，不会产生重复文件。
-        request_id = f"plane-delivery:{row.thread_id}:{sha256}:{row.attempts}"
-        target: dict[str, Any] = {
-            "parent": {
-                "domain": "research",
-                "object_type": "ResearchChain",
-                "workspace_slug": workspace_slug,
-                "id": chain_id,
-            },
-            "location": "workspace_file",
-        }
-        if node_id:
-            target["node_id"] = node_id
-        prepared = parse_mcp_json(
-            await client.call_tool(
-                "plane_prepare_file_upload",
-                {
-                    "target": target,
-                    "file_name": row.file_name,
-                    "content_type": content_type_for(row.file_name),
-                    "size": size,
-                    "sha256": sha256,
-                    "request_id": request_id,
-                },
+        async with staged_artifact(conversation.uid, project.workdir_path, row.source_path) as (host, size):
+            sha256 = await asyncio.to_thread(sha256_file, host)
+            await self.db.execute(
+                update(PlaneArtifactDelivery).where(PlaneArtifactDelivery.id == row.id).values(size=size, sha256=sha256)
             )
-        )
-        session_id = str(prepared.get("session_id") or "")
-        if not session_id:
-            raise ArtifactDeliveryError("invalid_mcp_response", "Plane 未返回上传会话。")
-        transport = "mcp"
-        if size >= HTTP_PUT_MIN_BYTES and await upload_via_http(prepared, host):
-            transport = "http"
-        else:
-            await upload_via_chunks(client, session_id, host, size)
+            await self.db.commit()
+            row.size, row.sha256 = size, sha256
+            # 每次重试使用新的 request_id：失败的 Plane 传输不可复用，内容寻址引用
+            # 与节点入口仍会按 sha256 去重，不会产生重复文件。
+            request_id = f"plane-delivery:{row.thread_id}:{sha256}:{row.attempts}"
+            target: dict[str, Any] = {
+                "parent": {
+                    "domain": "research",
+                    "object_type": "ResearchChain",
+                    "workspace_slug": workspace_slug,
+                    "id": chain_id,
+                },
+                "location": "workspace_file",
+            }
+            if node_id:
+                target["node_id"] = node_id
+            prepared = parse_mcp_json(
+                await client.call_tool(
+                    "plane_prepare_file_upload",
+                    {
+                        "target": target,
+                        "file_name": row.file_name,
+                        "content_type": content_type_for(row.file_name),
+                        "size": size,
+                        "sha256": sha256,
+                        "request_id": request_id,
+                    },
+                )
+            )
+            session_id = str(prepared.get("session_id") or "")
+            if not session_id:
+                raise ArtifactDeliveryError("invalid_mcp_response", "Plane 未返回上传会话。")
+            transport = "mcp"
+            if size >= HTTP_PUT_MIN_BYTES and await upload_via_http(prepared, host):
+                transport = "http"
+            else:
+                await upload_via_chunks(client, session_id, host, size)
         parse_mcp_json(
             await client.call_tool(
                 "plane_complete_file_upload",
