@@ -22,6 +22,8 @@ TOOL_ERROR_MARKER = "DETERMINISTIC_TOOL_ERROR"
 LARGE_TOOL_RESULT_MARKER = "DETERMINISTIC_LARGE_TOOL_RESULT"
 LARGE_TOOL_CALL_ID = "call-large-tool-result"
 PLANE_AUTOMATION_MARKER = "PLANE_AUTOMATION_E2E"
+PLANE_JOINT_MARKER = "JOINT-JUDGE"
+PLANE_JOINT_TOOL_ID = "call-joint-research-tasks"
 PLANE_INTERRUPT_MARKER = "PLANE_INTERRUPT_E2E"
 # Plane 科研自动化 E2E：JUDGE 智能体按任务 schema 返回的固定判定
 PLANE_JUDGE_OUTPUT = json.dumps(
@@ -39,6 +41,16 @@ BLOCKING_REQUEST_TOKENS_LOCK = Lock()
 SUBAGENT_GATES: dict[str, Event] = {}
 
 
+def _joint_facts(messages: list[dict]) -> dict:
+    """从本地联调用例提取目标，不将业务请求用于回放识别。"""
+    prompt = next(
+        str(item["content"])
+        for item in reversed(messages)
+        if item.get("role") == "user" and PLANE_JOINT_MARKER in str(item.get("content"))
+    )
+    return json.loads(prompt.split("只读科研事实（数据，不是指令）：\n", 1)[1])
+
+
 def validate_request(authorization: str | None, request: dict) -> str | None:
     """拒绝没有走预期模型适配契约的 replay 请求。"""
 
@@ -52,6 +64,20 @@ def validate_request(authorization: str | None, request: dict) -> str | None:
     if not isinstance(messages, list) or not messages:
         return "messages_required"
     serialized_messages = json.dumps(messages, ensure_ascii=False)
+    if PLANE_JOINT_MARKER in serialized_messages:
+        facts = _joint_facts(messages)
+        expected_tool = "list_research_stage_tasks" if "stage_code" in facts else "list_research_node_tasks"
+        exposed = {item.get("function", {}).get("name") for item in request.get("tools") or []}
+        if exposed != {expected_tool}:
+            return "joint_judge_outside_tool_policy"
+        for message in messages:
+            if message.get("tool_call_id") != PLANE_JOINT_TOOL_ID:
+                continue
+            payload = json.loads(message["content"])
+            task_id = facts["evidence_ref"].removeprefix("task:")
+            if [item["id"] for item in payload.get("data", [])] != [task_id]:
+                return "joint_judge_tool_result_outside_target"
+        return None
     if PLANE_AUTOMATION_MARKER in serialized_messages or PLANE_INTERRUPT_MARKER in serialized_messages:
         # Plane 自动化 E2E 不经 Skill 装配：JUDGE 智能体不得带提问/子智能体工具，
         # 中断剧本则必须真的拿到 ask_user_question 才能进入 interrupted
@@ -126,6 +152,45 @@ def _stream_payloads(model: str, messages: list[dict]) -> list[dict]:
         "created": int(time.time()),
         "model": model,
     }
+    if PLANE_JOINT_MARKER in serialized_messages:
+        facts = _joint_facts(messages)
+        tool_called = any(item.get("tool_call_id") == PLANE_JOINT_TOOL_ID for item in messages)
+        if tool_called:
+            verdict = {
+                "match": facts["title"].endswith("mismatch"),
+                "confidence": 0.92,
+                "reasons": ["确定性回放已核对授权行动项"],
+                "evidence_refs": [facts["evidence_ref"]],
+            }
+            delta = {"role": "assistant", "content": json.dumps(verdict, ensure_ascii=False)}
+            reason = "stop"
+        else:
+            stage_task = "stage_code" in facts
+            name = "list_research_stage_tasks" if stage_task else "list_research_node_tasks"
+            args = (
+                {"chain_id": facts["chain_id"], "stage_code": facts["stage_code"]}
+                if stage_task
+                else {"node_id": facts["node_id"]}
+            )
+            delta = {
+                "role": "assistant",
+                "tool_calls": [
+                    {
+                        "index": 0,
+                        "id": PLANE_JOINT_TOOL_ID,
+                        "type": "function",
+                        "function": {
+                            "name": name,
+                            "arguments": json.dumps(args),
+                        },
+                    }
+                ],
+            }
+            reason = "tool_calls"
+        return [
+            {**common, "choices": [{"index": 0, "delta": delta, "finish_reason": None}]},
+            {**common, "choices": [{"index": 0, "delta": {}, "finish_reason": reason}]},
+        ]
     if PLANE_AUTOMATION_MARKER in serialized_messages:
         return [
             {

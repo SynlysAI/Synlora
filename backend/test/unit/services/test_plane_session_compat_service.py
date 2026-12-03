@@ -781,6 +781,32 @@ def test_plane_mcp_scope_validation():
         context_service.validate_plane_mcp_scope(too_many, _context())
 
 
+def test_system_mcp_must_bind_the_signed_grant_and_exact_research_endpoint():
+    """SYSTEM 只接受同一 grant、目标工作区与只读科研 MCP 入口。"""
+    context = _context(
+        subject={"plane_user_id": "p1", "scope_kind": "SYSTEM_AUTOMATION"},
+        policy={"allowed_tools": ["list_research_node_tasks"]},
+    )
+    mcp = PlaneMcpRuntime(
+        url="http://plane.test/api/research/workspaces/ws-slug/agent-access/mcp/",
+        connection_id=context.context_id,
+        allowed_tools=["list_research_node_tasks"],
+    )
+    context_service.validate_plane_mcp_scope(mcp, context)
+    for update in ({"connection_id": "another-grant"}, {"url": "http://plane.test/api/mcp/"}, {"allowed_tools": []}):
+        with pytest.raises(ResearchContextError):
+            context_service.validate_plane_mcp_scope(mcp.model_copy(update=update), context)
+
+    from yuxi.services.plane_auth_service import system_plane_identity
+
+    kwargs = {"agent_slug": "plane-alert-judge", "context_token": "scope", "mcp_token": "scope", "plane_mcp": mcp}
+    scoped_uid = f"plane:{system_plane_identity('ws-1', 'p1')}"
+    context_service.validate_system_runtime(context, uid=scoped_uid, **kwargs)
+    for uid in ("plane:p1", f"plane:{system_plane_identity('ws-other', 'p1')}"):
+        with pytest.raises(ResearchContextError):
+            context_service.validate_system_runtime(context, uid=uid, **kwargs)
+
+
 def test_plane_metadata_scope_validation():
     meta = {"workspace": {"id": "ws-1", "slug": "ws-slug"}, "target": {"type": "WORKSPACE"}}
     context_service.validate_plane_metadata_scope(meta, _context())

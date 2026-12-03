@@ -17,6 +17,7 @@ from pydantic import create_model
 from pydantic.fields import FieldInfo
 
 from yuxi.services.run_queue_service import get_redis_client
+from yuxi.services.plane_context_service import SYSTEM_READ_TOOLS
 from yuxi.utils.logging_config import logger
 
 MCP_PROTOCOL_VERSION = "2025-03-26"
@@ -73,19 +74,25 @@ async def load_plane_mcp_token(thread_id: str) -> str:
 class PlaneUnifiedMcpClient:
     """Plane `/api/mcp/` 无状态 JSON-RPC 客户端。"""
 
-    def __init__(self, url: str, token: str, timeout: float = 30.0):
+    def __init__(self, url: str, token: str, timeout: float = 30.0, *, context_hash: str = ""):
         self.url = url
         self.token = token
         self.timeout = timeout
+        self.context_hash = context_hash
         self._request_id = 0
 
     def _post(self, method: str, params: dict[str, Any] | None = None) -> httpx.Request:
         self._request_id += 1
+        auth = (
+            {"X-Research-Context-Token": self.token, "X-Research-Context-Hash": self.context_hash}
+            if self.context_hash
+            else {"Authorization": f"Bearer {self.token}"}
+        )
         return httpx.Request(
             "POST",
             self.url,
             headers={
-                "Authorization": f"Bearer {self.token}",
+                **auth,
                 "MCP-Protocol-Version": MCP_PROTOCOL_VERSION,
                 "Content-Type": "application/json",
                 "Accept": "application/json, text/event-stream",
@@ -255,34 +262,48 @@ def _build_object_model(schema: dict[str, Any], *, model_name: str, depth: int) 
         return None
 
 
-async def build_plane_runtime_tools(thread_id: str, plane_mcp: dict[str, Any]) -> list[StructuredTool]:
+async def build_plane_runtime_tools(
+    thread_id: str, plane_mcp: dict[str, Any], *, system_context: dict[str, Any] | None = None
+) -> list[StructuredTool]:
     """按会话凭证与授权范围装配 Plane 工具（失败降级为空集并告警）。"""
     token = await load_plane_mcp_token(thread_id)
     if not token:
+        if system_context is not None:
+            raise PlaneMcpError("科研系统 MCP 凭证缺失")
         logger.warning(f"plane mcp token missing, tools not loaded: thread={thread_id}")
         return []
+    if system_context is not None and not system_context.get("context_hash"):
+        raise PlaneMcpError("科研系统 MCP 缺少上下文哈希")
     client = PlaneUnifiedMcpClient(
         url=str(plane_mcp.get("url") or ""),
         token=token,
         timeout=CALL_TIMEOUT_SECONDS,
+        **({"context_hash": system_context["context_hash"]} if system_context is not None else {}),
     )
     allowed = set(plane_mcp.get("allowed_tools") or [])
     try:
         tool_defs = await client.list_tools()
     except PlaneMcpError as exc:
+        if system_context is not None:
+            raise
         logger.warning(f"plane mcp tools/list failed, tools not loaded: {exc}")
         return []
 
     tools: list[StructuredTool] = []
     for tool_def in tool_defs:
         name = str(tool_def.get("name") or "")
-        if not _is_assemblable(name, allowed):
+        if system_context is not None:
+            if name not in allowed or name not in SYSTEM_READ_TOOLS:
+                continue
+        elif not _is_assemblable(name, allowed):
             continue
-        tools.append(_make_tool(client, tool_def))
+        tools.append(_make_tool(client, tool_def, strict=system_context is not None))
+    if system_context is not None and {tool.name for tool in tools} != allowed:
+        raise PlaneMcpError("科研系统 MCP 未提供全部授权工具")
     return tools
 
 
-def _make_tool(client: PlaneUnifiedMcpClient, tool_def: dict[str, Any]) -> StructuredTool:
+def _make_tool(client: PlaneUnifiedMcpClient, tool_def: dict[str, Any], *, strict: bool = False) -> StructuredTool:
     name = str(tool_def.get("name") or "")
     description = str(tool_def.get("description") or "")[:1000]
     if name in PLANE_WRITE_TOOL_NAMES:
@@ -299,6 +320,8 @@ def _make_tool(client: PlaneUnifiedMcpClient, tool_def: dict[str, Any]) -> Struc
         try:
             return await client.call_tool(name, arguments)
         except PlaneMcpError as exc:
+            if strict:
+                raise
             return json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False)
 
     return StructuredTool.from_function(

@@ -4,6 +4,7 @@ from fastapi import Depends, Header, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from yuxi.services.plane_auth_service import SYSTEM_PLANE_IDENTITY_PREFIX
 from yuxi.storage.postgres.manager import pg_manager
 from yuxi.storage.postgres.models_business import APIKey, User
 from yuxi.utils.datetime_utils import utc_now_naive
@@ -52,6 +53,16 @@ async def get_current_user(
     authorization: str | None = Header(None),
     db: AsyncSession = Depends(get_db),
 ):
+    """普通 API 不接受科研系统委托。"""
+    return await _resolve_current_user(authorization, db, allow_system=False)
+
+
+async def get_plane_runtime_user(authorization: str | None = Header(None), db: AsyncSession = Depends(get_db)):
+    """仅供接收科研判定运行的兼容端点显式选用。"""
+    return await _resolve_current_user(authorization, db, allow_system=True)
+
+
+async def _resolve_current_user(authorization: str | None, db: AsyncSession, *, allow_system: bool):
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="无效的凭证",
@@ -73,6 +84,8 @@ async def get_current_user(
         # API Key 认证
         user, api_key_obj = await _verify_api_key(token, db)
         if user is not None and api_key_obj is not None:
+            if user.uid.startswith(f"plane:{SYSTEM_PLANE_IDENTITY_PREFIX}"):
+                raise credentials_exception
             api_key_obj.last_used_at = utc_now_naive()
             await db.commit()
         return user
@@ -94,6 +107,8 @@ async def get_current_user(
     user = result.scalar_one_or_none()
     if user is None:
         raise credentials_exception
+    if not allow_system and user.uid.startswith(f"plane:{SYSTEM_PLANE_IDENTITY_PREFIX}"):
+        raise HTTPException(403, "科研系统委托仅限判定会话")
     if user.is_login_locked():
         raise HTTPException(
             status_code=status.HTTP_423_LOCKED,

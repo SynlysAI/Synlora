@@ -13,16 +13,18 @@ import re
 import time
 from pathlib import PurePosixPath
 from typing import Annotated, Any
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from server.utils.auth_middleware import get_current_user, get_db
+from server.utils.auth_middleware import get_current_user, get_db, get_plane_runtime_user
 from yuxi import get_version
 from yuxi.repositories.plane_account_link_repository import PlaneAccountLinkRepository
 from yuxi.services.plane_auth_service import (
+    SYSTEM_PLANE_IDENTITY_PREFIX,
     PlaneAuthError,
     get_plane_deployment_id,
     issue_plane_delegated_token,
@@ -34,12 +36,14 @@ from yuxi.services.plane_auth_service import (
     repair_account_link,
     resolve_plane_delegated_user,
     resolve_plane_login_user,
+    resolve_plane_system_user,
 )
 from yuxi.services.plane_context_service import (
     PlaneMcpRuntime,
     ResearchContextError,
     ResearchContextMetadata,
     validate_plane_mcp_scope,
+    validate_system_runtime,
     validate_plane_metadata_scope,
     validate_research_context,
 )
@@ -47,7 +51,6 @@ from yuxi.services.plane_session_compat_service import PlaneSessionCompatService
 from yuxi.services.plane_rws_runtime import PlaneRwsRunService, PlaneRwsRuntimeError
 from yuxi.storage.postgres.models_business import User
 from yuxi.utils.auth_utils import AuthUtils
-from yuxi.utils.logging_config import logger
 
 DELEGATED_AUTH_SCHEMA = "plane-delegated-auth.v1"
 ACCOUNT_LINK_REPAIR_SCHEMA = "plane-account-link-repair.v1"
@@ -73,6 +76,7 @@ class DelegatedTokenBody(BaseModel):
     plane_user_id: str = Field(min_length=1)
     external_subject: str
     subject_username: str = ""
+    system_automation: bool = False
 
     @field_validator("schema_version")
     @classmethod
@@ -172,12 +176,22 @@ async def plane_delegated_token(
     """Plane 服务凭证换短期委托令牌；身份按 core=ai4ms 绑定收敛。"""
     _require_service_token(request)
     try:
-        user, linked_user_id = await resolve_plane_delegated_user(
-            db,
-            plane_user_id=body.plane_user_id,
-            display_name=body.subject_username or body.external_subject,
-            config=plane_config,
-        )
+        if body.system_automation:
+            try:
+                workspace_id, plane_user_id = str(UUID(body.workspace_id)), str(UUID(body.plane_user_id))
+            except ValueError:
+                raise HTTPException(422, "科研系统委托需要有效的工作区与用户标识") from None
+            user = await resolve_plane_system_user(db, workspace_id=workspace_id, plane_user_id=plane_user_id)
+            linked_user_id = ""
+        else:
+            if body.plane_user_id.startswith(SYSTEM_PLANE_IDENTITY_PREFIX):
+                raise HTTPException(422, "保留的系统主体标识")
+            user, linked_user_id = await resolve_plane_delegated_user(
+                db,
+                plane_user_id=body.plane_user_id,
+                display_name=body.subject_username or body.external_subject,
+                config=plane_config,
+            )
     except PlaneAuthError as exc:
         raise HTTPException(exc.status_code, exc.message)
 
@@ -373,16 +387,28 @@ def _require_user(user: User | None) -> User:
 async def plane_create_session(
     body: SessionCreateBody,
     request: Request,
-    user: User | None = Depends(get_current_user),
+    user: User | None = Depends(get_plane_runtime_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     """创建 v1 会话（research_context 存 metadata，token 不落库）。"""
     _require_user(user)
     research_context = body.research_context
+    if user.uid.startswith(f"plane:{SYSTEM_PLANE_IDENTITY_PREFIX}") and (
+        research_context is None or not research_context.is_system_automation
+    ):
+        raise HTTPException(403, "科研系统委托必须使用已回验的判定上下文")
     if research_context is not None:
         token = request.headers.get("X-Research-Context-Token", "")
         try:
             await validate_research_context(token=token, expected=research_context)
+            validate_system_runtime(
+                research_context,
+                uid=user.uid,
+                agent_slug=body.assistant_id,
+                context_token=token,
+                mcp_token=request.headers.get("X-Plane-MCP-Token", ""),
+                plane_mcp=body.plane_mcp,
+            )
         except ResearchContextError as exc:
             raise HTTPException(exc.status_code, exc.message)
         if body.plane_mcp is not None:
@@ -441,7 +467,7 @@ async def plane_start_run(
     thread_id: str,
     body: V1MessageBody,
     request: Request,
-    user: User | None = Depends(get_current_user),
+    user: User | None = Depends(get_plane_runtime_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     """提交后台 run 并立即返回稳定 run id（Plane BFF 主路径）。"""
@@ -469,7 +495,7 @@ async def plane_start_run(
 async def plane_list_runs(
     thread_id: str,
     status: str | None = None,
-    user: User | None = Depends(get_current_user),
+    user: User | None = Depends(get_plane_runtime_user),
     db: AsyncSession = Depends(get_db),
 ) -> list[dict]:
     """v1 run 列表（对账用，含 external_run_id）。"""
@@ -481,7 +507,7 @@ async def plane_list_runs(
 async def plane_list_events(
     thread_id: str,
     after_seq: int = -1,
-    user: User | None = Depends(get_current_user),
+    user: User | None = Depends(get_plane_runtime_user),
     db: AsyncSession = Depends(get_db),
 ) -> list[dict]:
     """durable 事件回放（断线补齐）。"""
@@ -607,7 +633,7 @@ async def plane_stream_events(
 @plane_compat.post("/v1/runs/{v1_run_id}/cancel")
 async def plane_cancel_run(
     v1_run_id: str,
-    user: User | None = Depends(get_current_user),
+    user: User | None = Depends(get_plane_runtime_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     """取消 run（审批等待中的 run 以拒绝工具方式收尾并释放线程）。"""

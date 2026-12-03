@@ -40,6 +40,8 @@ Synlora 通过 `/api/v1` 兼容面向 Plane（OpenEVA）提供两类智能体流
 
 自动化会话约定：每次 run 新建会话，标题形如 `[自动化] {定义} · {目标}`；`approval_mode="always_allow"`；`external_run_id="automation:{run_uuid}"`；`research_context.subject.scope_kind="SYSTEM_AUTOMATION"` 与 `policy_id` 原样参与签名回验，Synlora 不解释其业务含义。
 
+系统判定会话仅允许 `plane-alert-judge` 和按工作区隔离的系统委托用户。换票请求设置 `system_automation=true`。MCP `url` 指向同一工作区的 `agent-access/mcp/` 只读端点，`connection_id` 对应 `context_id`，两个请求头携带同一短期 grant。每次只加载目标所需的工具，缺少工具或凭证时失败；交互式会话仍使用统一 MCP 连接。
+
 ## 3. 自动化判定智能体与来源标记
 
 `plane-alert-judge`（名称"科研链预警判定"）是 `ChatbotAgent` 类型的预置智能体，由启动时的预置角色发现机制（`yuxi.agents.presets.discover_agent_presets`）落库：`tools`、`skills`、`subagents` 全为空，系统提示词只定义角色与纪律（只读、不写、不提问、证据必须来自工具结果、输出严格为任务给定的单个 JSON）。任务说明与输出 schema 由 Plane 在每条消息中给出。
