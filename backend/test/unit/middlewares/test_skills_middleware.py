@@ -246,6 +246,20 @@ async def test_resolve_skill_gated_tools_registers_kb_tools():
     assert _KB_TOOL_NAMES <= {tool.name for tool in runtime_tools}
 
 
+def test_present_artifacts_is_never_gated():
+    """交付入口不能被 Skill 门控隐藏，否则模型会认为工具不存在。"""
+    context = SimpleNamespace(
+        tools=None,
+        mcps=None,
+        _skill_runtime_snapshot={
+            "effective_skills": ["academic-research"],
+            "runtime_skills": {"academic-research": _runtime_skill("academic-research", tools=["present_artifacts"])},
+        },
+    )
+    gated = SkillsMiddleware()._resolve_gated_tool_names(context)
+    assert "present_artifacts" not in gated
+
+
 @pytest.mark.asyncio
 async def test_preloaded_skill_rejects_duplicate_mcp_tool_names(monkeypatch):
     @tool("chart_tool")
