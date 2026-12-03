@@ -123,9 +123,16 @@ def validate_plane_metadata_scope(plane_meta: dict[str, Any], context: ResearchC
     context_target = context.target or {}
     if str(target.get("type") or "") != str(context_target.get("type") or ""):
         raise ResearchContextError(403, "Plane 元数据目标与上下文不一致")
-    # 有具体目标 id 时必须与上下文一致（同类型异目标不得过验）
-    for key in ("project_id", "research_chain_id", "chain_node_id"):
-        context_value = str(context_target.get(key) or "")
+    # 只比对与目标类型对应的 ID：节点目标的 target.id 是 chain_node_id，
+    # 不能拿它去和 project_id / research_chain_id 比较。
+    id_key = {
+        "PROJECT": "project_id",
+        "RESEARCH_CHAIN": "research_chain_id",
+        "RESEARCH_CHAIN_NODE": "chain_node_id",
+        "RESEARCH_CHAIN_STAGE": "chain_stage_id",
+    }.get(str(context_target.get("type") or ""))
+    if id_key:
+        context_value = str(context_target.get(id_key) or "")
         if context_value and str(target.get("id") or "") != context_value:
             raise ResearchContextError(403, "Plane 元数据目标与上下文不一致")
 
