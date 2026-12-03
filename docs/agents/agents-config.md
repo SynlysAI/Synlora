@@ -46,6 +46,7 @@ metadata 可以定义展示名称、说明、控件类型、选项和角色权�
 | `preload_skills` | 从首轮请求加载完整说明和依赖的 Skill 子集 |
 | `summary_threshold`、`summary_keep_messages` | 上下文压缩的唯一压力阈值和摘要后保留消息数 |
 | `summary_prompt`、`summary_tool_result_token_limit` | 摘要提示词和工具结果预览上限 |
+| `tool_token_limit` | 工具结果淘汰阈值，单位 K，默认 `3`，须为正整数；单个工具结果超过该值时完整写入当前 Workdir 的 `outputs/large_tool_results/`，模型只收到预览和文件路径 |
 | `max_execution_steps`、`model_retry_times` | 单次运行步数和模型重试次数 |
 
 ## 资源选择语义

@@ -31,6 +31,7 @@ MANIFEST_LIMIT_FIELDS = (
     "summary_threshold",
     "summary_keep_messages",
     "summary_tool_result_token_limit",
+    "tool_token_limit",
 )
 
 
