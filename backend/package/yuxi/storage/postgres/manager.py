@@ -23,7 +23,7 @@ from yuxi.utils import logger
 from yuxi.utils.singleton import SingletonMeta
 
 AGENT_RUN_TERMINAL_STATUS_SQL = ", ".join(f"'{status}'" for status in AGENT_RUN_TERMINAL_STATUSES)
-BUSINESS_SCHEMA_VERSION = 13
+BUSINESS_SCHEMA_VERSION = 14
 KNOWLEDGE_SCHEMA_VERSION = 2
 SCHEMA_VERSION_TABLE = "yuxi_schema_migrations"
 AGENT_RUN_LEASE_SCHEMA_STATEMENTS = (
@@ -118,14 +118,8 @@ PLANE_COMPAT_SCHEMA_STATEMENTS = (
     )
     """,
     "CREATE INDEX IF NOT EXISTS ix_plane_account_links_plane_user_id ON plane_account_links(plane_user_id)",
-    (
-        "CREATE INDEX IF NOT EXISTS ix_plane_account_links_synlora_user_id "
-        "ON plane_account_links(synlora_user_id)"
-    ),
-    (
-        "CREATE INDEX IF NOT EXISTS ix_plane_account_links_plane_workspace_id "
-        "ON plane_account_links(plane_workspace_id)"
-    ),
+    ("CREATE INDEX IF NOT EXISTS ix_plane_account_links_synlora_user_id ON plane_account_links(synlora_user_id)"),
+    ("CREATE INDEX IF NOT EXISTS ix_plane_account_links_plane_workspace_id ON plane_account_links(plane_workspace_id)"),
 )
 PLANE_SESSION_COMPAT_SCHEMA_STATEMENTS = (
     """
@@ -160,10 +154,7 @@ PLANE_SESSION_COMPAT_SCHEMA_STATEMENTS = (
         CONSTRAINT uq_plane_session_events_thread_seq UNIQUE (thread_id, seq)
     )
     """,
-    (
-        "CREATE INDEX IF NOT EXISTS ix_plane_session_events_thread_seq "
-        "ON plane_session_events(thread_id, seq)"
-    ),
+    ("CREATE INDEX IF NOT EXISTS ix_plane_session_events_thread_seq ON plane_session_events(thread_id, seq)"),
     "ALTER TABLE IF EXISTS plane_session_events ADD COLUMN IF NOT EXISTS source_key VARCHAR(160)",
     (
         "CREATE UNIQUE INDEX IF NOT EXISTS uq_plane_session_events_thread_source "
@@ -189,6 +180,31 @@ PLANE_RWS_SCHEMA_STATEMENTS = (
         updated_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW()
     )
     """,
+)
+PLANE_ARTIFACT_DELIVERY_SCHEMA_STATEMENTS = (
+    """
+    CREATE TABLE IF NOT EXISTS plane_artifact_deliveries (
+        id SERIAL PRIMARY KEY,
+        thread_id VARCHAR(64) NOT NULL,
+        run_id VARCHAR(64) NOT NULL,
+        source_path VARCHAR(1024) NOT NULL,
+        file_name VARCHAR(255) NOT NULL,
+        size BIGINT NOT NULL,
+        sha256 VARCHAR(64) NOT NULL,
+        transfer_id VARCHAR(64),
+        state VARCHAR(32) NOT NULL DEFAULT 'PENDING',
+        result JSONB NOT NULL DEFAULT '{}'::jsonb,
+        error_code VARCHAR(128),
+        attempts INTEGER NOT NULL DEFAULT 0,
+        created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW(),
+        updated_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW(),
+        CONSTRAINT uq_plane_artifact_deliveries UNIQUE (thread_id, sha256, source_path)
+    )
+    """,
+    (
+        "CREATE INDEX IF NOT EXISTS ix_plane_artifact_deliveries_thread_state "
+        "ON plane_artifact_deliveries(thread_id, state)"
+    ),
 )
 WORKDIR_PATH_SCHEMA_STATEMENTS = (
     f"""
@@ -612,13 +628,15 @@ class PostgresManager(metaclass=SingletonMeta):
             )
             if version == BUSINESS_SCHEMA_VERSION:
                 return
-            if version not in (None, 9, 10, 11, 12):
+            if version not in (None, 9, 10, 11, 12, 13):
                 raise RuntimeError(f"Unsupported business schema version: {version}")
             for statement in PLANE_COMPAT_SCHEMA_STATEMENTS:
                 await conn.execute(text(statement))
             for statement in PLANE_SESSION_COMPAT_SCHEMA_STATEMENTS:
                 await conn.execute(text(statement))
             for statement in PLANE_RWS_SCHEMA_STATEMENTS:
+                await conn.execute(text(statement))
+            for statement in PLANE_ARTIFACT_DELIVERY_SCHEMA_STATEMENTS:
                 await conn.execute(text(statement))
             await conn.execute(
                 text(f"""
