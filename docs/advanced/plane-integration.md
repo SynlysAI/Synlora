@@ -48,6 +48,7 @@ Synlora 通过 `/api/v1` 兼容面向 Plane（OpenEVA）提供两类智能体流
 
 - 发现期守卫：`plane_automation` 包下的预置智能体不得配置任何工具、技能、子智能体或非 `ChatbotAgent` 后端，否则 API 与 worker 拒绝启动。`ask_user_question` 是需要显式配置的内置工具，自动化智能体因此不会进入提问中断。
 - "零能力"的口径是零配置资源。`ChatbotAgent` 运行时的文件系统与待办中间件仍存在于沙盒内；Plane MCP 只读工具由会话 grant 运行时注入。两者都不进入运行清单，所以自动化 run 的 manifest 中 `resources.tools / mcps / skills` 为空，`tool_approval_mode` 为 `always_trust`。
+- 人设随版本升级：预置登记的旧版系统提示词（`AgentPreset.superseded_system_prompts`）在下次启动时被替换为当前版本；后台改过的提示词保持不动。
 - 后台编辑预置智能体的配置会被保留，运行时不会自动收回。Plane 记录智能体 slug 与 run manifest 的 `config_digest`，用于发现能力被放大的漂移；生产环境不要给该智能体追加工具或技能。
 
 来源判据只有一条：`plane_compat_runs.external_run_id` 以 `automation:` 开头。超级管理员的会话审计（Dashboard → 会话统计）为每个会话投影 `origin`（`automation` 优先于 `plane`，其余为 `synlora`）并支持按来源筛选；v1 的会话与 run 响应形状不随来源变化。
