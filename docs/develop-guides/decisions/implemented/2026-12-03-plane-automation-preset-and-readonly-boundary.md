@@ -73,10 +73,10 @@ Owner：backend/package/yuxi/agents/presets/plane_automation/alert_judge.py
 - 问题：人设 v1 只有通用纪律，没有置信度口径与证据细则（分事件判定准则、置信度区间见 Plane 仓库
   `docs/plans/research-automation/alert-judge-agent-design.md`）；且 `ensure_preset` 对已落库 Agent 不覆盖配置，仅发版不会改变线上人设。
 - 决定：`alert_judge.py` 发布人设 v2（先读工具再判定、未调用工具置信度不得高于 0.6、`evidence_refs` 逐字复制
-  `evidence_ref`），并把 v1 全文登记在 `AgentPreset.superseded_system_prompts`；`ensure_preset` 对主智能体预置在存储的
+  `evidence_ref`），并把三版旧人设全文登记在 `AgentPreset.superseded_system_prompts`（0.9.2 提交版、0.9.2 联调期间本地构建写入线上库的版本、首个发布版）；`ensure_preset` 对主智能体预置在存储的
   `system_prompt` 等于任一已发布旧版时替换为当前版本，后台编辑过的提示词保持不动。
 - 替代方案：数据迁移脚本改写 `agents` 表（每个部署单独执行、易漏）；始终覆盖 `system_prompt`（会抹掉后台编辑）。
 - 后果：将来再改人设必须把旧版追加到 superseded 列表才会升级；v1 人设文本需在仓库内保留以便比对。
-- 验证：`test/unit/agents/test_builtin_discovery.py` 断言 v2 含置信度口径且 superseded 仅含 v1；
+- 验证：`test/unit/agents/test_builtin_discovery.py` 断言 v2 含置信度口径且 superseded 含三版互不相同的旧人设；
   `test/unit/repositories/test_agent_repository_deep_research.py` 断言旧版升级、管理员编辑不覆盖（容器内 23 项通过）；
   `test/integration/api/test_plane_compat_sessions_api.py` 3 项通过（落库提示词含"不向用户提问"）。
