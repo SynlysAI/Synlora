@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy import and_, func, literal, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuxi.storage.postgres.models_business import (
@@ -42,6 +42,27 @@ class AgentRunRepository:
         result = await self.db.execute(select(AgentRun).where(AgentRun.request_id == request_id))
         return result.scalar_one_or_none()
 
+    async def get_current_run_id_for_chat_request(self, request_id: str, thread_id: str, uid: str) -> str | None:
+        """从原始聊天请求沿同一会话的持久化恢复链定位当前 Run。"""
+        scope = (AgentRun.conversation_thread_id == thread_id, AgentRun.uid == str(uid))
+        lineage = (
+            select(AgentRun.id, AgentRun.agent_slug, literal(0).label("depth"))
+            .where(*scope, AgentRun.request_id == request_id, AgentRun.run_type == "chat")
+            .cte(recursive=True)
+        )
+        lineage = lineage.union_all(
+            select(AgentRun.id, AgentRun.agent_slug, lineage.c.depth + 1)
+            .join(
+                lineage,
+                and_(AgentRun.created_by_run_id == lineage.c.id, AgentRun.agent_slug == lineage.c.agent_slug),
+            )
+            .where(*scope, AgentRun.run_type == "resume")
+        )
+        result = await self.db.execute(
+            select(lineage.c.id).order_by(lineage.c.depth.desc(), lineage.c.id.desc()).limit(1)
+        )
+        return result.scalar_one_or_none()
+
     async def get_run_for_user(self, run_id: str, uid: str) -> AgentRun | None:
         result = await self.db.execute(select(AgentRun).where(and_(AgentRun.id == run_id, AgentRun.uid == str(uid))))
         return result.scalar_one_or_none()
@@ -50,7 +71,10 @@ class AgentRunRepository:
         """锁定用户 Run，串行化 execution tree 创建与父 Run 终态提交。"""
 
         result = await self.db.execute(
-            select(AgentRun).where(and_(AgentRun.id == run_id, AgentRun.uid == str(uid))).with_for_update()
+            select(AgentRun)
+            .where(and_(AgentRun.id == run_id, AgentRun.uid == str(uid)))
+            .with_for_update()
+            .execution_options(populate_existing=True)
         )
         return result.scalar_one_or_none()
 
@@ -657,6 +681,46 @@ class AgentRunRepository:
                 child_id for child_id, _thread_id in await self.cancel_active_execution_tree_descendants(run)
             )
         return run, cancelled_ids
+
+    async def cancel_interrupted_run(
+        self,
+        *,
+        run_id: str,
+        uid: str,
+        now: datetime | None = None,
+    ) -> tuple[AgentRun | None, bool, list[tuple[str, str]]]:
+        """把等待人工回答的 interrupted Run 直接收敛为 cancelled。
+
+        interrupted 已失去 worker lease，取消请求没有 owner 可以处理；与 pending 不同，
+        它也不能经 resume 表达"取消"。只有仍是 interrupted 的 Run 才转换，竞争下返回未转换。
+        Returns:
+            (run, 是否转换, 需发布停止信号的后代)。
+        """
+        run = await self.lock_run_for_user(run_id, str(uid))
+        if run is None or run.status != "interrupted":
+            return run, False, []
+        current_time = now or utc_now_naive()
+        run.status = "cancelled"
+        run.error_type = "cancelled"
+        run.error_message = "对话已取消"
+        run.finished_at = current_time
+        run.updated_at = current_time
+        run.worker_id = None
+        run.heartbeat_at = None
+        run.lease_expires_at = None
+        # runtime cleanup 沿用 worker 收尾 interrupted 时的事实；失败项由 reconcile 兜底
+        await self._project_input_delivery_status(run)
+        await self._close_running_audits(run.id, execution_status="interrupted", now=current_time)
+        await self._close_open_attempts(
+            run.id,
+            outcome="cancelled",
+            error_type="cancelled",
+            error_message="对话已取消",
+            now=current_time,
+        )
+        await self.db.flush()
+        cancelled_descendants = await self.cancel_active_execution_tree_descendants(run)
+        return run, True, cancelled_descendants
 
     async def _request_cancel_locked(self, run: AgentRun) -> None:
         """转换一条已由当前事务锁定的 Run。"""

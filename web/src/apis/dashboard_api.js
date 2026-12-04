@@ -12,6 +12,7 @@ export const dashboardApi = {
    * @param {string} [params.uid] - 用户 UID 过滤
    * @param {string} [params.agent_id] - 智能体ID过滤
    * @param {string} [params.status] - 状态过滤 (active/archived/deleted/all)
+    * @param {string} [params.origin] - 来源过滤 (automation/plane/synlora)
    * @param {string} [params.search] - 标题/ID/UID 关键字搜索
    * @param {number} [params.limit] - 每页数量
    * @param {number} [params.offset] - 偏移量
@@ -22,6 +23,7 @@ export const dashboardApi = {
     if (params.uid) queryParams.append('uid', params.uid)
     if (params.agent_id) queryParams.append('agent_id', params.agent_id)
     if (params.status) queryParams.append('status', params.status)
+    if (params.origin) queryParams.append('origin', params.origin)
     if (params.search) queryParams.append('search', params.search)
     if (params.limit) queryParams.append('limit', params.limit)
     if (params.offset) queryParams.append('offset', params.offset)

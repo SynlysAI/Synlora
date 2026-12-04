@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib
 import json
+from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
@@ -127,6 +128,18 @@ def _mapping(v1="v1-run", thread="t1", current="run-internal"):
     )
 
 
+def _completed_run(output_message_id=11):
+    """completed 内部 run 的最小投影形状（含 ORM 行上的时间与 manifest 字段）。"""
+    return SimpleNamespace(
+        status="completed",
+        output_message_id=output_message_id,
+        agent_slug="default-chatbot",
+        created_at=None,
+        finished_at=None,
+        manifest=None,
+    )
+
+
 def _envelope(event, payload):
     return {"seq": f"1-{event}", "event_type": event, "payload": {"schema_version": 1, "payload": payload}, "ts": 1}
 
@@ -148,7 +161,7 @@ async def test_projection_converts_full_lifecycle(monkeypatch):
     db = FakeDb(
         results=[
             "run-internal",
-            SimpleNamespace(status="completed", output_message_id=11),
+            _completed_run(),
             SimpleNamespace(id=9, content="最终回复"),
         ]
     )
@@ -182,7 +195,7 @@ async def test_projection_converts_full_lifecycle(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_projection_is_idempotent_via_cursor(monkeypatch):
-    db = FakeDb(results=[None, SimpleNamespace(status="completed", output_message_id=None), None])
+    db = FakeDb(results=["run-internal", []])
     svc = _make_service(db, [_mapping()])
     redis = FakeRedis()
     redis.store["plane:proj:run-internal"] = "1-end"
@@ -203,12 +216,11 @@ async def test_projection_replay_deduplicates_by_source_key(monkeypatch):
     db = FakeDb(
         results=[
             "run-internal",
-            SimpleNamespace(status="completed", output_message_id=11),
+            _completed_run(),
             SimpleNamespace(id=9, content="回复"),
         ]
     )
     db.results.append([])
-    db2 = FakeDb(results=[None, []])
     svc = _make_service(db, [_mapping()])
     redis = FakeRedis()
     monkeypatch.setattr(service, "get_async_redis_client", lambda: _async(redis))
@@ -216,7 +228,7 @@ async def test_projection_replay_deduplicates_by_source_key(monkeypatch):
     monkeypatch.setattr(service, "list_run_stream_events", lambda *a, **k: _async_return(events))
     await svc.project_pending_events("t1")
     redis.store.pop("plane:proj:run-internal")  # 模拟游标丢失
-    db2 = FakeDb()
+    db2 = FakeDb(results=["run-internal", []])
     svc2 = _make_service(db2, [_mapping()])
     svc2.events = svc.events  # 两次投影共享同一 durable 存储（真实场景为同表）
     monkeypatch.setattr(service, "get_async_redis_client", lambda: _async(redis))
@@ -226,7 +238,8 @@ async def test_projection_replay_deduplicates_by_source_key(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_projection_maps_interrupt_and_aborted(monkeypatch):
-    db = FakeDb(results=["run-internal", [], None])
+    # 每个终态信标先读取内部 run 供结构化日志，再补齐工具结果
+    db = FakeDb(results=["run-internal", None, [], None, []])
     svc = _make_service(db, [_mapping()])
     monkeypatch.setattr(service, "get_async_redis_client", lambda: _async(FakeRedis()))
     events = [
@@ -402,7 +415,10 @@ async def test_answer_keeps_legacy_text_shape_without_structured_answers(monkeyp
 @pytest.mark.asyncio
 async def test_cancel_on_running_requests_cancel(monkeypatch):
     db = FakeDb(
-        results=["run-internal", SimpleNamespace(status="running", error_type=None, agent_slug="default-chatbot")]
+        results=[
+            "run-internal",
+            SimpleNamespace(status="running", error_type=None, agent_slug="default-chatbot"),
+        ]
     )
     svc = _make_service(db, [_mapping()])
     cancelled = {}
@@ -418,28 +434,134 @@ async def test_cancel_on_running_requests_cancel(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_cancel_follows_resume_committed_while_waiting_for_parent_lock(monkeypatch):
+    """恢复先提交时，取消操作同一恢复链的新 Run，而不是已被恢复的父 Run。"""
+    db = FakeDb(
+        results=[
+            "parent-run",
+            SimpleNamespace(status="interrupted"),
+            "resume-run",
+            SimpleNamespace(status="pending"),
+        ]
+    )
+    svc = _make_service(db, [_mapping(current="parent-run")])
+
+    async def fake_cancel(*, run_id, **kwargs):
+        assert run_id == "resume-run"
+
+    monkeypatch.setattr(service, "request_cancel_agent_run", fake_cancel)
+    assert await svc.cancel_run("v1-run", USER) == {"ok": True}
+
+
+@pytest.mark.asyncio
 async def test_cancel_on_terminal_returns_not_ok():
     db = FakeDb(
-        results=["run-internal", SimpleNamespace(status="completed", error_type=None, agent_slug="default-chatbot")]
+        results=[
+            "run-internal",
+            SimpleNamespace(status="completed", error_type=None, agent_slug="default-chatbot"),
+        ]
     )
     svc = _make_service(db, [_mapping()])
     assert await svc.cancel_run("v1-run", USER) == {"ok": False}
 
 
 @pytest.mark.asyncio
-async def test_cancel_on_question_interrupt_rejected():
+@pytest.mark.parametrize("error_type", ["ask_user_question_required", "human_approval_required"])
+async def test_cancel_on_interrupted_run_transitions_to_cancelled(monkeypatch, error_type):
+    """提问与审批中断统一收敛为 cancelled：不创建拒绝 resume run，发布后代停止信号与 end 信标。"""
     db = FakeDb(
         results=[
             "run-internal",
-            SimpleNamespace(
-                status="interrupted", error_type="ask_user_question_required", agent_slug="default-chatbot"
-            ),
+            SimpleNamespace(status="interrupted", error_type=error_type, agent_slug="default-chatbot"),
+            "run-internal",
         ]
     )
     svc = _make_service(db, [_mapping()])
-    with pytest.raises(HTTPException) as exc:
-        await svc.cancel_run("v1-run", USER)
-    assert exc.value.status_code == 409
+    cancelled = SimpleNamespace(status="interrupted", error_type=error_type, agent_slug="default-chatbot")
+    transitions, signals, envelopes = [], [], []
+
+    async def fake_transition(_repo, *, run_id, uid):
+        transitions.append((run_id, uid))
+        return cancelled, True, [("child-1", "t1")]
+
+    async def fake_resume(**kwargs):
+        raise AssertionError("interrupted 取消不应创建 resume run")
+
+    async def fake_signals(run_ids):
+        signals.extend(run_ids)
+
+    async def fake_append(run_id, event_type, payload, *, thread_id=None):
+        envelopes.append((run_id, event_type, payload, thread_id))
+
+    monkeypatch.setattr(service.AgentRunRepository, "cancel_interrupted_run", fake_transition)
+    monkeypatch.setattr(service, "create_resume_run_view", fake_resume)
+    monkeypatch.setattr(service, "publish_cancel_signals", fake_signals)
+    monkeypatch.setattr(service, "append_run_stream_event", fake_append)
+    assert await svc.cancel_run("v1-run", USER) == {"ok": True}
+    assert transitions == [("run-internal", USER.uid)]
+    assert db.commits == 1
+    assert signals == ["child-1"]
+    assert envelopes == [
+        (
+            "run-internal",
+            "end",
+            {"status": "cancelled", "chunk": {"status": "interrupted", "message": "对话已取消"}},
+            "t1",
+        )
+    ]
+    assert svc.runs.updated is None  # 映射仍指向原 run，未换 resume run
+
+
+@pytest.mark.asyncio
+async def test_cancel_on_interrupted_run_lost_race_returns_not_ok(monkeypatch):
+    """取消与回答竞争时未转换：不提交、不发信号、不发终态事件。"""
+    db = FakeDb(
+        results=[
+            "run-internal",
+            SimpleNamespace(status="interrupted", error_type="ask_user_question_required", agent_slug="a"),
+            "run-internal",
+        ]
+    )
+    svc = _make_service(db, [_mapping()])
+    published = []
+
+    async def fake_transition(_repo, *, run_id, uid):
+        return None, False, []
+
+    async def fail_publish(*args, **kwargs):
+        published.append((args, kwargs))
+
+    monkeypatch.setattr(service.AgentRunRepository, "cancel_interrupted_run", fake_transition)
+    monkeypatch.setattr(service, "publish_cancel_signals", fail_publish)
+    monkeypatch.setattr(service, "append_run_stream_event", fail_publish)
+    assert await svc.cancel_run("v1-run", USER) == {"ok": False}
+    assert db.commits == 0 and published == []
+
+
+def test_run_origin_and_terminal_log_fields():
+    """自动化来源按对账键前缀识别；终态日志带 run、对账键、来源、智能体、模型、状态与耗时。"""
+    assert service.run_origin("automation:7f1c") == "automation"
+    assert service.run_origin("agent-dock-run") == "plane"
+    assert service.run_origin(None) == "plane"
+    run = SimpleNamespace(
+        agent_slug="plane-alert-judge",
+        created_at=datetime(2026, 12, 3, 9, 0, 0),
+        finished_at=datetime(2026, 12, 3, 9, 0, 1, 500000),
+        manifest={"model": {"spec": "ci-replay:deterministic-chat"}},
+    )
+    captured = []
+    sink_id = service.logger.add(lambda message: captured.append(str(message)), level="INFO")
+    try:
+        service._log_run_event(
+            "finished", v1_run_id="v1-run", external_run_id="automation:7f1c", run=run, status="cancelled"
+        )
+    finally:
+        service.logger.remove(sink_id)
+    assert any(
+        "plane.run.finished run_id=v1-run external_run_id=automation:7f1c origin=automation" in line
+        and "agent=plane-alert-judge model=ci-replay:deterministic-chat status=cancelled duration_ms=1500" in line
+        for line in captured
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -485,6 +607,125 @@ async def test_create_session_binds_configured_agent(monkeypatch):
         monkeypatch.setattr(service, "create_thread_view", fake_thread_view)
         await service.PlaneSessionCompatService(FakeDb()).create_session(user=USER, body={"title": "t", **body})
         assert bound == [expected]
+
+
+@pytest.mark.asyncio
+async def test_create_session_passes_no_shared_project_for_plane_sessions(monkeypatch):
+    """Plane 会话不再绑定共享的 Plane 工作区项目，由原生链路按会话创建 implicit Project。"""
+    plane_meta = {"workspace": {"id": "ws-1", "slug": "ws", "name": "研发工作区"}, "target": {"type": "WORKSPACE"}}
+    captured: list[str | None] = []
+
+    async def fake_thread_view(**kwargs):
+        captured.append(kwargs["project_id"])
+        return {"id": "thread-1"}
+
+    class FakeConversationRepository:
+        def __init__(self, _db):
+            pass
+
+        async def get_conversation_by_thread_id(self, _thread_id):
+            return SimpleNamespace(
+                thread_id="thread-1",
+                agent_id="default-chatbot",
+                uid=USER.uid,
+                title="",
+                status="active",
+                project_id="implicit-project",
+                extra_metadata={"source": "plane", "plane": {"plane_meta": plane_meta}},
+                created_at=None,
+                updated_at=None,
+            )
+
+    class RecordingDb(FakeDb):
+        def __init__(self):
+            super().__init__()
+            self.execute_calls = 0
+
+        async def execute(self, _query):
+            self.execute_calls += 1
+            return await super().execute(_query)
+
+    monkeypatch.setattr(service, "ConversationRepository", FakeConversationRepository)
+    monkeypatch.setattr(service, "create_thread_view", fake_thread_view)
+    db = RecordingDb()
+    compat = service.PlaneSessionCompatService(db)
+
+    first = await compat.create_session(user=USER, body={"title": "节点 A", "plane_meta": plane_meta})
+    second = await compat.create_session(user=USER, body={"title": "节点 B", "plane_meta": plane_meta})
+
+    assert captured == [None, None]
+    assert first["project_id"] == second["project_id"] == "implicit-project"
+    assert db.execute_calls == 0  # 没有查询或创建共享项目
+    assert db.commits == 0
+
+    await compat.create_session(user=USER, body={"title": "t", "project_id": "proj-explicit"})
+    assert captured[-1] == "proj-explicit"
+
+
+@pytest.mark.asyncio
+async def test_submit_run_keeps_session_project_without_rebinding_shared_workspace(monkeypatch):
+    """提交运行不再把会话重绑到 Plane 共享工作区项目，历史文件不进入新 Run 的 Workdir。"""
+    conversation = SimpleNamespace(
+        thread_id="thread-1",
+        agent_id="default-chatbot",
+        uid=USER.uid,
+        title="",
+        status="active",
+        project_id="implicit-project",
+        extra_metadata={"source": "plane", "plane": {}},
+        created_at=None,
+        updated_at=None,
+    )
+
+    class FakeConversationRepository:
+        def __init__(self, _db):
+            pass
+
+        async def get_conversation_by_thread_id(self, _thread_id):
+            return conversation
+
+    class FakeRunRepository:
+        async def create(self, _values):
+            return None
+
+    class RecordingDb(FakeDb):
+        def __init__(self):
+            super().__init__()
+            self.execute_calls = 0
+
+        async def execute(self, _query):
+            self.execute_calls += 1
+            return await super().execute(_query)
+
+    async def noop(self, *_args, **_kwargs):
+        return None
+
+    async def fake_validate(*, token, expected):
+        return None
+
+    async def fake_submit(*, request_input, current_user, db):
+        return {"status": "queued", "run_id": "run-1"}
+
+    monkeypatch.setattr(service, "ConversationRepository", FakeConversationRepository)
+    monkeypatch.setattr(service, "validate_research_context", fake_validate)
+    monkeypatch.setattr(service, "submit_agent_request", fake_submit)
+    for name in ("_append_turn_start", "_append_user_message_event", "_maybe_set_title"):
+        monkeypatch.setattr(service.PlaneSessionCompatService, name, noop)
+    db = RecordingDb()
+    compat = service.PlaneSessionCompatService(db)
+    compat.runs = FakeRunRepository()
+
+    await compat.submit_run(
+        thread_id="thread-1",
+        user=USER,
+        text="继续",
+        research_context=_context(target={"type": "WORKSPACE", "workspace_id": "ws-1", "workspace_slug": "ws"}),
+        plane_meta={"workspace": {"id": "ws-1", "slug": "ws", "name": "研发工作区"}, "target": {"type": "WORKSPACE"}},
+    )
+
+    assert conversation.project_id == "implicit-project"
+    assert db.execute_calls == 0  # 未查询/创建共享项目
+    assert db.commits == 1  # 只有 run 映射落库，没有重绑提交
 
 
 @pytest.mark.asyncio
@@ -565,6 +806,32 @@ def test_plane_mcp_scope_validation():
     too_many = PlaneMcpRuntime(url="http://plane.test/api/mcp/", connection_id="c1", allowed_tools=["plane_write"])
     with pytest.raises(ResearchContextError):
         context_service.validate_plane_mcp_scope(too_many, _context())
+
+
+def test_system_mcp_must_bind_the_signed_grant_and_exact_research_endpoint():
+    """SYSTEM 只接受同一 grant、目标工作区与只读科研 MCP 入口。"""
+    context = _context(
+        subject={"plane_user_id": "p1", "scope_kind": "SYSTEM_AUTOMATION"},
+        policy={"allowed_tools": ["list_research_node_tasks"]},
+    )
+    mcp = PlaneMcpRuntime(
+        url="http://plane.test/api/research/workspaces/ws-slug/agent-access/mcp/",
+        connection_id=context.context_id,
+        allowed_tools=["list_research_node_tasks"],
+    )
+    context_service.validate_plane_mcp_scope(mcp, context)
+    for update in ({"connection_id": "another-grant"}, {"url": "http://plane.test/api/mcp/"}, {"allowed_tools": []}):
+        with pytest.raises(ResearchContextError):
+            context_service.validate_plane_mcp_scope(mcp.model_copy(update=update), context)
+
+    from yuxi.services.plane_auth_service import system_plane_identity
+
+    kwargs = {"agent_slug": "plane-alert-judge", "context_token": "scope", "mcp_token": "scope", "plane_mcp": mcp}
+    scoped_uid = f"plane:{system_plane_identity('ws-1', 'p1')}"
+    context_service.validate_system_runtime(context, uid=scoped_uid, **kwargs)
+    for uid in ("plane:p1", f"plane:{system_plane_identity('ws-other', 'p1')}"):
+        with pytest.raises(ResearchContextError):
+            context_service.validate_system_runtime(context, uid=uid, **kwargs)
 
 
 def test_plane_metadata_scope_validation():
@@ -713,7 +980,7 @@ async def test_projection_duplicate_end_envelope_projects_once(monkeypatch):
     db = FakeDb(
         results=[
             "run-internal",
-            SimpleNamespace(status="completed", output_message_id=11),
+            _completed_run(),
             SimpleNamespace(id=9, content="回复"),
             [
                 SimpleNamespace(
@@ -844,7 +1111,7 @@ async def test_projection_marks_failed_tool_results_at_run_end(monkeypatch):
     db = FakeDb(
         results=[
             "run-internal",
-            SimpleNamespace(status="completed", output_message_id=11),
+            _completed_run(),
             SimpleNamespace(id=9, content="回复"),
             [
                 _tool_message(61, "tc-failed", content="Error: exit 1", execution_status="failed"),
@@ -877,6 +1144,7 @@ async def test_projection_emits_finished_tool_results_before_turn_aborted(monkey
     db = FakeDb(
         results=[
             "run-internal",
+            None,
             [
                 _tool_message(61, "tc-done", content="完成"),
                 _tool_message(62, "tc-running", content="", execution_status="running"),

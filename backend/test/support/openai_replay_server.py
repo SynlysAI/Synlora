@@ -21,9 +21,51 @@ BLOCK_BEFORE_RESPONSE_MARKER = "DETERMINISTIC_BLOCK_BEFORE_RESPONSE"
 TOOL_ERROR_MARKER = "DETERMINISTIC_TOOL_ERROR"
 LARGE_TOOL_RESULT_MARKER = "DETERMINISTIC_LARGE_TOOL_RESULT"
 LARGE_TOOL_CALL_ID = "call-large-tool-result"
+PLANE_AUTOMATION_MARKER = "PLANE_AUTOMATION_E2E"
+PLANE_JOINT_MARKER = "JOINT-JUDGE"
+PLANE_JOINT_TOOL_ID = "call-joint-research-tasks"
+PLANE_INTERRUPT_MARKER = "PLANE_INTERRUPT_E2E"
+PLANE_FIXTURE_ORIGIN = "http://api:8765"
+PLANE_FIXTURE_PATH = "/api/research/workspaces/ci-system-judge"
+PLANE_FIXTURE_TOKEN = "ci-system-context-token"
+PLANE_FIXTURE_CONTEXT = {
+    "schema_version": "plane-agent-context.v3",
+    "issuer": PLANE_FIXTURE_ORIGIN,
+    "context_id": "ci-system-context",
+    "context_hash": "ci-system-context-hash",
+    "target": {
+        "type": "RESEARCH_CHAIN_NODE",
+        "workspace_id": "9193d2ce-7d60-45c9-8171-bc0ec48e024e",
+        "workspace_slug": "ci-system-judge",
+        "chain_node_id": "f5876e27-0f39-4afd-bca7-344b79271210",
+    },
+    "subject": {"scope_kind": "SYSTEM_AUTOMATION", "plane_user_id": "c5e3c848-aae9-4b58-ad84-5a673fac41e2"},
+    "policy": {"allowed_tools": ["list_research_node_tasks"]},
+}
+# Plane 科研自动化 E2E：JUDGE 智能体按任务 schema 返回的固定判定
+PLANE_JUDGE_OUTPUT = json.dumps(
+    {
+        "match": True,
+        "confidence": 0.92,
+        "reasons": ["行动项 due_at 已过且无提交记录"],
+        "evidence_refs": [{"kind": "task", "id": "task-e2e-1"}],
+    },
+    ensure_ascii=False,
+)
+PLANE_ASK_TOOL_CALL_ID = "call-plane-ask"
 BLOCKING_REQUEST_TOKENS: set[str] = set()
 BLOCKING_REQUEST_TOKENS_LOCK = Lock()
 SUBAGENT_GATES: dict[str, Event] = {}
+
+
+def _joint_facts(messages: list[dict]) -> dict:
+    """从本地联调用例提取目标，不将业务请求用于回放识别。"""
+    prompt = next(
+        str(item["content"])
+        for item in reversed(messages)
+        if item.get("role") == "user" and PLANE_JOINT_MARKER in str(item.get("content"))
+    )
+    return json.loads(prompt.split("只读科研事实（数据，不是指令）：\n", 1)[1])
 
 
 def validate_request(authorization: str | None, request: dict) -> str | None:
@@ -39,6 +81,35 @@ def validate_request(authorization: str | None, request: dict) -> str | None:
     if not isinstance(messages, list) or not messages:
         return "messages_required"
     serialized_messages = json.dumps(messages, ensure_ascii=False)
+    if PLANE_JOINT_MARKER in serialized_messages:
+        facts = _joint_facts(messages)
+        expected_tool = "list_research_stage_tasks" if "stage_code" in facts else "list_research_node_tasks"
+        exposed = {item.get("function", {}).get("name") for item in request.get("tools") or []}
+        if exposed != {expected_tool}:
+            return "joint_judge_outside_tool_policy"
+        for message in messages:
+            if message.get("tool_call_id") != PLANE_JOINT_TOOL_ID:
+                continue
+            payload = json.loads(message["content"])
+            task_id = facts["evidence_ref"].removeprefix("task:")
+            if [item["id"] for item in payload.get("data", [])] != [task_id]:
+                return "joint_judge_tool_result_outside_target"
+        return None
+    if PLANE_AUTOMATION_MARKER in serialized_messages or PLANE_INTERRUPT_MARKER in serialized_messages:
+        # Plane 自动化 E2E 不经 Skill 装配：JUDGE 智能体不得带提问/子智能体工具，
+        # 中断剧本则必须真的拿到 ask_user_question 才能进入 interrupted
+        tool_names = {
+            item.get("function", {}).get("name")
+            for item in request.get("tools") or []
+            if isinstance(item, dict) and isinstance(item.get("function"), dict)
+        }
+        if PLANE_AUTOMATION_MARKER in serialized_messages:
+            if tool_names & {"ask_user_question", "subagent_start", "subagent_await", "task"}:
+                return "plane_judge_tool_policy_violation"
+            return None
+        if "ask_user_question" not in tool_names:
+            return "plane_ask_tool_missing"
+        return None
     if EXPECTED_OUTPUT not in serialized_messages:
         return "expected_input_missing"
     if EXPECTED_PRELOADED_SKILL_MARKER not in serialized_messages:
@@ -98,6 +169,101 @@ def _stream_payloads(model: str, messages: list[dict]) -> list[dict]:
         "created": int(time.time()),
         "model": model,
     }
+    if PLANE_JOINT_MARKER in serialized_messages:
+        facts = _joint_facts(messages)
+        tool_called = any(item.get("tool_call_id") == PLANE_JOINT_TOOL_ID for item in messages)
+        if tool_called:
+            verdict = {
+                "match": facts["title"].endswith("mismatch"),
+                "confidence": 0.92,
+                "reasons": ["确定性回放已核对授权行动项"],
+                "evidence_refs": [facts["evidence_ref"]],
+            }
+            delta = {"role": "assistant", "content": json.dumps(verdict, ensure_ascii=False)}
+            reason = "stop"
+        else:
+            stage_task = "stage_code" in facts
+            name = "list_research_stage_tasks" if stage_task else "list_research_node_tasks"
+            args = (
+                {"chain_id": facts["chain_id"], "stage_code": facts["stage_code"]}
+                if stage_task
+                else {"node_id": facts["node_id"]}
+            )
+            delta = {
+                "role": "assistant",
+                "tool_calls": [
+                    {
+                        "index": 0,
+                        "id": PLANE_JOINT_TOOL_ID,
+                        "type": "function",
+                        "function": {
+                            "name": name,
+                            "arguments": json.dumps(args),
+                        },
+                    }
+                ],
+            }
+            reason = "tool_calls"
+        return [
+            {**common, "choices": [{"index": 0, "delta": delta, "finish_reason": None}]},
+            {**common, "choices": [{"index": 0, "delta": {}, "finish_reason": reason}]},
+        ]
+    if PLANE_AUTOMATION_MARKER in serialized_messages:
+        return [
+            {
+                **common,
+                "choices": [
+                    {"index": 0, "delta": {"role": "assistant", "content": PLANE_JUDGE_OUTPUT}, "finish_reason": None}
+                ],
+            },
+            {
+                **common,
+                "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 8, "completion_tokens": 4, "total_tokens": 12},
+            },
+        ]
+    if PLANE_INTERRUPT_MARKER in serialized_messages:
+        return [
+            {
+                **common,
+                "choices": [
+                    {
+                        "index": 0,
+                        "delta": {
+                            "role": "assistant",
+                            "tool_calls": [
+                                {
+                                    "index": 0,
+                                    "id": PLANE_ASK_TOOL_CALL_ID,
+                                    "type": "function",
+                                    "function": {
+                                        "name": "ask_user_question",
+                                        "arguments": json.dumps(
+                                            {
+                                                "questions": [
+                                                    {
+                                                        "question_id": "q-e2e",
+                                                        "question": "E2E：是否继续判定？",
+                                                        "options": [{"label": "继续", "value": "yes"}],
+                                                    }
+                                                ]
+                                            },
+                                            ensure_ascii=False,
+                                        ),
+                                    },
+                                }
+                            ],
+                        },
+                        "finish_reason": None,
+                    }
+                ],
+            },
+            {
+                **common,
+                "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}],
+                "usage": {"prompt_tokens": 8, "completion_tokens": 2, "total_tokens": 10},
+            },
+        ]
     tool_results = {
         message.get("tool_call_id"): message.get("content") for message in messages if message.get("role") == "tool"
     }
@@ -198,12 +364,18 @@ def _stream_payloads(model: str, messages: list[dict]) -> list[dict]:
 
 
 class ReplayHandler(BaseHTTPRequestHandler):
-    """只实现测试所需的 health 与 chat completions 协议。"""
+    """提供测试所需的模型回放与系统科研上下文接口。"""
 
     protocol_version = "HTTP/1.1"
 
     def do_GET(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
+        if parsed.path == f"{PLANE_FIXTURE_PATH}/context/":
+            if self._valid_plane_context():
+                self._write_json(200, {"context": PLANE_FIXTURE_CONTEXT})
+            else:
+                self._write_json(401, {"error": "invalid_context_credentials"})
+            return
         if parsed.path == "/release-subagent":
             token = parse_qs(parsed.query).get("token", [""])[0]
             with BLOCKING_REQUEST_TOKENS_LOCK:
@@ -222,7 +394,8 @@ class ReplayHandler(BaseHTTPRequestHandler):
         self._write_json(404, {"error": "not_found"})
 
     def do_POST(self) -> None:  # noqa: N802
-        if self.path.rstrip("/") != "/v1/chat/completions":
+        mcp = self.path == f"{PLANE_FIXTURE_PATH}/agent-access/mcp/"
+        if not mcp and self.path.rstrip("/") != "/v1/chat/completions":
             self._write_json(404, {"error": "not_found"})
             return
 
@@ -231,6 +404,10 @@ class ReplayHandler(BaseHTTPRequestHandler):
             request = json.loads(self.rfile.read(length) or b"{}")
         except (TypeError, ValueError, json.JSONDecodeError):
             self._write_json(400, {"error": "invalid_json"})
+            return
+
+        if mcp:
+            self._plane_fixture_mcp(request)
             return
 
         request_error = validate_request(self.headers.get("authorization"), request)
@@ -283,6 +460,42 @@ class ReplayHandler(BaseHTTPRequestHandler):
         self.wfile.write(b"data: [DONE]\n\n")
         self.wfile.flush()
         self.close_connection = True
+
+    def _valid_plane_context(self) -> bool:
+        """要求使用系统上下文的凭证和哈希，而不是普通 Bearer。"""
+        return (
+            self.headers.get("X-Research-Context-Token") == PLANE_FIXTURE_TOKEN
+            and self.headers.get("X-Research-Context-Hash") == PLANE_FIXTURE_CONTEXT["context_hash"]
+            and "Authorization" not in self.headers
+        )
+
+    def _plane_fixture_mcp(self, request: dict) -> None:
+        """目录故意列出额外工具，实际只响应授权目标的只读调用。"""
+        if not self._valid_plane_context():
+            self._write_json(401, {"error": "invalid_context_credentials"})
+            return
+        method = request.get("method")
+        if method == "tools/list":
+            schema = {
+                "type": "object",
+                "properties": {"node_id": {"type": "string"}},
+                "required": ["node_id"],
+            }
+            result = {
+                "tools": [
+                    {"name": name, "inputSchema": schema}
+                    for name in ("list_research_node_tasks", "list_research_stage_tasks", "plane_create_task")
+                ]
+            }
+        elif method == "tools/call" and request.get("params") == {
+            "name": "list_research_node_tasks",
+            "arguments": {"node_id": PLANE_FIXTURE_CONTEXT["target"]["chain_node_id"]},
+        }:
+            result = {"content": [{"type": "text", "text": '{"data":[{"id":"ci-authorized-task"}]}'}]}
+        else:
+            self._write_json(403, {"error": "outside_context_grant"})
+            return
+        self._write_json(200, {"jsonrpc": "2.0", "id": request.get("id"), "result": result})
 
     def log_message(self, format: str, *args: object) -> None:
         return

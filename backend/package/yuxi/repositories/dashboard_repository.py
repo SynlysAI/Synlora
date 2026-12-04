@@ -16,6 +16,7 @@ from yuxi.storage.postgres.models_business import (
     ConversationStats,
     Message,
     MessageFeedback,
+    PlaneCompatRun,
     ToolCall,
     User,
 )
@@ -91,6 +92,7 @@ class DashboardRepository:
         agent_id: str | None = None,
         status: str = "all",
         search: str | None = None,
+        origin: str | None = None,
         limit: int = 100,
         offset: int = 0,
     ) -> dict[str, Any]:
@@ -114,6 +116,7 @@ class DashboardRepository:
                     User.username.ilike(search_term),
                 )
             )
+        filters.extend(self._origin_conditions(origin))
 
         total_result = await self.db_session.execute(
             select(func.count(Conversation.id))
@@ -142,6 +145,9 @@ class DashboardRepository:
         if agent_slugs:
             agents = await AgentRepository(self.db_session).list_by_slugs(list(agent_slugs))
             agents_by_slug = {agent.slug: agent for agent in agents}
+        automation_thread_ids = await self._automation_thread_ids(
+            [conversation.thread_id for conversation, _, _ in rows]
+        )
 
         items = []
         for conversation, stats, user in rows:
@@ -160,6 +166,7 @@ class DashboardRepository:
                     "agent_deleted": agent is None,
                     "title": conversation.title,
                     "status": conversation.status,
+                    "origin": self._conversation_origin(conversation, automation_thread_ids),
                     "is_pinned": bool(conversation.is_pinned),
                     "message_count": stats.message_count if stats else 0,
                     "total_tokens": usage.total_tokens,
@@ -174,6 +181,48 @@ class DashboardRepository:
             "limit": limit,
             "offset": offset,
         }
+
+    @staticmethod
+    def _origin_conditions(origin: str | None) -> list:
+        """按来源筛选：automation 看 Plane 对账键前缀，plane 看会话 metadata，其余归 synlora。
+
+        前缀 `automation:` 的事实 Owner 是 plane_session_compat_service 的
+        AUTOMATION_EXTERNAL_RUN_ID_PREFIX；repository 不依赖 service，两处需同步修改。
+        """
+        if origin not in {"automation", "plane", "synlora"}:
+            return []
+        automation_thread_ids = select(PlaneCompatRun.thread_id).where(
+            PlaneCompatRun.external_run_id.like("automation:%")
+        )
+        plane_source = Conversation.extra_metadata["source"].as_string()
+        if origin == "automation":
+            return [Conversation.thread_id.in_(automation_thread_ids)]
+        if origin == "plane":
+            return [plane_source == "plane", Conversation.thread_id.not_in(automation_thread_ids)]
+        return [
+            or_(Conversation.extra_metadata.is_(None), plane_source.is_(None), plane_source != "plane"),
+            Conversation.thread_id.not_in(automation_thread_ids),
+        ]
+
+    @staticmethod
+    def _conversation_origin(conversation: Conversation, automation_thread_ids: set[str]) -> str:
+        """会话来源投影：自动化 run 优先，其次 Plane 交互会话，其余为 Synlora 原生。"""
+        if conversation.thread_id in automation_thread_ids:
+            return "automation"
+        if (conversation.extra_metadata or {}).get("source") == "plane":
+            return "plane"
+        return "synlora"
+
+    async def _automation_thread_ids(self, thread_ids: list[str]) -> set[str]:
+        """读取含有 Plane 自动化 run（对账键 automation: 前缀）的会话 id。"""
+        if not thread_ids:
+            return set()
+        result = await self.db_session.execute(
+            select(PlaneCompatRun.thread_id)
+            .where(PlaneCompatRun.thread_id.in_(thread_ids), PlaneCompatRun.external_run_id.like("automation:%"))
+            .distinct()
+        )
+        return set(result.scalars().all())
 
     async def get_conversation_filter_options(self) -> dict[str, list[dict[str, Any]]]:
         """读取完整会话审计可用的用户与 Agent 筛选项。"""

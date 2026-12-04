@@ -31,7 +31,7 @@ from yuxi.services.agent_request_service import AgentRequestInput, RunOrigin, su
 from yuxi.services.agent_run_service import create_resume_run_view, request_cancel_agent_run
 from yuxi.services.conversation_service import create_thread_view
 from yuxi.services.input_message_service import build_chat_input_message
-from yuxi.services.plane_auth_service import plane_config
+from yuxi.services.plane_auth_service import SYSTEM_PLANE_IDENTITY_PREFIX, plane_config
 from yuxi.services.plane_artifact_delivery import (
     ArtifactDeliveryError,
     HTTP_PUT_MIN_BYTES,
@@ -39,8 +39,8 @@ from yuxi.services.plane_artifact_delivery import (
     kind_for,
     parse_mcp_json,
     poll_write_result,
-    resolve_host_file,
     sha256_file,
+    staged_artifact,
     upload_via_chunks,
     upload_via_http,
 )
@@ -50,12 +50,11 @@ from yuxi.services.plane_context_service import (
     ResearchContextError,
     ResearchContextMetadata,
     validate_plane_mcp_scope,
+    validate_system_runtime,
     validate_plane_metadata_scope,
     validate_research_context,
 )
-from yuxi.services.project_service import create_project_record
-from yuxi.services.run_queue_service import list_run_stream_events
-from yuxi.workspace.paths import ensure_bound_user_workdir
+from yuxi.services.run_queue_service import append_run_stream_event, list_run_stream_events, publish_cancel_signals
 from yuxi.storage.redis import get_async_redis_client
 from yuxi.storage.postgres.models_business import (
     AgentRun,
@@ -73,6 +72,8 @@ PLANE_SESSION_SOURCE = "plane"
 DEFAULT_PLANE_AGENT_SLUG = "default-chatbot"
 V1_TERMINAL_TURN_EVENTS = ("turn/end", "turn/aborted")
 ARGS_PREVIEW_LIMIT = 600
+# Plane 科研自动化 run 的对账键前缀；来源筛拣与观测按此识别
+AUTOMATION_EXTERNAL_RUN_ID_PREFIX = "automation:"
 # 工具消息的终态；running/interrupted/abandoned 行的内容不是可展示的结果
 TOOL_RESULT_STATUSES = ("completed", "failed")
 
@@ -93,6 +94,41 @@ def _yuxi_status_to_v1(status: str) -> str:
         "cancelled": "aborted",
         "interrupted": "running",
     }.get(status, status)
+
+
+def run_origin(external_run_id: str | None) -> str:
+    """按 Plane 对账键前缀区分自动化 run 与交互式 Plane run。"""
+    if str(external_run_id or "").startswith(AUTOMATION_EXTERNAL_RUN_ID_PREFIX):
+        return "automation"
+    return PLANE_SESSION_SOURCE
+
+
+def _log_run_event(
+    event: str,
+    *,
+    v1_run_id: str,
+    external_run_id: str | None,
+    run: AgentRun | None,
+    agent_slug: str | None = None,
+    model_spec: str | None = None,
+    status: str | None = None,
+) -> None:
+    """以固定字段记录 v1 run 的提交与终态，供按来源筛拣与统计自动化流量。"""
+    manifest = (run.manifest or {}) if run is not None else {}
+    duration_ms = None
+    if run is not None and run.created_at and run.finished_at and run.finished_at >= run.created_at:
+        duration_ms = int((run.finished_at - run.created_at).total_seconds() * 1000)
+    logger.info(
+        "plane.run.{} run_id={} external_run_id={} origin={} agent={} model={} status={} duration_ms={}",
+        event,
+        v1_run_id,
+        external_run_id,
+        run_origin(external_run_id),
+        agent_slug or (run.agent_slug if run is not None else None),
+        model_spec or ((manifest.get("model") or {}).get("spec") if manifest else None),
+        status,
+        duration_ms,
+    )
 
 
 def _tool_result_payload(message: Message, v1_run_id: str) -> dict[str, Any]:
@@ -137,45 +173,13 @@ class PlaneSessionCompatService:
     # 会话
     # ------------------------------------------------------------------
 
-    async def ensure_plane_project(self, user, plane_meta: dict[str, Any] | None) -> str | None:
-        """按 Plane 工作区确定性建共享项目（对齐老平台 ensure_plane_project）。"""
-        workspace = (plane_meta or {}).get("workspace") or {}
-        workspace_id = str(workspace.get("id") or "")
-        if not workspace_id:
-            return None
-        # Project id 必须是合法 UUID（workspace/paths 按 uuid.UUID 规范化）；
-        # uuid5 保证同 (uid, workspace) 确定性复用
-        project_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"plane:{user.uid}:{workspace_id}"))
-        result = await self.db.execute(select(Project).where(Project.id == project_id, Project.uid == user.uid))
-        existing = result.scalar_one_or_none()
-        if existing is not None and existing.status == "active":
-            if existing.name != f"Plane · {workspace.get('name') or workspace.get('slug')}"[:120]:
-                existing.name = f"Plane · {workspace.get('name') or workspace.get('slug')}"[:120]
-                await self.db.commit()
-            return project_id
-        if existing is not None:  # 已删除：恢复
-            existing.status = "active"
-            existing.deleted_at = None
-            await self.db.commit()
-            return project_id
-        try:
-            project = await create_project_record(
-                uid=user.uid,
-                name=f"Plane · {workspace.get('name') or workspace.get('slug')}"[:120],
-                directory_mode="managed",
-                selection_status="selectable",
-                db=self.db,
-                project_id=project_id,
-            )
-            await self.db.commit()
-            # selectable Project 在会话绑定时要求目录已物化（Workdir.open_existing）
-            ensure_bound_user_workdir(str(user.uid), project.workdir_path)
-        except IntegrityError:
-            await self.db.rollback()  # 并发建：幂等返回，目录由先到者物化
-        return project_id
-
     async def create_session(self, *, user, body: dict[str, Any]) -> dict:
-        """创建 v1 会话：落 yuxi Conversation，plane 专属字段进 metadata。"""
+        """创建 v1 会话：落 yuxi Conversation，plane 专属字段进 metadata。
+
+        每个 Plane 会话（Route）独享一个 implicit Project 与 Workdir：历史文件、
+        摘要与工具结果只留在产生它们的会话目录，Workspace 只负责持久化，
+        不作为新 Run 的默认上下文。
+        """
         request_id = str(uuid.uuid4())
         if not body.get("approval_mode"):
             body = {
@@ -199,7 +203,6 @@ class PlaneSessionCompatService:
                 )
             },
         }
-        plane_project_id = await self.ensure_plane_project(user, body.get("plane_meta"))
         # Plane 创建会话不带助手标识：请求体 → 部署配置 → 默认智能助手
         agent_slug = body.get("assistant_id") or plane_config.plane_agent_slug or DEFAULT_PLANE_AGENT_SLUG
         result = await create_thread_view(
@@ -207,7 +210,8 @@ class PlaneSessionCompatService:
             request_id=request_id,
             title=(body.get("title") or "").strip() or None,
             metadata=metadata,
-            project_id=plane_project_id or body.get("project_id") or None,
+            # 不传 project_id 时由原生链路创建 implicit Project，会话之间不共享 Workdir
+            project_id=body.get("project_id") or None,
             db=self.db,
             current_uid=user.uid,
         )
@@ -221,12 +225,16 @@ class PlaneSessionCompatService:
             raise HTTPException(404, "会话不存在")
         if conversation.uid == user.uid:
             return conversation
+        if conversation.uid.startswith(f"plane:{SYSTEM_PLANE_IDENTITY_PREFIX}"):
+            raise HTTPException(404, "会话不存在")
         if user.id in await self._alias_user_ids(user):
             raise HTTPException(409, "历史 Plane 会话为只读记录，请发起新会话")
         raise HTTPException(404, "会话不存在")
 
     async def _alias_user_ids(self, user) -> list[int]:
         """当前用户经绑定连通的别名账户 id 集合（含自身）。"""
+        if user.uid.startswith(f"plane:{SYSTEM_PLANE_IDENTITY_PREFIX}"):
+            return [user.id]
         links = await PlaneAccountLinkRepository(self.db).list_for_synlora_user(user.id)
         alias_ids = [user.id]
         for link in links:
@@ -332,9 +340,16 @@ class PlaneSessionCompatService:
         conversation = await self.get_own_session(thread_id, user)
         plane_meta_store = dict((conversation.extra_metadata or {}).get("plane") or {})
         stored_context = plane_meta_store.get("research_context")
-        effective_context = research_context or (
-            ResearchContextMetadata.model_validate(stored_context) if stored_context else None
-        )
+        bound_context = ResearchContextMetadata.model_validate(stored_context) if stored_context else None
+        effective_context = research_context or bound_context
+        if (bound_context and bound_context.is_system_automation) or (
+            effective_context and effective_context.is_system_automation
+        ):
+            if not bound_context or bound_context.normalized_projection() != effective_context.normalized_projection():
+                raise HTTPException(403, "科研系统会话不能变更授权目标")
+            if not external_run_id.startswith(AUTOMATION_EXTERNAL_RUN_ID_PREFIX):
+                raise HTTPException(422, "科研系统运行缺少自动化标识")
+        effective_mcp = None
         if plane_meta is not None and effective_context is None:
             raise HTTPException(403, "Plane 元数据需要有效的科研上下文")
         if effective_context is not None:
@@ -346,6 +361,14 @@ class PlaneSessionCompatService:
                 PlaneMcpRuntime.model_validate(plane_meta_store["plane_mcp"])
                 if plane_meta_store.get("plane_mcp")
                 else None
+            )
+            validate_system_runtime(
+                effective_context,
+                uid=user.uid,
+                agent_slug=conversation.agent_id,
+                context_token=context_token,
+                mcp_token=mcp_token,
+                plane_mcp=effective_mcp,
             )
             if effective_mcp is not None:
                 try:
@@ -360,10 +383,6 @@ class PlaneSessionCompatService:
                     validate_plane_metadata_scope(plane_meta, effective_context)
                 except ResearchContextError as exc:
                     raise HTTPException(exc.status_code, exc.message)
-                plane_project_id = await self.ensure_plane_project(user, plane_meta)
-                if plane_project_id and conversation.project_id != plane_project_id:
-                    conversation.project_id = plane_project_id
-                    await self.db.commit()
         elif plane_mcp is not None:
             raise HTTPException(403, "Plane MCP 需要有效的科研上下文")
         if plane_meta is not None:
@@ -390,7 +409,7 @@ class PlaneSessionCompatService:
                 # 当前用户只能由 Plane 给出（个人密钥里没有）：随运行保存，供 worker 渲染提示词
                 "plane_user": plane_user,
                 "research_context": effective_context.model_dump(mode="json") if effective_context else None,
-                "plane_mcp": plane_mcp.model_dump(mode="json") if plane_mcp else None,
+                "plane_mcp": effective_mcp.model_dump(mode="json") if effective_mcp else None,
             },
         }
         request_view = await submit_agent_request(
@@ -436,6 +455,14 @@ class PlaneSessionCompatService:
             if existing is not None and existing.thread_id == thread_id:
                 return {"session_id": thread_id, "run_id": existing.v1_run_id}
             raise
+        _log_run_event(
+            "submitted",
+            v1_run_id=v1_run_id,
+            external_run_id=external_run_id or None,
+            run=None,
+            agent_slug=conversation.agent_id,
+            model_spec=plane_meta_store.get("model_provider_id") or None,
+        )
         await self._append_turn_start(thread_id, v1_run_id)
         await self._append_user_message_event(thread_id, v1_run_id, text)
         await self._maybe_set_title(conversation, text)
@@ -453,31 +480,11 @@ class PlaneSessionCompatService:
         await ConversationRepository(self.db).update_conversation(conversation.thread_id, title=text[:24])
         await self.db.commit()
 
-    async def _dynamic_current_run_id(
-        self, thread_id: str, uid: str, agent_slug: str, fallback: str | None
-    ) -> str | None:
-        """按线程最新 chat/resume run 解析当前内部 run（Synlora 原生审批/续跑会换 run）。
-
-        映射表记录的 current_run_id 只反映兼容层可见的换 run（answer 桥）；
-        Synlora 页面直接点允许产生的 resume run 不经过兼容层，必须动态解析，
-        否则投影与审批桥会停在旧 run 上。
-        """
-        del agent_slug  # 顶层 run 以 thread+uid 唯一定位，无需 slug 过滤
-        try:
-            result = await self.db.execute(
-                select(AgentRun.id)
-                .where(
-                    AgentRun.conversation_thread_id == thread_id,
-                    AgentRun.uid == str(uid),
-                    AgentRun.run_type.in_(("chat", "resume")),
-                )
-                .order_by(AgentRun.created_at.desc(), AgentRun.id.desc())
-                .limit(1)
-            )
-            run_id = result.scalar_one_or_none()
-        except Exception:
-            run_id = None
-        return run_id or fallback
+    async def _current_run_id(self, mapping: PlaneCompatRunModel) -> str | None:
+        """兼容 ID 即原始请求 ID；原生续跑也必须属于该请求的恢复链。"""
+        return await AgentRunRepository(self.db).get_current_run_id_for_chat_request(
+            mapping.v1_run_id, mapping.thread_id, mapping.uid
+        )
 
     async def answer_run(self, v1_run_id: str, user, text: str, answers: dict[str, Any] | None = None) -> dict:
         """审批/提问应答：映射为内部 resume run，v1 run id 保持不变。
@@ -486,9 +493,7 @@ class PlaneSessionCompatService:
         提交的 resume 值同形，跳过的题不出现；未提供时沿用纯文本形状。
         """
         mapping = await self._own_mapping(v1_run_id, user)
-        current_run_id = (
-            await self._dynamic_current_run_id(mapping.thread_id, user.uid, mapping.uid, mapping.current_run_id) or ""
-        )
+        current_run_id = await self._current_run_id(mapping)
         repo = AgentRunRepository(self.db)
         run = await repo.get_run_for_user(current_run_id, str(user.uid)) if current_run_id else None
         if run is None or run.status != "interrupted":
@@ -516,32 +521,43 @@ class PlaneSessionCompatService:
         return {"ok": True}
 
     async def cancel_run(self, v1_run_id: str, user) -> dict:
-        """取消 run；审批等待中的 run 以拒绝工具恢复，释放线程。"""
+        """取消 run；等待回答或审批的 run 直接收敛为 cancelled，释放线程。"""
         mapping = await self._own_mapping(v1_run_id, user)
-        current_run_id = (
-            await self._dynamic_current_run_id(mapping.thread_id, user.uid, mapping.uid, mapping.current_run_id) or ""
-        )
+        current_run_id = await self._current_run_id(mapping)
         repo = AgentRunRepository(self.db)
-        run = await repo.get_run_for_user(current_run_id, str(user.uid)) if current_run_id else None
-        if run is None:
+        while current_run_id:
+            run = await repo.lock_run_for_user(current_run_id, str(user.uid))
+            if run is None:
+                return {"ok": False}
+            if run.status != "interrupted":
+                break
+            # 恢复若先拿到父 Run 行锁，等待结束后可能已有同一恢复链上的新 Run。
+            latest_run_id = await self._current_run_id(mapping)
+            if latest_run_id == current_run_id:
+                break
+            current_run_id = latest_run_id
+        else:
             return {"ok": False}
         if run.status == "interrupted":
-            if run.error_type != "human_approval_required":
-                raise HTTPException(409, "当前没有等待审批的问题，无法取消")
-            view = await create_resume_run_view(
-                agent_slug=run.agent_slug,
-                thread_id=mapping.thread_id,
-                meta={},
-                current_uid=user.uid,
-                db=self.db,
-                resume={"decisions": [{"type": "reject"}]},
-                created_by_run_id=current_run_id,
-                source=PLANE_SESSION_SOURCE,
-                channel="plane",
-                external_id=v1_run_id,
+            # interrupted 已失去 worker lease，没有 owner 处理取消请求；在 owning transaction
+            # 内直接收敛为 cancelled，再向 run 事件流补终态信标供投影
+            _cancelled, changed, descendants = await repo.cancel_interrupted_run(
+                run_id=current_run_id,
+                uid=str(user.uid),
             )
-            await self.runs.set_current_run_id(mapping, view["run_id"])
+            if not changed:
+                return {"ok": False}
             await self.db.commit()
+            await publish_cancel_signals([child_id for child_id, _thread_id in descendants])
+            try:
+                await append_run_stream_event(
+                    current_run_id,
+                    "end",
+                    {"status": "cancelled", "chunk": {"status": "interrupted", "message": "对话已取消"}},
+                    thread_id=mapping.thread_id,
+                )
+            except Exception:
+                logger.warning(f"plane cancel end event publish failed: run={current_run_id}", exc_info=True)
             return {"ok": True}
         if run.status in ("completed", "failed", "cancelled"):
             return {"ok": False}
@@ -566,9 +582,9 @@ class PlaneSessionCompatService:
         docs: list[dict] = []
         for row in reversed(rows):
             run = None
-            if row.current_run_id:
-                result = await self.db.execute(select(AgentRun).where(AgentRun.id == row.current_run_id))
-                run = result.scalar_one_or_none()
+            current_run_id = await self._current_run_id(row)
+            if current_run_id:
+                run = await AgentRunRepository(self.db).get_run_for_user(current_run_id, row.uid)
             v1_status = _yuxi_status_to_v1(run.status) if run is not None else "completed"
             if status and v1_status != status:
                 continue
@@ -599,7 +615,7 @@ class PlaneSessionCompatService:
         if not rows:
             return "", None
         mapping = rows[-1]
-        run_id = await self._dynamic_current_run_id(thread_id, mapping.uid, "", mapping.current_run_id)
+        run_id = await self._current_run_id(mapping)
         return mapping.v1_run_id, run_id
 
     async def events_after(self, thread_id: str, user, after_seq: int) -> list[dict]:
@@ -674,7 +690,7 @@ class PlaneSessionCompatService:
         raise RuntimeError(f"plane event append conflict exhausted: {thread_id} {event_type}")
 
     async def project_pending_events(self, thread_id: str) -> None:
-        """把会话当前内部 run 的新事件投影为 durable v1 事件。
+        """补投影最新轮次及尚无 durable 终态的较早轮次。
 
         每处理完一个信标即推进 Redis 游标；源键幂等保证游标未推进的整批
         重放不产生重复事件。中途失败抛出并保持游标，等待下轮重试。
@@ -685,10 +701,16 @@ class PlaneSessionCompatService:
         rows = await self.runs.list_for_thread(thread_id)
         if not rows:
             return
-        mapping = rows[-1]
-        current_run_id = await self._dynamic_current_run_id(thread_id, mapping.uid, "", mapping.current_run_id)
+        terminal_ids = await self.events.terminal_run_ids(thread_id) if len(rows) > 1 else set()
+        for mapping in rows:
+            if mapping is rows[-1] or mapping.v1_run_id not in terminal_ids:
+                await self._project_pending_run(thread_id, mapping)
+
+    async def _project_pending_run(self, thread_id: str, mapping: PlaneCompatRunModel) -> None:
+        """按一个兼容映射消费已验证的内部 Run 事件流。"""
+        current_run_id = await self._current_run_id(mapping)
         if current_run_id and current_run_id != mapping.current_run_id:
-            # 自愈：Synlora 原生 resume 换了 run，同步映射，投影/审批桥随最新 run 走
+            # 原生 resume 不更新兼容映射，投影时按已确认的恢复链同步。
             await self.runs.set_current_run_id(mapping, current_run_id)
             await self.db.commit()
         if not current_run_id:
@@ -820,18 +842,27 @@ class PlaneSessionCompatService:
     async def _project_end(self, thread_id: str, mapping: PlaneCompatRunModel, end_status: str, source: str) -> None:
         """终态投影：三种终态都先补齐已结束的工具结果；interrupted 不收尾，完成补最终回复后收尾。"""
         v1_run_id = mapping.v1_run_id
-        if await self.events.source_exists(thread_id, f"{source}:assistant") or await self.events.source_exists(
-            thread_id, f"{source}:end"
+        if (
+            await self.events.source_exists(thread_id, f"{source}:assistant")
+            or await self.events.source_exists(thread_id, f"{source}:end")
+            or await self.events.source_exists(thread_id, f"{source}:aborted")
         ):
             return  # 该 run 的终态已投影（重复 end 信标）
+        run_result = await self.db.execute(select(AgentRun).where(AgentRun.id == mapping.current_run_id))
+        run = run_result.scalar_one_or_none()
+        _log_run_event(
+            "finished",
+            v1_run_id=v1_run_id,
+            external_run_id=mapping.external_run_id,
+            run=run,
+            status=end_status,
+        )
         if end_status == "interrupted":
             # 审批等待前已执行的工具结果仍需可见（老平台按发生时落盘）
             await self._project_tool_results(thread_id, v1_run_id, mapping.current_run_id, source)
             return
         if end_status == "completed":
             current_run_id = mapping.current_run_id
-            result = await self.db.execute(select(AgentRun).where(AgentRun.id == current_run_id))
-            run = result.scalar_one_or_none()
             output = None
             if run is not None and run.output_message_id:
                 output_result = await self.db.execute(select(Message).where(Message.id == run.output_message_id))
@@ -1069,49 +1100,48 @@ class PlaneSessionCompatService:
         if not token:
             raise ArtifactDeliveryError("mcp_token_missing", "Plane MCP 凭证已过期，请重新发送消息。")
         client = PlaneUnifiedMcpClient(url=str(plane_mcp.get("url") or ""), token=token)
-        host = await asyncio.to_thread(resolve_host_file, conversation.uid, project.workdir_path, row.source_path)
-        size = host.stat().st_size
-        sha256 = await asyncio.to_thread(sha256_file, host)
-        await self.db.execute(
-            update(PlaneArtifactDelivery).where(PlaneArtifactDelivery.id == row.id).values(size=size, sha256=sha256)
-        )
-        await self.db.commit()
-        row.size, row.sha256 = size, sha256
-        # 每次重试使用新的 request_id：失败的 Plane 传输不可复用，内容寻址引用
-        # 与节点入口仍会按 sha256 去重，不会产生重复文件。
-        request_id = f"plane-delivery:{row.thread_id}:{sha256}:{row.attempts}"
-        target: dict[str, Any] = {
-            "parent": {
-                "domain": "research",
-                "object_type": "ResearchChain",
-                "workspace_slug": workspace_slug,
-                "id": chain_id,
-            },
-            "location": "workspace_file",
-        }
-        if node_id:
-            target["node_id"] = node_id
-        prepared = parse_mcp_json(
-            await client.call_tool(
-                "plane_prepare_file_upload",
-                {
-                    "target": target,
-                    "file_name": row.file_name,
-                    "content_type": content_type_for(row.file_name),
-                    "size": size,
-                    "sha256": sha256,
-                    "request_id": request_id,
-                },
+        async with staged_artifact(conversation.uid, project.workdir_path, row.source_path) as (host, size):
+            sha256 = await asyncio.to_thread(sha256_file, host)
+            await self.db.execute(
+                update(PlaneArtifactDelivery).where(PlaneArtifactDelivery.id == row.id).values(size=size, sha256=sha256)
             )
-        )
-        session_id = str(prepared.get("session_id") or "")
-        if not session_id:
-            raise ArtifactDeliveryError("invalid_mcp_response", "Plane 未返回上传会话。")
-        transport = "mcp"
-        if size >= HTTP_PUT_MIN_BYTES and await upload_via_http(prepared, host):
-            transport = "http"
-        else:
-            await upload_via_chunks(client, session_id, host, size)
+            await self.db.commit()
+            row.size, row.sha256 = size, sha256
+            # 每次重试使用新的 request_id：失败的 Plane 传输不可复用，内容寻址引用
+            # 与节点入口仍会按 sha256 去重，不会产生重复文件。
+            request_id = f"plane-delivery:{row.thread_id}:{sha256}:{row.attempts}"
+            target: dict[str, Any] = {
+                "parent": {
+                    "domain": "research",
+                    "object_type": "ResearchChain",
+                    "workspace_slug": workspace_slug,
+                    "id": chain_id,
+                },
+                "location": "workspace_file",
+            }
+            if node_id:
+                target["node_id"] = node_id
+            prepared = parse_mcp_json(
+                await client.call_tool(
+                    "plane_prepare_file_upload",
+                    {
+                        "target": target,
+                        "file_name": row.file_name,
+                        "content_type": content_type_for(row.file_name),
+                        "size": size,
+                        "sha256": sha256,
+                        "request_id": request_id,
+                    },
+                )
+            )
+            session_id = str(prepared.get("session_id") or "")
+            if not session_id:
+                raise ArtifactDeliveryError("invalid_mcp_response", "Plane 未返回上传会话。")
+            transport = "mcp"
+            if size >= HTTP_PUT_MIN_BYTES and await upload_via_http(prepared, host):
+                transport = "http"
+            else:
+                await upload_via_chunks(client, session_id, host, size)
         parse_mcp_json(
             await client.call_tool(
                 "plane_complete_file_upload",
