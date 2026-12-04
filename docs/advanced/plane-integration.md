@@ -31,8 +31,8 @@ Synlora 通过 `/api/v1` 兼容面向 Plane（OpenEVA）提供两类智能体流
 | `POST /api/v1/sessions/{id}/runs` | 提交后台 run（202） | `external_run_id` 幂等：同一键重放返回同一 `run_id`；同会话已有待处理请求时返回 429，不排队 |
 | `GET /api/v1/sessions/{id}/events?after_seq=` | 增量 durable 事件 | 会话级单调 `seq`；读取时先补投影 |
 | `GET /api/v1/sessions/{id}/events/stream` | SSE 实时事件 | 先回放 `after_seq` 之后的持久事件，再转发实时增量 |
-| `POST /api/v1/runs/{id}/answer` | 审批或提问应答 | 创建恢复 run，对外 `run_id` 不变 |
-| `POST /api/v1/runs/{id}/cancel` | 取消 | 等待回答或审批的 run 直接收敛为 `cancelled` |
+| `POST /api/v1/runs/{id}/answer` | 审批或提问应答 | 沿该 `run_id` 的恢复链应答，对外 `run_id` 不变 |
+| `POST /api/v1/runs/{id}/cancel` | 取消 | 只操作该 `run_id` 的恢复链；等待回答或审批的 run 直接收敛为 `cancelled` |
 | `GET /api/health` | 兼容面 liveness | 返回 `deployment_id` 与版本；Plane 可用性判断 |
 | `GET /api/system/ready` | 进程就绪 | PostgreSQL、Redis 可用且存在完成启动的兼容 worker；运维探针 |
 
@@ -47,7 +47,7 @@ Synlora 通过 `/api/v1` 兼容面向 Plane（OpenEVA）提供两类智能体流
 `plane-alert-judge`（名称"科研链预警判定"）是 `ChatbotAgent` 类型的预置智能体，由启动时的预置角色发现机制（`yuxi.agents.presets.discover_agent_presets`）落库：`tools`、`skills`、`subagents` 全为空，系统提示词只定义角色与纪律（只读、不写、不提问、证据必须来自工具结果、输出严格为任务给定的单个 JSON）。任务说明与输出 schema 由 Plane 在每条消息中给出。
 
 - 发现期守卫：`plane_automation` 包下的预置智能体不得配置任何工具、技能、子智能体或非 `ChatbotAgent` 后端，否则 API 与 worker 拒绝启动。`ask_user_question` 是需要显式配置的内置工具，自动化智能体因此不会进入提问中断。
-- "零能力"的口径是零配置资源。`ChatbotAgent` 运行时的文件系统与待办中间件仍存在于沙盒内；Plane MCP 只读工具由会话 grant 运行时注入。两者都不进入运行清单，所以自动化 run 的 manifest 中 `resources.tools / mcps / skills` 为空，`tool_approval_mode` 为 `always_trust`。
+- 预置不配置工具、MCP 和技能；这些运行清单字段保持为空，不代表运行时工具集。系统委托判定只装配会话 grant 授权的 Plane 读取工具，不加载文件系统或待办中间件。普通委托会话仍按通用聊天图装配。
 - 人设随版本升级：预置登记的旧版系统提示词（`AgentPreset.superseded_system_prompts`）在下次启动时被替换为当前版本；后台改过的提示词保持不动。
 - 后台编辑预置智能体的配置会被保留，运行时不会自动收回。Plane 记录智能体 slug 与 run manifest 的 `config_digest`，用于发现能力被放大的漂移；生产环境不要给该智能体追加工具或技能。
 

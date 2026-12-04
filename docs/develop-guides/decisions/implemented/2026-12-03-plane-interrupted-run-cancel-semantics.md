@@ -11,11 +11,17 @@ Owner：backend/package/yuxi/repositories/agent_run_repository.py
   收敛为 `cancelled`。
 - Plane 科研自动化会话不配提问能力、审批模式固定 `always_allow`；一旦 run 因任何原因进入 `interrupted`，
   Plane 记 `DEGRADED` 并取消远端，需要可对账的 `cancelled` 终态，否则会收到矛盾事件或无法取消。
+- 同一线程可有不同请求及其恢复 Run；线程最新 Run 不一定属于客户端传入的 v1 ID。
 
 ## 决策
 
 ### 实现方案
 
+- 兼容层以 v1 ID 对应的原始 `AgentRun.request_id` 定位聊天 Run，再沿同一用户、会话和智能体的
+  `created_by_run_id` 关系查找恢复 Run。取消、应答、状态读取和事件投影都不信任旧的映射指针，也不猜测线程最新 Run。
+- 取消与恢复创建共享 PostgreSQL Run 行锁；恢复与子智能体启动都先锁父 Run 再锁会话，取消不持有会话锁。
+  锁内读取最新状态：取消先提交时不能创建恢复 Run；恢复先提交时取消沿恢复链查找已经创建的 Run。
+- 会话事件补投影覆盖所有未写入 durable 终态的轮次，而不只看最新轮次；每轮沿自己的恢复链消费 Run 事件，继续使用源键去重。
 - `AgentRunRepository.cancel_interrupted_run(run_id, uid)` 在 owning transaction 内锁定 run，仅当
   `status == "interrupted"` 时转换为 `cancelled`（`error_type="cancelled"`、`error_message="对话已取消"`、
   `finished_at/updated_at`），收口输入消息投递状态、待处理工具审计与开放 attempt；不改
@@ -38,6 +44,7 @@ Owner：backend/package/yuxi/repositories/agent_run_repository.py
 - 仅提问中断转 `cancelled`、审批中断保留"拒绝并继续"：两种中断语义不一致；Plane 取消后仍会收到模型
   继续执行产生的 `completed`。
 - 通过 resume 让图自然结束：resume 必然产生新 run 并走向 `completed`，无法表达"取消"。
+- 使用线程最新 Run 或历史映射指针：无法证明最新 Run 属于原请求，旧投影也可能已写入无关 Run 的指针。
 - 把 `interrupted` 从 `TERMINAL_RUN_STATUSES` 移出并复用 `request_cancel_agent_run`：该集合同时决定
   runtime 释放、lease 收敛与终态投影，改动面远大于本问题。
 
@@ -49,8 +56,7 @@ Owner：backend/package/yuxi/repositories/agent_run_repository.py
 - 审批中断的交互式会话取消后不再自动拒绝工具并继续，而是直接终止；Plane 审批流把取消视为终止，不受影响。
 - 提问中断被取消时 `ask_user_question` 工具行保持 `interrupted`，不投影 `tool/result`；Plane 的提问卡片
   在运行终态收起。
-- v1 cancel 沿既有设计以线程最新的 chat/resume run 为目标，而不是映射表记录的 run；同线程存在 Synlora
-  原生新 run 时取消会落到它上，现在它的结局是 `cancelled` 而不是一次拒绝 resume。
+- Synlora 原生续跑仍属于原 v1 请求。独立的新请求不受旧 v1 ID 的应答或取消影响。
 
 ## 验证
 
@@ -67,6 +73,14 @@ Owner：backend/package/yuxi/repositories/agent_run_repository.py
 - E2E（真实 worker，`test_plane_interrupted_run_cancel_converges_to_cancelled`）：临时智能体经 replay 调用
   `ask_user_question`，run 进入 `interrupted` 并投影带 `tool_call_id` 的 `ask/user`；v1 cancel 后收到
   `turn/aborted`，PG `cancelled`，无 resume run。
+- `test_plane_cancel_uses_request_lineage_not_latest_thread_run` 注入历史错误指针和同线程较新请求，回读
+  PostgreSQL、Redis 和会话事件，验证只有原请求的原生恢复 Run 被取消，且回放只出现一次对应的 `turn/aborted`。
+  恢复旧查询会误取消较新请求；只投影最新轮次会漏掉较早的 `turn/aborted`。
+- `test_plane_answer_cannot_create_resume_after_concurrent_cancel` 在真实 PostgreSQL 里控制并发时序：
+  取消先提交，应答返回 409，不写入恢复 Run，也不投递。缺失共享锁或锁内刷新会使测试失败。
+- `test_plane_cancel_reads_interrupted_state_after_locking_run` 让 worker 在取消取得 Run 行锁前写入中断；
+  worker 事务持有父 Run 锁时能取得会话锁，取消须落库为 `cancelled` 并投影 `turn/aborted`。
+  `system-tests.yml` 执行这些集成测试及 Plane 回放 E2E。
 - Dashboard 来源（`test_dashboard_router.py`，真实 API）：含 `automation:` 映射的会话投影 `automation`
   且优先于 `plane`；`metadata.source=plane` 的会话投影 `plane`；三种 `origin` 筛选各自只返回对应会话；
   删除映射后回落 `synlora`。13 项通过。前端 `lint:check`、`test:unit`（400 项）、`build` 通过，并在真实

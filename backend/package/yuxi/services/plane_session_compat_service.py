@@ -480,31 +480,11 @@ class PlaneSessionCompatService:
         await ConversationRepository(self.db).update_conversation(conversation.thread_id, title=text[:24])
         await self.db.commit()
 
-    async def _dynamic_current_run_id(
-        self, thread_id: str, uid: str, agent_slug: str, fallback: str | None
-    ) -> str | None:
-        """按线程最新 chat/resume run 解析当前内部 run（Synlora 原生审批/续跑会换 run）。
-
-        映射表记录的 current_run_id 只反映兼容层可见的换 run（answer 桥）；
-        Synlora 页面直接点允许产生的 resume run 不经过兼容层，必须动态解析，
-        否则投影与审批桥会停在旧 run 上。
-        """
-        del agent_slug  # 顶层 run 以 thread+uid 唯一定位，无需 slug 过滤
-        try:
-            result = await self.db.execute(
-                select(AgentRun.id)
-                .where(
-                    AgentRun.conversation_thread_id == thread_id,
-                    AgentRun.uid == str(uid),
-                    AgentRun.run_type.in_(("chat", "resume")),
-                )
-                .order_by(AgentRun.created_at.desc(), AgentRun.id.desc())
-                .limit(1)
-            )
-            run_id = result.scalar_one_or_none()
-        except Exception:
-            run_id = None
-        return run_id or fallback
+    async def _current_run_id(self, mapping: PlaneCompatRunModel) -> str | None:
+        """兼容 ID 即原始请求 ID；原生续跑也必须属于该请求的恢复链。"""
+        return await AgentRunRepository(self.db).get_current_run_id_for_chat_request(
+            mapping.v1_run_id, mapping.thread_id, mapping.uid
+        )
 
     async def answer_run(self, v1_run_id: str, user, text: str, answers: dict[str, Any] | None = None) -> dict:
         """审批/提问应答：映射为内部 resume run，v1 run id 保持不变。
@@ -513,9 +493,7 @@ class PlaneSessionCompatService:
         提交的 resume 值同形，跳过的题不出现；未提供时沿用纯文本形状。
         """
         mapping = await self._own_mapping(v1_run_id, user)
-        current_run_id = (
-            await self._dynamic_current_run_id(mapping.thread_id, user.uid, mapping.uid, mapping.current_run_id) or ""
-        )
+        current_run_id = await self._current_run_id(mapping)
         repo = AgentRunRepository(self.db)
         run = await repo.get_run_for_user(current_run_id, str(user.uid)) if current_run_id else None
         if run is None or run.status != "interrupted":
@@ -545,12 +523,20 @@ class PlaneSessionCompatService:
     async def cancel_run(self, v1_run_id: str, user) -> dict:
         """取消 run；等待回答或审批的 run 直接收敛为 cancelled，释放线程。"""
         mapping = await self._own_mapping(v1_run_id, user)
-        current_run_id = (
-            await self._dynamic_current_run_id(mapping.thread_id, user.uid, mapping.uid, mapping.current_run_id) or ""
-        )
+        current_run_id = await self._current_run_id(mapping)
         repo = AgentRunRepository(self.db)
-        run = await repo.get_run_for_user(current_run_id, str(user.uid)) if current_run_id else None
-        if run is None:
+        while current_run_id:
+            run = await repo.lock_run_for_user(current_run_id, str(user.uid))
+            if run is None:
+                return {"ok": False}
+            if run.status != "interrupted":
+                break
+            # 恢复若先拿到父 Run 行锁，等待结束后可能已有同一恢复链上的新 Run。
+            latest_run_id = await self._current_run_id(mapping)
+            if latest_run_id == current_run_id:
+                break
+            current_run_id = latest_run_id
+        else:
             return {"ok": False}
         if run.status == "interrupted":
             # interrupted 已失去 worker lease，没有 owner 处理取消请求；在 owning transaction
@@ -596,9 +582,9 @@ class PlaneSessionCompatService:
         docs: list[dict] = []
         for row in reversed(rows):
             run = None
-            if row.current_run_id:
-                result = await self.db.execute(select(AgentRun).where(AgentRun.id == row.current_run_id))
-                run = result.scalar_one_or_none()
+            current_run_id = await self._current_run_id(row)
+            if current_run_id:
+                run = await AgentRunRepository(self.db).get_run_for_user(current_run_id, row.uid)
             v1_status = _yuxi_status_to_v1(run.status) if run is not None else "completed"
             if status and v1_status != status:
                 continue
@@ -629,7 +615,7 @@ class PlaneSessionCompatService:
         if not rows:
             return "", None
         mapping = rows[-1]
-        run_id = await self._dynamic_current_run_id(thread_id, mapping.uid, "", mapping.current_run_id)
+        run_id = await self._current_run_id(mapping)
         return mapping.v1_run_id, run_id
 
     async def events_after(self, thread_id: str, user, after_seq: int) -> list[dict]:
@@ -704,7 +690,7 @@ class PlaneSessionCompatService:
         raise RuntimeError(f"plane event append conflict exhausted: {thread_id} {event_type}")
 
     async def project_pending_events(self, thread_id: str) -> None:
-        """把会话当前内部 run 的新事件投影为 durable v1 事件。
+        """补投影最新轮次及尚无 durable 终态的较早轮次。
 
         每处理完一个信标即推进 Redis 游标；源键幂等保证游标未推进的整批
         重放不产生重复事件。中途失败抛出并保持游标，等待下轮重试。
@@ -715,10 +701,16 @@ class PlaneSessionCompatService:
         rows = await self.runs.list_for_thread(thread_id)
         if not rows:
             return
-        mapping = rows[-1]
-        current_run_id = await self._dynamic_current_run_id(thread_id, mapping.uid, "", mapping.current_run_id)
+        terminal_ids = await self.events.terminal_run_ids(thread_id) if len(rows) > 1 else set()
+        for mapping in rows:
+            if mapping is rows[-1] or mapping.v1_run_id not in terminal_ids:
+                await self._project_pending_run(thread_id, mapping)
+
+    async def _project_pending_run(self, thread_id: str, mapping: PlaneCompatRunModel) -> None:
+        """按一个兼容映射消费已验证的内部 Run 事件流。"""
+        current_run_id = await self._current_run_id(mapping)
         if current_run_id and current_run_id != mapping.current_run_id:
-            # 自愈：Synlora 原生 resume 换了 run，同步映射，投影/审批桥随最新 run 走
+            # 原生 resume 不更新兼容映射，投影时按已确认的恢复链同步。
             await self.runs.set_current_run_id(mapping, current_run_id)
             await self.db.commit()
         if not current_run_id:

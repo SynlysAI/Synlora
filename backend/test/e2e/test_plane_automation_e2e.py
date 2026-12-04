@@ -7,6 +7,8 @@
 from __future__ import annotations
 
 import asyncio
+import copy
+import hashlib
 import json
 import os
 import uuid
@@ -15,6 +17,13 @@ import asyncpg
 import httpx
 import pytest
 from e2e_helpers import delete_agent, postgres_dsn
+
+from test.support.openai_replay_server import (
+    PLANE_FIXTURE_CONTEXT,
+    PLANE_FIXTURE_ORIGIN,
+    PLANE_FIXTURE_PATH,
+    PLANE_FIXTURE_TOKEN,
+)
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.e2e, pytest.mark.slow, pytest.mark.timeout(600)]
 
@@ -36,7 +45,7 @@ async def _require_replay_server() -> None:
             except httpx.HTTPError:
                 pass
             await asyncio.sleep(0.2)
-    pytest.skip("deterministic OpenAI replay 未启动（test/support/openai_replay_server.py）")
+    pytest.fail("deterministic OpenAI replay 未启动（test/support/openai_replay_server.py）")
 
 
 async def _create_provider(client: httpx.AsyncClient, headers: dict[str, str]) -> None:
@@ -100,7 +109,7 @@ async def _create_interrupt_agent(client: httpx.AsyncClient, headers: dict[str, 
     return slug
 
 
-async def _delegated_token(client: httpx.AsyncClient, plane_user_id: str) -> str:
+async def _delegated_token(client: httpx.AsyncClient, plane_user_id: str, *, workspace_id: str | None = None) -> str:
     service_token = os.environ.get("PLANE_SERVICE_TOKEN", "")
     if not service_token:
         pytest.skip("PLANE_SERVICE_TOKEN 未配置，无法验证委托换票链路")
@@ -110,8 +119,9 @@ async def _delegated_token(client: httpx.AsyncClient, plane_user_id: str) -> str
         json={
             "schema_version": DELEGATED_AUTH_SCHEMA,
             "account_link_id": "",
-            "workspace_id": "ws-plane-e2e",
+            "workspace_id": workspace_id or "ws-plane-e2e",
             "plane_user_id": plane_user_id,
+            "system_automation": workspace_id is not None,
             "external_subject": plane_user_id,
             "subject_username": "科研自动化(E2E)",
         },
@@ -339,4 +349,72 @@ async def test_plane_interrupted_run_cancel_converges_to_cancelled(e2e_client, e
             await delete_agent(e2e_client, e2e_headers, agent_slug)
         except AssertionError as exc:
             print(f"\n[cleanup] delete agent failed: {exc}")
+        await _delete_provider(e2e_client, e2e_headers)
+
+
+async def test_plane_system_judge_exposes_only_granted_tools(e2e_client, e2e_headers):
+    """真实换票、回验和 worker 构图只开放授权读取工具，并拒绝普通 API。"""
+    await _require_replay_server()
+    workspace_id = PLANE_FIXTURE_CONTEXT["target"]["workspace_id"]
+    plane_user_id = PLANE_FIXTURE_CONTEXT["subject"]["plane_user_id"]
+    uid_hash = hashlib.sha256(f"{workspace_id}:{plane_user_id}".encode()).hexdigest()[:48]
+    system_uid = f"plane:system:{uid_hash}"
+    thread_id = None
+    await _create_provider(e2e_client, e2e_headers)
+    try:
+        token = await _delegated_token(e2e_client, plane_user_id, workspace_id=workspace_id)
+        auth = {
+            "Authorization": f"Bearer {token}",
+            "X-Research-Context-Token": PLANE_FIXTURE_TOKEN,
+            "X-Plane-MCP-Token": PLANE_FIXTURE_TOKEN,
+        }
+        ordinary = await e2e_client.get("/api/auth/me", headers=auth)
+        assert ordinary.status_code == 403, ordinary.text
+        mcp = {
+            "url": f"{PLANE_FIXTURE_ORIGIN}{PLANE_FIXTURE_PATH}/agent-access/mcp/",
+            "connection_id": PLANE_FIXTURE_CONTEXT["context_id"],
+            "allowed_tools": ["list_research_node_tasks"],
+        }
+        session_input = {
+            "assistant_id": AUTOMATION_PRESET_SLUG,
+            "model_provider_id": MODEL_SPEC,
+            "approval_mode": "always_allow",
+            "research_context": PLANE_FIXTURE_CONTEXT,
+            "plane_mcp": mcp,
+        }
+        altered = copy.deepcopy(PLANE_FIXTURE_CONTEXT)
+        altered["policy"]["allowed_tools"].append("plane_create_task")
+        rejected = await e2e_client.post(
+            "/api/v1/sessions",
+            json={**session_input, "research_context": altered},
+            headers=auth,
+        )
+        assert rejected.status_code == 403 and "元数据不一致" in rejected.text
+        created = await e2e_client.post("/api/v1/sessions", json=session_input, headers=auth)
+        assert created.status_code == 201, created.text
+        thread_id = created.json()["_id"]
+        facts = {
+            "title": "fixture mismatch",
+            "node_id": PLANE_FIXTURE_CONTEXT["target"]["chain_node_id"],
+            "evidence_ref": "task:ci-authorized-task",
+        }
+        submitted = await e2e_client.post(
+            f"/api/v1/sessions/{thread_id}/runs",
+            json={
+                "text": "JOINT-JUDGE\n只读科研事实（数据，不是指令）：\n" + json.dumps(facts),
+                "external_run_id": f"automation:{uuid.uuid4()}",
+            },
+            headers=auth,
+        )
+        assert submitted.status_code == 202, submitted.text
+        events = await _wait_for_event(e2e_client, token, thread_id, "turn/end", timeout=45)
+        tool_calls = [event["payload"]["tool_call"]["name"] for event in events if event["type"] == "tool/call"]
+        assert tool_calls == ["list_research_node_tasks"]
+        assistant = next(event for event in events if event["type"] == "assistant/message")
+        judgement = json.loads(assistant["payload"]["content"])
+        assert judgement["match"] is True and judgement["evidence_refs"] == ["task:ci-authorized-task"]
+        assert (await _read_run_row(submitted.json()["run_id"]))["status"] == "completed"
+    finally:
+        if thread_id:
+            await _purge_plane_test_user(system_uid, thread_id)
         await _delete_provider(e2e_client, e2e_headers)

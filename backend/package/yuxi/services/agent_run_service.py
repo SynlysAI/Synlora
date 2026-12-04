@@ -665,6 +665,13 @@ async def prepare_agent_run_creation_scope(
     if not conversation_thread_id:
         raise HTTPException(status_code=422, detail="conversation_thread_id 不能为空")
 
+    run_repo = AgentRunRepository(db)
+    # 和子智能体启动一致：先锁父 Run，再锁 Conversation。取消只需要锁 Run。
+    parent_run = (
+        await run_repo.lock_run_for_user(created_by_run_id, str(current_uid))
+        if run_type == "resume" and created_by_run_id
+        else None
+    )
     conversation = await ConversationRepository(db).lock_conversation_by_thread_id(conversation_thread_id)
     if not conversation or conversation.uid != str(current_uid) or conversation.status == "deleted":
         raise HTTPException(status_code=404, detail="对话线程不存在")
@@ -687,7 +694,6 @@ async def prepare_agent_run_creation_scope(
     except AgentBackendNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-    run_repo = AgentRunRepository(db)
     existing = await run_repo.get_run_by_request_id(request_id)
     if existing and existing.uid != str(current_uid):
         raise HTTPException(status_code=409, detail="request_id 冲突")
@@ -701,12 +707,10 @@ async def prepare_agent_run_creation_scope(
         subagent_thread_relation_id=subagent_thread_relation_id,
     ):
         raise HTTPException(status_code=409, detail="request_id 冲突")
-    parent_run = None
     if run_type == "resume":
         if not created_by_run_id:
             raise HTTPException(status_code=422, detail="created_by_run_id 不能为空")
         if not existing:
-            parent_run = await run_repo.get_run_for_user(created_by_run_id, str(current_uid))
             if (
                 not parent_run
                 or parent_run.conversation_thread_id != conversation_thread_id
