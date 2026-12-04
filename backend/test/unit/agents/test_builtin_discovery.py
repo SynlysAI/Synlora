@@ -43,7 +43,15 @@ def test_preset_discovery_includes_shipping_roles():
     assert found["plane-alert-judge"].context["tools"] == []
     assert found["plane-alert-judge"].context["skills"] == []
     assert found["plane-alert-judge"].context["subagents"] == []
-    assert "不向用户提问" in found["plane-alert-judge"].context["system_prompt"]
+    judge = found["plane-alert-judge"]
+    assert "不向用户提问" in judge.context["system_prompt"]
+    # 人设 v2：置信度口径与证据纪律随版本发布；旧版人设登记在 superseded 列表供已落库预置升级。
+    assert "置信度不得高于 0.6" in judge.context["system_prompt"]
+    assert "逐字复制任务给出的 evidence_ref" in judge.context["system_prompt"]
+    assert len(judge.superseded_system_prompts) == 1
+    assert judge.superseded_system_prompts[0] != judge.context["system_prompt"]
+    assert "判定语言使用中文，引用保留原始标识。" in judge.superseded_system_prompts[0]
+    assert all(not preset.superseded_system_prompts for slug, preset in found.items() if slug != "plane-alert-judge")
     assert found["web-search"].context["tools"] == ["web_search"]
     assert found["web-search"].context["skills"] == []
     assert found["fact-verifier"].context["tools"] == ["web_search"]

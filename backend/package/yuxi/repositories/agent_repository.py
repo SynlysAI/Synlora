@@ -129,7 +129,7 @@ class AgentRepository:
         agent = await self.get_by_slug(preset.slug)
         if agent:
             if preset.backend_id != SUB_AGENT_BACKEND_ID:
-                return agent
+                return await self._upgrade_shipped_prompt(agent, preset, created_by=created_by)
             config = agent.config_json or {}
             context = config.get("context") or {}
             missing = {
@@ -160,6 +160,22 @@ class AgentRepository:
             updated_at=utc_now_naive(),
         )
         self.db.add(agent)
+        await self.db.commit()
+        await self.db.refresh(agent)
+        return agent
+
+    async def _upgrade_shipped_prompt(self, agent: Agent, preset: AgentPreset, *, created_by: str | None) -> Agent:
+        """把仍使用已发布旧版人设的预置升级到当前版本；后台改过的提示词保持不动。"""
+        current = (preset.context or {}).get("system_prompt")
+        if not current or not preset.superseded_system_prompts:
+            return agent
+        config = agent.config_json or {}
+        context = config.get("context") or {}
+        if context.get("system_prompt") not in preset.superseded_system_prompts:
+            return agent
+        agent.config_json = {**config, "context": {**context, "system_prompt": current}}
+        agent.updated_by = created_by
+        agent.updated_at = utc_now_naive()
         await self.db.commit()
         await self.db.refresh(agent)
         return agent

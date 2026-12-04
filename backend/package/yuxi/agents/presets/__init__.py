@@ -15,6 +15,9 @@ class AgentPreset:
     description: str
     backend_id: str = "ChatbotAgent"
     context: dict[str, Any] = field(default_factory=dict)
+    # Shipped earlier and now replaced. A persisted agent whose system_prompt still equals one of
+    # these is upgraded on the next ensure_preset; administrator edits are left untouched.
+    superseded_system_prompts: tuple[str, ...] = ()
 
 
 # Plane 自动化 preset 只能使用 grant 运行时注入的只读工具；任何内置能力都会让无人应答的
