@@ -17,7 +17,7 @@ def clean_discovery_test_modules():
     before = set(sys.modules)
     yield
     for name in set(sys.modules) - before:
-        if name.startswith(("yuxi.agents.presets.test_", "yuxi.agents.buildin.test_")):
+        if name.startswith(("yuxi.agents.presets.", "yuxi.agents.buildin.test_")):
             del sys.modules[name]
 
 
@@ -35,9 +35,24 @@ def test_preset_discovery_includes_shipping_roles():
         "poly-agent",
         "sciverse",
         "academic-research",
+        "plane-alert-judge",
     }
     assert found["deep-research"].context["subagents"] == ["research-explorer", "fact-verifier"]
     assert found["general-purpose"].context == {"tools": [], "skills": []}
+    assert found["plane-alert-judge"].backend_id == "ChatbotAgent"
+    assert found["plane-alert-judge"].context["tools"] == []
+    assert found["plane-alert-judge"].context["skills"] == []
+    assert found["plane-alert-judge"].context["subagents"] == []
+    judge = found["plane-alert-judge"]
+    assert "不向用户提问" in judge.context["system_prompt"]
+    # 人设 v2：置信度口径与证据纪律随版本发布；旧版人设登记在 superseded 列表供已落库预置升级。
+    assert "置信度不得高于 0.6" in judge.context["system_prompt"]
+    assert "逐字复制任务给出的 evidence_ref" in judge.context["system_prompt"]
+    assert len(judge.superseded_system_prompts) == 3
+    assert all(prompt != judge.context["system_prompt"] for prompt in judge.superseded_system_prompts)
+    assert len(set(judge.superseded_system_prompts)) == 3
+    assert "判定语言使用中文，引用保留原始标识。" in judge.superseded_system_prompts[0]
+    assert all(not preset.superseded_system_prompts for slug, preset in found.items() if slug != "plane-alert-judge")
     assert found["web-search"].context["tools"] == ["web_search"]
     assert found["web-search"].context["skills"] == []
     assert found["fact-verifier"].context["tools"] == ["web_search"]
@@ -93,6 +108,35 @@ def test_duplicate_preset_slug_is_rejected(tmp_path, monkeypatch):
         )
     invalidate_caches()
     with pytest.raises(ValueError, match="重复的预置 Agent slug: duplicate"):
+        presets.discover_agent_presets()
+
+
+@pytest.mark.parametrize(
+    ("context", "backend_id", "message"),
+    [
+        ({"tools": ["ask_user_question"]}, "ChatbotAgent", "不得配置内置能力"),
+        ({"skills": ["deep-research"]}, "ChatbotAgent", "不得配置内置能力"),
+        ({"subagents": ["general-purpose"]}, "ChatbotAgent", "不得配置内置能力"),
+        ({}, "SubAgentBackend", "非 Chatbot 后端"),
+    ],
+)
+def test_plane_automation_preset_rejects_builtin_capabilities(tmp_path, monkeypatch, context, backend_id, message):
+    """Plane 自动化包下的 preset 不得带提问、技能、子智能体或非 Chatbot 后端。"""
+    package = tmp_path / "plane_automation"
+    package.mkdir()
+    (package / "__init__.py").write_text("")
+    (package / "test_bad_automation.py").write_text(
+        "from yuxi.agents.presets import AgentPreset\n"
+        f"PRESET = AgentPreset(slug='bad-automation', name='坏定义', description='测试',"
+        f" backend_id={backend_id!r}, context={context!r})\n"
+    )
+    monkeypatch.setattr(presets, "__file__", str(tmp_path / "__init__.py"))
+    monkeypatch.setattr(presets, "__path__", [str(tmp_path)])
+    # 真实 plane_automation 包可能已被导入并指向仓库目录；先移除让发现走临时路径
+    for name in [name for name in sys.modules if name.startswith("yuxi.agents.presets.plane_automation")]:
+        del sys.modules[name]
+    invalidate_caches()
+    with pytest.raises(ValueError, match=message):
         presets.discover_agent_presets()
 
 

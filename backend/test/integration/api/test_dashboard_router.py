@@ -8,7 +8,7 @@ import os
 import uuid
 
 import pytest
-from sqlalchemy import update
+from sqlalchemy import delete, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from yuxi.storage.postgres.models_business import Conversation
 
@@ -30,6 +30,77 @@ async def _set_conversation_statuses(subagent_thread_id: str, deleted_thread_id:
                 update(Conversation).where(Conversation.thread_id == deleted_thread_id).values(status="deleted")
             )
             await db.commit()
+    finally:
+        await engine.dispose()
+
+
+async def test_dashboard_conversations_project_and_filter_origin(test_client, admin_headers):
+    """会话来源按 Plane 自动化对账键与会话 metadata 投影，并可按来源筛选。"""
+    from sqlalchemy import select
+    from yuxi.storage.postgres.models_business import PlaneCompatRun
+
+    default_agent = await test_client.get("/api/agent/default", headers=admin_headers)
+    agent_id = str(default_agent.json()["agent"].get("slug") or default_agent.json()["agent"]["agent_id"])
+    marker = f"dashboard-origin-{uuid.uuid4().hex[:10]}"
+    created = []
+    for index in range(2):
+        response = await test_client.post(
+            "/api/chat/thread",
+            headers=admin_headers,
+            json={
+                "agent_id": agent_id,
+                "title": make_test_conversation_title(f"{marker}-{index}"),
+                "metadata": make_test_conversation_metadata(f"{marker}-{index}"),
+            },
+        )
+        assert response.status_code == 200
+        created.append(str(response.json().get("thread_id") or response.json()["id"]))
+    engine = create_async_engine(os.environ["POSTGRES_URL"])
+    try:
+        async with async_sessionmaker(engine, expire_on_commit=False)() as db:
+            conversation = (
+                await db.execute(select(Conversation).where(Conversation.thread_id == created[0]))
+            ).scalar_one()
+            plane_conversation = (
+                await db.execute(select(Conversation).where(Conversation.thread_id == created[1]))
+            ).scalar_one()
+            db.add(
+                PlaneCompatRun(
+                    v1_run_id=f"{marker}-v1",
+                    thread_id=created[0],
+                    uid=conversation.uid,
+                    external_run_id=f"automation:{marker}",
+                    label="自动化判定",
+                )
+            )
+            await db.execute(
+                update(Conversation)
+                .where(Conversation.thread_id == created[1])
+                # 保留测试资源标记，供 live_api_cleanup 识别清理
+                .values(extra_metadata={**(plane_conversation.extra_metadata or {}), "source": "plane"})
+            )
+            await db.commit()
+
+            async def listing(origin: str | None) -> dict:
+                params = {"search": marker, "limit": 50}
+                if origin:
+                    params["origin"] = origin
+                response = await test_client.get("/api/dashboard/conversations", headers=admin_headers, params=params)
+                assert response.status_code == 200, response.text
+                return {item["thread_id"]: item["origin"] for item in response.json()["items"]}
+
+            # 未筛选时每条会话都带来源；自动化优先于 Plane 交互，原生会话为 synlora
+            origins = await listing(None)
+            assert origins[created[0]] == "automation" and origins[created[1]] == "plane"
+            assert (await listing("automation")) == {created[0]: "automation"}
+            assert (await listing("plane")) == {created[1]: "plane"}
+            assert created[0] not in await listing("synlora") and created[1] not in await listing("synlora")
+
+            await db.execute(delete(PlaneCompatRun).where(PlaneCompatRun.v1_run_id == f"{marker}-v1"))
+            await db.commit()
+            # 映射删除后不再视为自动化来源
+            assert (await listing("automation")) == {}
+            assert (await listing(None))[created[0]] == "synlora"
     finally:
         await engine.dispose()
 

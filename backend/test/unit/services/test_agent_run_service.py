@@ -417,6 +417,10 @@ class _CreateRunRepo:
         assert uid == "user-1"
         return self.db.runs_by_id.get(run_id)
 
+    async def lock_run_for_user(self, run_id: str, uid: str):
+        """读取内存替身中的当前 Run。"""
+        return await self.get_run_for_user(run_id, uid)
+
     async def get_latest_chat_or_resume_run(self, *, uid: str, agent_slug: str, conversation_thread_id: str):
         assert uid == "user-1"
         assert agent_slug == "default"

@@ -128,3 +128,13 @@ class PlaneSessionEventRepository:
             .group_by(PlaneSessionEvent.run_id)
         )
         return {str(run_id): int(count) for run_id, count in result.all()}
+
+    async def terminal_run_ids(self, thread_id: str) -> set[str]:
+        """读取该会话已持久化终态轮次的 v1 Run ID。"""
+        result = await self.db_session.execute(
+            select(PlaneSessionEvent.run_id).where(
+                PlaneSessionEvent.thread_id == thread_id,
+                PlaneSessionEvent.event_type.in_(("turn/end", "turn/aborted")),
+            )
+        )
+        return set(result.scalars())

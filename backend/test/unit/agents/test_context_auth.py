@@ -510,6 +510,45 @@ async def test_prepare_agent_runtime_context_filters_resources_and_derives_runti
 
 
 @pytest.mark.asyncio
+async def test_prepare_agent_runtime_context_skips_workspace_prompt_for_plane_runs(monkeypatch):
+    """Plane 会话不默认加载 UserWorkspace 的 AGENTS.md / USER.md；其他运行照常追加。"""
+    from yuxi.agents import context as context_module
+
+    appended: list[str] = []
+
+    async def record_append(context):
+        appended.append(context.uid)
+
+    class _ReachedDatabase(Exception):
+        pass
+
+    class StopAtDatabase:
+        async def __aenter__(self):
+            raise _ReachedDatabase
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return None
+
+    monkeypatch.setattr(context_module, "_append_workspace_agent_prompt", record_append)
+    monkeypatch.setitem(
+        sys.modules,
+        "yuxi.storage.postgres.manager",
+        types.SimpleNamespace(pg_manager=types.SimpleNamespace(get_async_session_context=lambda: StopAtDatabase())),
+    )
+
+    plane_context = ChatBotContext(uid="plane:p1")
+    plane_context.plane_runtime = {"plane_mcp": {"url": "http://plane.test/api/mcp/"}}
+    with pytest.raises(_ReachedDatabase):
+        await context_module.prepare_agent_runtime_context(plane_context)
+    assert appended == []
+
+    native_context = ChatBotContext(uid="native-user")
+    with pytest.raises(_ReachedDatabase):
+        await context_module.prepare_agent_runtime_context(native_context)
+    assert appended == ["native-user"]
+
+
+@pytest.mark.asyncio
 async def test_prepare_agent_runtime_context_clears_resources_for_missing_user(monkeypatch):
     from yuxi.agents import context as context_module
 

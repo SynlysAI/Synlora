@@ -355,6 +355,20 @@ async def resolve_plane_delegated_user(
     return user, ""
 
 
+SYSTEM_PLANE_IDENTITY_PREFIX = "system:"
+
+
+def system_plane_identity(workspace_id: str, plane_user_id: str) -> str:
+    """为系统委托派生工作区隔离的登录标识，不经过个人账号绑定。"""
+    return SYSTEM_PLANE_IDENTITY_PREFIX + hashlib.sha256(f"{workspace_id}:{plane_user_id}".encode()).hexdigest()[:48]
+
+
+async def resolve_plane_system_user(db, *, workspace_id: str, plane_user_id: str) -> User:
+    """在同一工作区复用系统账号，不共享其他工作区的会话。"""
+    profile = PlaneProfile(system_plane_identity(workspace_id, plane_user_id), "", "科研自动化")
+    return await get_or_create_plane_user(db, profile, plane_config)
+
+
 async def repair_account_link(
     db,
     *,
