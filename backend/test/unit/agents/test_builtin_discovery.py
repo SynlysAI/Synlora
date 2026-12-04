@@ -48,8 +48,9 @@ def test_preset_discovery_includes_shipping_roles():
     # 人设 v2：置信度口径与证据纪律随版本发布；旧版人设登记在 superseded 列表供已落库预置升级。
     assert "置信度不得高于 0.6" in judge.context["system_prompt"]
     assert "逐字复制任务给出的 evidence_ref" in judge.context["system_prompt"]
-    assert len(judge.superseded_system_prompts) == 1
-    assert judge.superseded_system_prompts[0] != judge.context["system_prompt"]
+    assert len(judge.superseded_system_prompts) == 3
+    assert all(prompt != judge.context["system_prompt"] for prompt in judge.superseded_system_prompts)
+    assert len(set(judge.superseded_system_prompts)) == 3
     assert "判定语言使用中文，引用保留原始标识。" in judge.superseded_system_prompts[0]
     assert all(not preset.superseded_system_prompts for slug, preset in found.items() if slug != "plane-alert-judge")
     assert found["web-search"].context["tools"] == ["web_search"]
