@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy import and_, func, literal, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuxi.storage.postgres.models_business import (
@@ -42,6 +42,27 @@ class AgentRunRepository:
         result = await self.db.execute(select(AgentRun).where(AgentRun.request_id == request_id))
         return result.scalar_one_or_none()
 
+    async def get_current_run_id_for_chat_request(self, request_id: str, thread_id: str, uid: str) -> str | None:
+        """从原始聊天请求沿同一会话的持久化恢复链定位当前 Run。"""
+        scope = (AgentRun.conversation_thread_id == thread_id, AgentRun.uid == str(uid))
+        lineage = (
+            select(AgentRun.id, AgentRun.agent_slug, literal(0).label("depth"))
+            .where(*scope, AgentRun.request_id == request_id, AgentRun.run_type == "chat")
+            .cte(recursive=True)
+        )
+        lineage = lineage.union_all(
+            select(AgentRun.id, AgentRun.agent_slug, lineage.c.depth + 1)
+            .join(
+                lineage,
+                and_(AgentRun.created_by_run_id == lineage.c.id, AgentRun.agent_slug == lineage.c.agent_slug),
+            )
+            .where(*scope, AgentRun.run_type == "resume")
+        )
+        result = await self.db.execute(
+            select(lineage.c.id).order_by(lineage.c.depth.desc(), lineage.c.id.desc()).limit(1)
+        )
+        return result.scalar_one_or_none()
+
     async def get_run_for_user(self, run_id: str, uid: str) -> AgentRun | None:
         result = await self.db.execute(select(AgentRun).where(and_(AgentRun.id == run_id, AgentRun.uid == str(uid))))
         return result.scalar_one_or_none()
@@ -50,7 +71,10 @@ class AgentRunRepository:
         """锁定用户 Run，串行化 execution tree 创建与父 Run 终态提交。"""
 
         result = await self.db.execute(
-            select(AgentRun).where(and_(AgentRun.id == run_id, AgentRun.uid == str(uid))).with_for_update()
+            select(AgentRun)
+            .where(and_(AgentRun.id == run_id, AgentRun.uid == str(uid)))
+            .with_for_update()
+            .execution_options(populate_existing=True)
         )
         return result.scalar_one_or_none()
 

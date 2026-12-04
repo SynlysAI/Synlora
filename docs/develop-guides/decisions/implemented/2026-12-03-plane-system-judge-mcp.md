@@ -10,6 +10,8 @@ Owner：backend/package/yuxi/services/plane_context_service.py
 
 ## 决策
 
+### 实现方案
+
 Plane 签发的 SYSTEM 上下文绑定委托用户、会话、只读端点和短期凭证。Synlora 回验签发方与完整元数据，系统运行使用专用的聊天图装配路径，仅加载 grant 已允许的科研读取工具，不注入通用中间件工具。交互式 Agent Dock 仍使用用户 MCP 连接。
 
 ## 替代方案
@@ -22,4 +24,7 @@ Plane 签发的 SYSTEM 上下文绑定委托用户、会话、只读端点和短
 
 ## 验证
 
-`test_plane_session_compat_service.py` 覆盖系统连接的准确端点、绑定 ID 与封闭工具名单。`test_plane_automation_e2e.py` 覆盖委托、运行幂等和取消。一棵真实 Plane 工作区内的确定性模型回放在两端真实 HTTP 和 worker 下核对允许工具集、实际读取、命中与不命中；同一链路的合成正反样例另由部署默认模型验证。
+`test_plane_session_compat_service.py` 覆盖系统连接的准确端点、绑定 ID 与封闭工具名单。`system-tests.yml` 执行
+`test_plane_automation_e2e.py`：通过真实 Synlora API 与 worker，回验本地 Plane 替身签发的上下文，拒绝普通 API
+使用系统令牌或篡改授权；当替身同时公布额外读取和写入工具时，回放模型要求工具集恰为获准的读取工具，并验证实际读取结果。
+该自动化检查不代替真实 Plane 工作区和实际模型的联调。

@@ -195,7 +195,7 @@ async def test_projection_converts_full_lifecycle(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_projection_is_idempotent_via_cursor(monkeypatch):
-    db = FakeDb(results=[None, _completed_run(output_message_id=None), None])
+    db = FakeDb(results=["run-internal", []])
     svc = _make_service(db, [_mapping()])
     redis = FakeRedis()
     redis.store["plane:proj:run-internal"] = "1-end"
@@ -221,7 +221,6 @@ async def test_projection_replay_deduplicates_by_source_key(monkeypatch):
         ]
     )
     db.results.append([])
-    db2 = FakeDb(results=[None, []])
     svc = _make_service(db, [_mapping()])
     redis = FakeRedis()
     monkeypatch.setattr(service, "get_async_redis_client", lambda: _async(redis))
@@ -229,7 +228,7 @@ async def test_projection_replay_deduplicates_by_source_key(monkeypatch):
     monkeypatch.setattr(service, "list_run_stream_events", lambda *a, **k: _async_return(events))
     await svc.project_pending_events("t1")
     redis.store.pop("plane:proj:run-internal")  # 模拟游标丢失
-    db2 = FakeDb()
+    db2 = FakeDb(results=["run-internal", []])
     svc2 = _make_service(db2, [_mapping()])
     svc2.events = svc.events  # 两次投影共享同一 durable 存储（真实场景为同表）
     monkeypatch.setattr(service, "get_async_redis_client", lambda: _async(redis))
@@ -416,7 +415,10 @@ async def test_answer_keeps_legacy_text_shape_without_structured_answers(monkeyp
 @pytest.mark.asyncio
 async def test_cancel_on_running_requests_cancel(monkeypatch):
     db = FakeDb(
-        results=["run-internal", SimpleNamespace(status="running", error_type=None, agent_slug="default-chatbot")]
+        results=[
+            "run-internal",
+            SimpleNamespace(status="running", error_type=None, agent_slug="default-chatbot"),
+        ]
     )
     svc = _make_service(db, [_mapping()])
     cancelled = {}
@@ -432,9 +434,32 @@ async def test_cancel_on_running_requests_cancel(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_cancel_follows_resume_committed_while_waiting_for_parent_lock(monkeypatch):
+    """恢复先提交时，取消操作同一恢复链的新 Run，而不是已被恢复的父 Run。"""
+    db = FakeDb(
+        results=[
+            "parent-run",
+            SimpleNamespace(status="interrupted"),
+            "resume-run",
+            SimpleNamespace(status="pending"),
+        ]
+    )
+    svc = _make_service(db, [_mapping(current="parent-run")])
+
+    async def fake_cancel(*, run_id, **kwargs):
+        assert run_id == "resume-run"
+
+    monkeypatch.setattr(service, "request_cancel_agent_run", fake_cancel)
+    assert await svc.cancel_run("v1-run", USER) == {"ok": True}
+
+
+@pytest.mark.asyncio
 async def test_cancel_on_terminal_returns_not_ok():
     db = FakeDb(
-        results=["run-internal", SimpleNamespace(status="completed", error_type=None, agent_slug="default-chatbot")]
+        results=[
+            "run-internal",
+            SimpleNamespace(status="completed", error_type=None, agent_slug="default-chatbot"),
+        ]
     )
     svc = _make_service(db, [_mapping()])
     assert await svc.cancel_run("v1-run", USER) == {"ok": False}
@@ -448,6 +473,7 @@ async def test_cancel_on_interrupted_run_transitions_to_cancelled(monkeypatch, e
         results=[
             "run-internal",
             SimpleNamespace(status="interrupted", error_type=error_type, agent_slug="default-chatbot"),
+            "run-internal",
         ]
     )
     svc = _make_service(db, [_mapping()])
@@ -493,6 +519,7 @@ async def test_cancel_on_interrupted_run_lost_race_returns_not_ok(monkeypatch):
         results=[
             "run-internal",
             SimpleNamespace(status="interrupted", error_type="ask_user_question_required", agent_slug="a"),
+            "run-internal",
         ]
     )
     svc = _make_service(db, [_mapping()])

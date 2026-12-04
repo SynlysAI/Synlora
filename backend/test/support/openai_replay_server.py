@@ -25,6 +25,23 @@ PLANE_AUTOMATION_MARKER = "PLANE_AUTOMATION_E2E"
 PLANE_JOINT_MARKER = "JOINT-JUDGE"
 PLANE_JOINT_TOOL_ID = "call-joint-research-tasks"
 PLANE_INTERRUPT_MARKER = "PLANE_INTERRUPT_E2E"
+PLANE_FIXTURE_ORIGIN = "http://api:8765"
+PLANE_FIXTURE_PATH = "/api/research/workspaces/ci-system-judge"
+PLANE_FIXTURE_TOKEN = "ci-system-context-token"
+PLANE_FIXTURE_CONTEXT = {
+    "schema_version": "plane-agent-context.v3",
+    "issuer": PLANE_FIXTURE_ORIGIN,
+    "context_id": "ci-system-context",
+    "context_hash": "ci-system-context-hash",
+    "target": {
+        "type": "RESEARCH_CHAIN_NODE",
+        "workspace_id": "9193d2ce-7d60-45c9-8171-bc0ec48e024e",
+        "workspace_slug": "ci-system-judge",
+        "chain_node_id": "f5876e27-0f39-4afd-bca7-344b79271210",
+    },
+    "subject": {"scope_kind": "SYSTEM_AUTOMATION", "plane_user_id": "c5e3c848-aae9-4b58-ad84-5a673fac41e2"},
+    "policy": {"allowed_tools": ["list_research_node_tasks"]},
+}
 # Plane 科研自动化 E2E：JUDGE 智能体按任务 schema 返回的固定判定
 PLANE_JUDGE_OUTPUT = json.dumps(
     {
@@ -347,12 +364,18 @@ def _stream_payloads(model: str, messages: list[dict]) -> list[dict]:
 
 
 class ReplayHandler(BaseHTTPRequestHandler):
-    """只实现测试所需的 health 与 chat completions 协议。"""
+    """提供测试所需的模型回放与系统科研上下文接口。"""
 
     protocol_version = "HTTP/1.1"
 
     def do_GET(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
+        if parsed.path == f"{PLANE_FIXTURE_PATH}/context/":
+            if self._valid_plane_context():
+                self._write_json(200, {"context": PLANE_FIXTURE_CONTEXT})
+            else:
+                self._write_json(401, {"error": "invalid_context_credentials"})
+            return
         if parsed.path == "/release-subagent":
             token = parse_qs(parsed.query).get("token", [""])[0]
             with BLOCKING_REQUEST_TOKENS_LOCK:
@@ -371,7 +394,8 @@ class ReplayHandler(BaseHTTPRequestHandler):
         self._write_json(404, {"error": "not_found"})
 
     def do_POST(self) -> None:  # noqa: N802
-        if self.path.rstrip("/") != "/v1/chat/completions":
+        mcp = self.path == f"{PLANE_FIXTURE_PATH}/agent-access/mcp/"
+        if not mcp and self.path.rstrip("/") != "/v1/chat/completions":
             self._write_json(404, {"error": "not_found"})
             return
 
@@ -380,6 +404,10 @@ class ReplayHandler(BaseHTTPRequestHandler):
             request = json.loads(self.rfile.read(length) or b"{}")
         except (TypeError, ValueError, json.JSONDecodeError):
             self._write_json(400, {"error": "invalid_json"})
+            return
+
+        if mcp:
+            self._plane_fixture_mcp(request)
             return
 
         request_error = validate_request(self.headers.get("authorization"), request)
@@ -432,6 +460,42 @@ class ReplayHandler(BaseHTTPRequestHandler):
         self.wfile.write(b"data: [DONE]\n\n")
         self.wfile.flush()
         self.close_connection = True
+
+    def _valid_plane_context(self) -> bool:
+        """要求使用系统上下文的凭证和哈希，而不是普通 Bearer。"""
+        return (
+            self.headers.get("X-Research-Context-Token") == PLANE_FIXTURE_TOKEN
+            and self.headers.get("X-Research-Context-Hash") == PLANE_FIXTURE_CONTEXT["context_hash"]
+            and "Authorization" not in self.headers
+        )
+
+    def _plane_fixture_mcp(self, request: dict) -> None:
+        """目录故意列出额外工具，实际只响应授权目标的只读调用。"""
+        if not self._valid_plane_context():
+            self._write_json(401, {"error": "invalid_context_credentials"})
+            return
+        method = request.get("method")
+        if method == "tools/list":
+            schema = {
+                "type": "object",
+                "properties": {"node_id": {"type": "string"}},
+                "required": ["node_id"],
+            }
+            result = {
+                "tools": [
+                    {"name": name, "inputSchema": schema}
+                    for name in ("list_research_node_tasks", "list_research_stage_tasks", "plane_create_task")
+                ]
+            }
+        elif method == "tools/call" and request.get("params") == {
+            "name": "list_research_node_tasks",
+            "arguments": {"node_id": PLANE_FIXTURE_CONTEXT["target"]["chain_node_id"]},
+        }:
+            result = {"content": [{"type": "text", "text": '{"data":[{"id":"ci-authorized-task"}]}'}]}
+        else:
+            self._write_json(403, {"error": "outside_context_grant"})
+            return
+        self._write_json(200, {"jsonrpc": "2.0", "id": request.get("id"), "result": result})
 
     def log_message(self, format: str, *args: object) -> None:
         return

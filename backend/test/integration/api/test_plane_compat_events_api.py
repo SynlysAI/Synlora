@@ -129,17 +129,24 @@ async def _create_session(client: httpx.AsyncClient, session_factory, title: str
     return thread_id, conversation_id
 
 
-async def _seed_internal_run(session_factory, *, thread_id, conversation_id, run_id):
+async def _seed_internal_run(session_factory, *, thread_id, conversation_id, run_id, request_id):
     """落一条已完成的内部 AgentRun，供运行映射与工具消息外键引用。"""
     async with session_factory() as session:
         await session.execute(
             text(
                 "INSERT INTO agent_runs (id, conversation_id, conversation_thread_id, runtime_scope_id, agent_slug,"
-                " uid, status, request_id, source, channel, origin_metadata, run_type, input_payload, token_usage)"
+                " uid, status, request_id, source, channel, origin_metadata, run_type, input_payload,"
+                " token_usage, created_at)"
                 " VALUES (:run_id, :conversation_id, :thread_id, :run_id, 'default-chatbot', :uid, 'completed',"
-                " :run_id, 'plane', 'plane', '{}'::json, 'chat', '{}'::json, '{}'::jsonb)"
+                " :request_id, 'plane', 'plane', '{}'::json, 'chat', '{}'::json, '{}'::jsonb, now())"
             ),
-            {"run_id": run_id, "conversation_id": conversation_id, "thread_id": thread_id, "uid": TEST_USER.uid},
+            {
+                "run_id": run_id,
+                "request_id": request_id,
+                "conversation_id": conversation_id,
+                "thread_id": thread_id,
+                "uid": TEST_USER.uid,
+            },
         )
         await session.commit()
 
@@ -214,7 +221,15 @@ ASK_QUESTIONS = [
 
 
 async def _seed_interrupted_question_run(
-    session_factory, *, thread_id, conversation_id, run_id, call_id, error_type="ask_user_question_required"
+    session_factory,
+    *,
+    thread_id,
+    conversation_id,
+    run_id,
+    request_id,
+    call_id,
+    error_type="ask_user_question_required",
+    parent_run_id=None,
 ):
     """落一条停在中断的内部 run（提问时附带 ask_user_question 工具行），即 worker 写入 interrupt 信标后的状态。"""
     async with session_factory() as session:
@@ -222,13 +237,16 @@ async def _seed_interrupted_question_run(
             text(
                 "INSERT INTO agent_runs (id, conversation_id, conversation_thread_id, runtime_scope_id, agent_slug,"
                 " uid, status, request_id, source, channel, origin_metadata, run_type, input_payload, token_usage,"
-                " error_type, error_message, finished_at)"
+                " error_type, error_message, finished_at, created_by_run_id, created_at)"
                 " VALUES (:run_id, :conversation_id, :thread_id, :run_id, 'default-chatbot', :uid, 'interrupted',"
-                " :run_id, 'plane', 'plane', '{}'::json, 'chat', :input_payload, '{}'::jsonb,"
-                " :error_type, '等待用户处理', now())"
+                " :request_id, 'plane', 'plane', '{}'::json, :run_type, :input_payload, '{}'::jsonb,"
+                " :error_type, '等待用户处理', now(), :parent_run_id, now())"
             ),
             {
                 "run_id": run_id,
+                "request_id": request_id,
+                "parent_run_id": parent_run_id,
+                "run_type": "resume" if parent_run_id else "chat",
                 "conversation_id": conversation_id,
                 "thread_id": thread_id,
                 "uid": TEST_USER.uid,
@@ -319,7 +337,11 @@ async def test_plane_events_keep_tool_call_before_its_result(monkeypatch):
                 )
                 assert submitted.status_code == 202, submitted.text
                 await _seed_internal_run(
-                    session_factory, thread_id=thread_id, conversation_id=conversation_id, run_id=run_id
+                    session_factory,
+                    thread_id=thread_id,
+                    conversation_id=conversation_id,
+                    run_id=run_id,
+                    request_id=submitted.json()["run_id"],
                 )
                 await _seed_tool_message(
                     session_factory,
@@ -462,6 +484,7 @@ async def test_plane_question_projects_with_tool_call_id_and_accepts_structured_
                         thread_id=thread_id,
                         conversation_id=conversation_id,
                         run_id=run_id,
+                        request_id=v1_run_id,
                         call_id="call-ask",
                     )
                     await append_run_stream_event(
@@ -569,6 +592,7 @@ async def test_plane_cancel_on_interrupted_run_converges_to_cancelled(
                     thread_id=thread_id,
                     conversation_id=conversation_id,
                     run_id=run_id,
+                    request_id=v1_run_id,
                     call_id="call-ask",
                     error_type=error_type,
                 )
@@ -620,6 +644,261 @@ async def test_plane_cancel_on_interrupted_run_converges_to_cancelled(
                 assert (await client.post(f"/api/v1/runs/{v1_run_id}/cancel", headers=HEADERS)).json() == {"ok": False}
         finally:
             await redis.delete(f"run:events:{run_id}", f"plane:proj:{run_id}", f"plane:proj:tools:{run_id}")
+
+
+async def test_plane_cancel_uses_request_lineage_not_latest_thread_run(monkeypatch):
+    """旧 v1 ID 只操作自己的恢复链，即使映射曾被较新的独立 run 污染。"""
+    suffix = uuid.uuid4().hex
+    old_run, new_run, native_resume = (f"{kind}-{suffix}" for kind in ("old", "new", "resume"))
+
+    async def fake_submit(*, request_input, current_user, db):
+        return {"run_id": request_input.origin.external_id, "status": "dispatched"}
+
+    async with _isolated_plane_api(monkeypatch) as session_factory:
+        monkeypatch.setattr(compat_service, "submit_agent_request", fake_submit)
+        from yuxi.storage.redis import get_async_redis_client
+
+        redis = await get_async_redis_client()
+        try:
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                thread_id, conversation_id = await _create_session(client, session_factory, "Plane run lineage")
+
+                async def submit(run_id):
+                    response = await client.post(
+                        f"/api/v1/sessions/{thread_id}/runs",
+                        json={"text": "判定", "external_run_id": run_id},
+                        headers=HEADERS,
+                    )
+                    assert response.status_code == 202, response.text
+                    return response.json()["run_id"]
+
+                old_request = await submit(old_run)
+                await _seed_internal_run(
+                    session_factory,
+                    thread_id=thread_id,
+                    conversation_id=conversation_id,
+                    run_id=old_run,
+                    request_id=old_request,
+                )
+                await _seed_interrupted_question_run(
+                    session_factory,
+                    thread_id=thread_id,
+                    conversation_id=conversation_id,
+                    run_id=native_resume,
+                    request_id=f"request-{native_resume}",
+                    call_id="resume-call",
+                    parent_run_id=old_run,
+                )
+                new_request = await submit(new_run)
+                await _seed_interrupted_question_run(
+                    session_factory,
+                    thread_id=thread_id,
+                    conversation_id=conversation_id,
+                    run_id=new_run,
+                    request_id=new_request,
+                    call_id="new-call",
+                )
+                async with session_factory() as session:
+                    await session.execute(
+                        text("UPDATE plane_compat_runs SET current_run_id = :new WHERE v1_run_id = :old"),
+                        {"new": new_run, "old": old_request},
+                    )
+                    await session.commit()
+
+                response = await client.post(f"/api/v1/runs/{old_request}/cancel", headers=HEADERS)
+                assert response.status_code == 200 and response.json() == {"ok": True}
+                async with session_factory() as session:
+                    facts = await session.execute(
+                        text("SELECT id, status FROM agent_runs WHERE conversation_id = :conversation_id"),
+                        {"conversation_id": conversation_id},
+                    )
+                    assert dict(facts.tuples().all()) == {
+                        old_run: "completed",
+                        native_resume: "cancelled",
+                        new_run: "interrupted",
+                    }
+                assert await redis.exists(f"run:events:{new_run}") == 0
+                assert await redis.exists(f"run:events:{native_resume}") == 1
+                for _ in range(2):
+                    events = await _read_events(client, thread_id)
+                    aborted = [event["payload"] for event in events if event["type"] == "turn/aborted"]
+                    assert aborted == [{"run_id": old_request, "reason": "cancelled"}]
+        finally:
+            await redis.delete(
+                *(
+                    f"{prefix}:{run_id}"
+                    for prefix in ("run:events", "plane:proj", "plane:proj:tools")
+                    for run_id in (native_resume, new_run)
+                )
+            )
+
+
+async def test_plane_answer_cannot_create_resume_after_concurrent_cancel(monkeypatch):
+    """取消事务未提交时，应答等待同一 Run 行锁，之后必须重新核对父 Run。"""
+    from yuxi.services import agent_run_service
+    from yuxi.storage.redis import get_async_redis_client
+
+    run_id = f"race-{uuid.uuid4().hex}"
+    cancel_written, allow_commit = asyncio.Event(), asyncio.Event()
+    answer_pid = asyncio.get_running_loop().create_future()
+    enqueue = []
+    real_cancel = compat_service.AgentRunRepository.cancel_interrupted_run
+    real_lock = compat_service.AgentRunRepository.lock_run_for_user
+
+    async def fake_submit(**kwargs):
+        return {"run_id": run_id, "status": "dispatched"}
+
+    async def stop_before_commit(repo, **kwargs):
+        result = await real_cancel(repo, **kwargs)
+        cancel_written.set()
+        await allow_commit.wait()
+        return result
+
+    async def observe_answer_lock(repo, target_id, uid):
+        if cancel_written.is_set() and not answer_pid.done():
+            answer_pid.set_result(await repo.db.scalar(text("SELECT pg_backend_pid()")))
+        return await real_lock(repo, target_id, uid)
+
+    async def record_enqueue(resume_id):
+        enqueue.append(resume_id)
+
+    async with _isolated_plane_api(monkeypatch) as session_factory:
+        async with session_factory() as session:
+            await session.execute(text("UPDATE agents SET backend_id = 'ChatbotAgent' WHERE slug = 'default-chatbot'"))
+            await session.commit()
+        monkeypatch.setattr(compat_service, "submit_agent_request", fake_submit)
+        monkeypatch.setattr(compat_service.AgentRunRepository, "cancel_interrupted_run", stop_before_commit)
+        monkeypatch.setattr(compat_service.AgentRunRepository, "lock_run_for_user", observe_answer_lock)
+        monkeypatch.setattr(agent_run_service, "enqueue_agent_run", record_enqueue)
+        redis = await get_async_redis_client()
+        try:
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                thread_id, conversation_id = await _create_session(client, session_factory, "Plane cancel race")
+                submitted = await client.post(
+                    f"/api/v1/sessions/{thread_id}/runs", json={"text": "问题"}, headers=HEADERS
+                )
+                assert submitted.status_code == 202, submitted.text
+                request_id = submitted.json()["run_id"]
+                await _seed_interrupted_question_run(
+                    session_factory,
+                    thread_id=thread_id,
+                    conversation_id=conversation_id,
+                    run_id=run_id,
+                    request_id=request_id,
+                    call_id="race-call",
+                )
+                cancel_path = f"/api/v1/runs/{request_id}/cancel"
+                answer_path = f"/api/v1/runs/{request_id}/answer"
+                async with asyncio.TaskGroup() as tasks:
+                    cancelling = tasks.create_task(client.post(cancel_path, headers=HEADERS))
+                    try:
+                        await asyncio.wait_for(cancel_written.wait(), 5)
+                        answering = tasks.create_task(client.post(answer_path, json={"text": "回答"}, headers=HEADERS))
+                        pid = await asyncio.wait_for(answer_pid, 5)
+                        async with asyncio.timeout(5), session_factory() as session:
+                            while not answering.done() and not await session.scalar(
+                                text("SELECT cardinality(pg_blocking_pids(:pid))"), {"pid": pid}
+                            ):
+                                await asyncio.sleep(0.01)
+                    finally:
+                        allow_commit.set()
+
+                assert cancelling.result().json() == {"ok": True}
+                async with session_factory() as session:
+                    assert (
+                        await session.scalar(
+                            text("SELECT count(*) FROM agent_runs WHERE created_by_run_id = :id"), {"id": run_id}
+                        )
+                        == 0
+                    )
+                assert answering.result().status_code == 409 and not enqueue
+        finally:
+            await redis.delete(f"run:events:{run_id}")
+
+
+async def test_plane_cancel_reads_interrupted_state_after_locking_run(monkeypatch):
+    """取消等待 Run 行时不持有会话锁，并能读取先提交的中断状态。"""
+    from yuxi.storage.redis import get_async_redis_client
+
+    run_id = f"race-{uuid.uuid4().hex}"
+    cancel_waiting = asyncio.Event()
+    real_lock = compat_service.AgentRunRepository.lock_run_for_user
+
+    async def fake_submit(**kwargs):
+        return {"run_id": run_id, "status": "dispatched"}
+
+    async with _isolated_plane_api(monkeypatch) as session_factory:
+
+        async def observe_cancel_lock(repo, target_id, uid):
+            cancel_waiting.set()
+            return await real_lock(repo, target_id, uid)
+
+        monkeypatch.setattr(compat_service, "submit_agent_request", fake_submit)
+        monkeypatch.setattr(compat_service.AgentRunRepository, "lock_run_for_user", observe_cancel_lock)
+        redis = await get_async_redis_client()
+        try:
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+                thread_id, conversation_id = await _create_session(client, session_factory, "Plane interrupt race")
+                submitted = await client.post(
+                    f"/api/v1/sessions/{thread_id}/runs", json={"text": "问题"}, headers=HEADERS
+                )
+                assert submitted.status_code == 202, submitted.text
+                request_id = submitted.json()["run_id"]
+                await _seed_internal_run(
+                    session_factory,
+                    thread_id=thread_id,
+                    conversation_id=conversation_id,
+                    run_id=run_id,
+                    request_id=request_id,
+                )
+                async with session_factory() as session:
+                    await session.execute(
+                        text(
+                            "UPDATE agent_runs SET status = 'running', worker_id = 'test-worker',"
+                            " runtime_scope_id = conversation_thread_id, started_at = now(), heartbeat_at = now(),"
+                            " lease_expires_at = now() + interval '1 minute' WHERE id = :id"
+                        ),
+                        {"id": run_id},
+                    )
+                    await session.commit()
+                async with asyncio.TaskGroup() as tasks, session_factory() as worker_db:
+                    updated = await worker_db.scalar(
+                        text(
+                            "UPDATE agent_runs SET status = 'interrupted', error_type = 'ask_user_question_required',"
+                            " worker_id = NULL, heartbeat_at = NULL, lease_expires_at = NULL, finished_at = now()"
+                            " WHERE id = :id AND status = 'running' RETURNING id"
+                        ),
+                        {"id": run_id},
+                    )
+                    assert updated == run_id
+                    cancelling = tasks.create_task(client.post(f"/api/v1/runs/{request_id}/cancel", headers=HEADERS))
+                    await asyncio.wait_for(cancel_waiting.wait(), 5)
+                    # 子智能体启动同样在持有父 Run 行锁时获取父会话行锁。
+                    assert (
+                        await worker_db.scalar(
+                            text("SELECT id FROM conversations WHERE id = :id FOR UPDATE NOWAIT"),
+                            {"id": conversation_id},
+                        )
+                        == conversation_id
+                    )
+                    await worker_db.commit()
+                reply = cancelling.result()
+                assert reply.status_code == 200 and reply.json() == {"ok": True}
+                async with session_factory() as session:
+                    state = (
+                        await session.execute(
+                            text(
+                                "SELECT status, error_type, worker_id, lease_expires_at FROM agent_runs WHERE id = :id"
+                            ),
+                            {"id": run_id},
+                        )
+                    ).one()
+                    assert state == ("cancelled", "cancelled", None, None)
+                events = await _read_events(client, thread_id)
+                assert events[-1]["type"] == "turn/aborted"
+                assert events[-1]["payload"] == {"run_id": request_id, "reason": "cancelled"}
+        finally:
+            await redis.delete(*(f"{prefix}:{run_id}" for prefix in ("run:events", "plane:proj", "plane:proj:tools")))
 
 
 class _SseConnection:
@@ -721,7 +1000,7 @@ async def test_plane_event_stream_forwards_live_deltas_between_postgres_polls(mo
         stream: _SseConnection | None = None
         try:
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
-                thread_id, _conversation_id = await _create_session(
+                thread_id, conversation_id = await _create_session(
                     client, session_factory, "YUXI_TEST_CONVERSATION_plane-stream"
                 )
                 submitted = await client.post(
@@ -731,6 +1010,13 @@ async def test_plane_event_stream_forwards_live_deltas_between_postgres_polls(mo
                 )
                 assert submitted.status_code == 202, submitted.text
                 v1_run_id = submitted.json()["run_id"]
+                await _seed_internal_run(
+                    session_factory,
+                    thread_id=thread_id,
+                    conversation_id=conversation_id,
+                    run_id=run_id,
+                    request_id=v1_run_id,
+                )
 
                 stream = _SseConnection(f"/api/v1/sessions/{thread_id}/events/stream", "after_seq=-1")
                 replayed = [(await asyncio.wait_for(stream.frames.get(), 5))[0] for _ in range(2)]
