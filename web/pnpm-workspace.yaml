@@ -14,7 +14,9 @@ overrides:
   flatted: 3.4.2
   lodash: 4.18.1
   lodash-es: 4.18.1
+  markmap-lib>markdown-it: 14.3.3
   nanoid: 3.3.18
   postcss: 8.5.26
-  undici: 6.28.0
+  source-map-js: 1.2.2
+  undici: 6.29.1
   yaml: 2.8.3

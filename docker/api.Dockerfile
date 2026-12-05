@@ -52,11 +52,9 @@ COPY backend/uv.lock /app/uv.lock
 # 先复制 package 目录，因为 pyproject.toml 中 yuxi = { path = "package", editable = true }
 COPY backend/package /app/package
 
-# 依赖下载：cache mount 让成功下载的包跨构建复用（失败重试不从头来），600s 超时容忍慢链路
-# 注意：挂 VPN 时国内源会绕海外出口变慢，要么关 VPN，要么换 https://pypi.org/simple
+# 使用锁文件中的 PyPI 地址，缓存已下载的依赖。
 RUN --mount=type=cache,target=/root/.cache/uv \
-    UV_HTTP_TIMEOUT=600 uv sync --group test --no-dev --frozen \
-    --index-url http://mirrors.aliyun.com/pypi/simple
+    UV_HTTP_TIMEOUT=600 uv sync --group test --no-dev --locked
 
 # 复制 server 代码
 COPY backend/server /app/server

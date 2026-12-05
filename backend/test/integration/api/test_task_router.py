@@ -12,6 +12,31 @@ import pytest
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
 
 
+@pytest.fixture
+async def parse_embedding_spec(test_client, admin_headers):
+    """为 Milvus 建库注册本地测试模型；文档解析不调用 embedding 服务。"""
+    provider_id = f"pytest-task-{uuid.uuid4().hex[:8]}"
+    response = await test_client.post(
+        "/api/system/model-providers",
+        json={
+            "provider_id": provider_id,
+            "display_name": provider_id,
+            "provider_type": "openai",
+            "base_url": "http://127.0.0.1:1/v1",
+            "capabilities": ["embedding"],
+            "enabled_models": [{"id": "parse-fixture", "type": "embedding", "source": "manual", "dimension": 8}],
+            "is_enabled": True,
+        },
+        headers=admin_headers,
+    )
+    assert response.status_code == 200, response.text
+    try:
+        yield f"{provider_id}:parse-fixture"
+    finally:
+        response = await test_client.delete(f"/api/system/model-providers/{provider_id}", headers=admin_headers)
+        assert response.status_code == 200, response.text
+
+
 async def test_task_routes_require_admin(test_client, standard_user):
     """Non-admin users should be blocked from accessing task APIs."""
     headers = standard_user["headers"]
@@ -47,6 +72,7 @@ async def test_cancel_unknown_task_returns_client_error(test_client, admin_heade
 async def test_enqueue_document_creates_task(
     test_client,
     admin_headers,
+    parse_embedding_spec,
 ):
     """Trigger knowledge ingestion to ensure a task record is materialised."""
     create_response = await test_client.post(
@@ -54,7 +80,7 @@ async def test_enqueue_document_creates_task(
         json={
             "database_name": f"pytest_task_router_{uuid.uuid4().hex[:8]}",
             "description": "Task router integration test",
-            "embedding_model_spec": "siliconflow-cn:Pro/BAAI/bge-m3",
+            "embedding_model_spec": parse_embedding_spec,
             "kb_type": "milvus",
             "additional_params": {},
         },

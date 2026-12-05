@@ -110,7 +110,8 @@ WORKFLOW_CONTRACTS = (
     WorkflowContract(
         path=".github/workflows/test.yml",
         commands=(
-            "uv run pytest test/unit -m 'not slow' -q",
+            "uv sync --locked --group test",
+            "uv run --no-sync pytest test/unit -m 'not slow' -q",
             "pwsh -NoProfile -File scripts/test_init_security.ps1",
         ),
         required_paths=(
