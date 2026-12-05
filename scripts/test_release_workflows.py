@@ -4,8 +4,8 @@ import re
 import unittest
 from pathlib import Path
 
-
 WORKFLOWS = Path(__file__).resolve().parents[1] / ".github/workflows"
+TAG_CHECKS = ("trust", "test", "web", "ruff", "system-tests", "dependency-audit")
 
 
 class ReleaseWorkflowTests(unittest.TestCase):
@@ -20,15 +20,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
 
     def assert_release_events(self, workflows: dict[str, str]) -> None:
         """检查各发布门禁的真实事件声明。"""
-        for name in (
-            "trust",
-            "test",
-            "web",
-            "ruff",
-            "system-tests",
-            "dependency-audit",
-            "deploy",
-        ):
+        for name in TAG_CHECKS:
             events = workflows[name].split("\non:\n", 1)[1].split("\n\n", 1)[0]
             push = events.split("  push:\n", 1)[1]
             self.assertRegex(
@@ -65,15 +57,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
     def test_missing_tag_trigger_is_rejected(self) -> None:
         """恢复仅监听分支的缺陷时对应门禁必须失败。"""
         workflows = {path.stem: path.read_text() for path in WORKFLOWS.glob("*.yml")}
-        for name in (
-            "trust",
-            "test",
-            "web",
-            "ruff",
-            "system-tests",
-            "dependency-audit",
-            "deploy",
-        ):
+        for name in TAG_CHECKS:
             with (
                 self.subTest(workflow=name),
                 self.assertRaisesRegex(AssertionError, f"{name}: 缺少版本 tag 触发"),

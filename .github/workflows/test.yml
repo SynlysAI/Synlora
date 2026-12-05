@@ -60,14 +60,14 @@ jobs:
           python-version: '3.12'
 
       - name: Install dependencies
-        run: uv sync --group test
+        run: uv sync --locked --group test
 
       - name: Run complete unit inventory
         env:
           # 工具发现用例需要注册可选的网页搜索工具，不发外部请求。
           WEB_SEARCH_PROVIDER: doubao
           DOUBAO_SEARCH_API_KEY: deterministic-unit-fixture
-        run: uv run pytest test/unit -m 'not slow' -q
+        run: uv run --no-sync pytest test/unit -m 'not slow' -q
 
   powershell-security-contract:
     name: PowerShell security environment contract

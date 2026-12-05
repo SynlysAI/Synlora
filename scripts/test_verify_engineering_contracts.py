@@ -91,7 +91,8 @@ jobs:
 jobs:
   unit:
     steps:
-      - run: uv run pytest test/unit -m 'not slow' -q
+      - run: uv sync --locked --group test
+      - run: uv run --no-sync pytest test/unit -m 'not slow' -q
   powershell:
     steps:
       - run: pwsh -NoProfile -File scripts/test_init_security.ps1
@@ -398,6 +399,19 @@ jobs:
         )
 
         self.assertTrue(any("缺少实际 run step" in error for error in self._errors()))
+
+    def test_backend_unit_install_requires_committed_lock(self) -> None:
+        """移除安装锁定时，实际 workflow 接线必须被拒绝。"""
+        path = self.root / ".github/workflows/test.yml"
+        workflow = path.read_text(encoding="utf-8")
+        path.write_text(workflow.replace("uv sync --locked", "uv sync"), encoding="utf-8")
+
+        self.assertTrue(
+            any(
+                "缺少实际 run step" in error and "uv sync --locked" in error
+                for error in self._errors()
+            )
+        )
 
     def test_backend_workflow_cannot_ignore_initialization_contract_changes(
         self,
