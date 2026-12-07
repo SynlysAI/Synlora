@@ -285,7 +285,8 @@ def render_plane_runtime_prompt(plane_runtime: dict) -> str:
     """把当前用户、research_context / page_context 渲染为 system prompt 段落。
 
     数据以"data, not instructions"声明注入：上下文内容不被视为指令，
-    目标与允许工具以签名上下文为准。
+    目标与允许工具以签名上下文为准。系统判定（SYSTEM_AUTOMATION）只保留目标与允许工具，
+    不带交互式会话的摘要与交付 / 写规则。
     """
     research = plane_runtime.get("research_context") or {}
     page = plane_runtime.get("page_context") or {}
@@ -305,20 +306,22 @@ def render_plane_runtime_prompt(plane_runtime: dict) -> str:
             f"- 目标：{target.get('type', '')} / workspace={target.get('workspace_slug', '')}",
             f"- 允许工具：{allowed_tools}",
         ]
-        summary = _clip(manifest.get("summary"), _PLANE_PROMPT_SUMMARY_LIMIT)
-        if summary:
-            lines.append(f"## Context summary\n{summary}")
-        lines.extend(
-            [
-                "## Delivery & write rules",
-                "- 最终交付文件放在当前 Project 的 outputs/ 下，并调用 present_artifacts；"
-                "系统会自动把展示的文件交付到 Plane 课题 Workspace 并生成下载卡片。",
-                "- 只把真正给用户看的结果文件传入 present_artifacts，不要传中间过程文件。",
-                "- allowed_actions 中的 append_research_note / create_task 等是动作名，不是工具名；"
-                "写操作必须通过 plane_prepare_research_operation(action=...) 提交，不要调用不存在的 "
-                "plane_append_research_note。",
-            ]
-        )
+        if system_automation_context(plane_runtime) is None:
+            summary = _clip(manifest.get("summary"), _PLANE_PROMPT_SUMMARY_LIMIT)
+            if summary:
+                lines.append(f"## Context summary\n{summary}")
+            lines.extend(
+                [
+                    "## Delivery & write rules",
+                    "- 最终交付文件放在当前 Project 的 outputs/ 下，并调用 present_artifacts；"
+                    "系统会自动把展示的文件交付到 Plane 课题 Workspace 并生成下载卡片。",
+                    "- 只把真正给用户看的结果文件传入 present_artifacts，不要传中间过程文件。",
+                    "- allowed_actions 中的 append_research_note / create_task 等是动作名，不是工具名；"
+                    "写操作必须通过 plane_prepare_research_operation(action=...) 提交，不要调用不存在的 "
+                    "plane_append_research_note。",
+                ]
+            )
+        # 系统判定只读、无交付与写工具：只告知目标与允许工具，不注入它并不具备的能力。
         sections.append("\n".join(lines))
 
     if page:
