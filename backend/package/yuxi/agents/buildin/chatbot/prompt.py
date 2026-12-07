@@ -1,3 +1,4 @@
+from yuxi.services.plane_context_service import render_plane_runtime_prompt, system_automation_context
 from yuxi.utils.datetime_utils import shanghai_now
 
 PROMPT = """
@@ -38,10 +39,12 @@ TODO_MID_PROMPT = """
 
 def build_prompt_with_context(context):
     current_date = f"当前日期：{shanghai_now().strftime('%Y-%m-%d')}"
+    plane_runtime = getattr(context, "plane_runtime", None)
+    if system_automation_context(plane_runtime) is not None:
+        return _build_system_automation_prompt(current_date, context, plane_runtime)
     workdir_path = str(getattr(context, "workdir_path", "") or "").rstrip("/")
     if not workdir_path:
         raise ValueError("Agent context 缺少当前 Workdir 路径")
-    plane_runtime = getattr(context, "plane_runtime", None)
     if plane_runtime:
         # Plane 会话的上下文只来自当前 Route：不引导模型翻阅其他 Project 或本 Workdir 之外的历史文件，
         # 页面显式引用的 Workspace 文件经 Plane 工具按需读取。
@@ -66,9 +69,18 @@ def build_prompt_with_context(context):
         f"{current_date}\n\n{PROMPT.strip()}\n\n{filesystem_prompt.strip()}\n\n{context.system_prompt or ''}"
     )
     if plane_runtime:
-        from yuxi.services.plane_context_service import render_plane_runtime_prompt
-
         plane_prompt = render_plane_runtime_prompt(plane_runtime)
         if plane_prompt:
             system_prompt = f"{system_prompt}\n\n{plane_prompt}"
     return system_prompt.strip()
+
+
+def _build_system_automation_prompt(current_date: str, context, plane_runtime: dict) -> str:
+    """Plane 系统判定只保留日期、预置人设与签名上下文。
+
+    系统判定没有文件、交付与写工具，也不面向用户对话：通用交互人设与文件系统约束会描述
+    它并不具备的能力，与"只读、只输出任务给定的单个 JSON"相冲突；装配工具的专用路径见
+    ChatbotAgent.get_graph，这里让提示词走同一条边界。
+    """
+    sections = [current_date, (context.system_prompt or "").strip(), render_plane_runtime_prompt(plane_runtime)]
+    return "\n\n".join(section for section in sections if section)

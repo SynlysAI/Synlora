@@ -22,6 +22,9 @@ Plane 签发的 SYSTEM 上下文绑定委托用户、会话、只读端点和短
 
 系统判定限定为 `plane-alert-judge`。有 MCP 声明时名单、目标和凭证不匹配会拒绝请求；工具装配失败不能伪装为正常判定。无需修改 v1 请求体或新增存储表。
 
+提示词与构图走同一条边界：系统判定不挂交互式人设、文件系统约束与交付 / 写规则，见
+[Plane 系统判定使用专用提示词，不挂交互式脚手架](./2026-12-07-plane-system-judge-prompt.md)。
+
 ## 验证
 
 `test_plane_session_compat_service.py` 覆盖系统连接的准确端点、绑定 ID 与封闭工具名单。`system-tests.yml` 执行
