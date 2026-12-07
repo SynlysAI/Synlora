@@ -46,6 +46,17 @@ def test_context_update_applies_only_declared_runtime_fields() -> None:
     assert callable(context.update)
 
 
+def test_recursion_limit_error_is_classified_as_max_steps() -> None:
+    """LangGraph recursion limit 复用 max_steps 错误码，供 Plane 展示“继续作答”。"""
+    assert (
+        svc._error_type_for_exception(
+            RuntimeError("Error streaming messages: Recursion limit of 100 reached without hitting a stop condition.")
+        )
+        == "max_steps"
+    )
+    assert svc._error_type_for_exception(RuntimeError("other failure")) == "unexpected_error"
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "snapshot",
