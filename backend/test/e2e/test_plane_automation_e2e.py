@@ -128,7 +128,7 @@ async def _delegated_token(client: httpx.AsyncClient, plane_user_id: str, *, wor
     )
     assert response.status_code == 200, response.text
     body = response.json()
-    assert body["schema_version"] == DELEGATED_AUTH_SCHEMA and body["expires_in"] == 3600
+    assert body["schema_version"] == DELEGATED_AUTH_SCHEMA and body["expires_in"] == 24 * 3600
     return str(body["token"])
 
 

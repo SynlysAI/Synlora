@@ -264,6 +264,19 @@ async def test_projection_maps_interrupt_and_aborted(monkeypatch):
     assert svc.events.rows[2].payload["reason"] == "cancelled"
 
 
+@pytest.mark.asyncio
+async def test_projection_preserves_max_steps_error_code(monkeypatch):
+    """recursion limit 以 max_steps 稳定码投影，Plane 可复用“继续作答”。"""
+    db = FakeDb(results=["run-internal", None, [], None, []])
+    svc = _make_service(db, [_mapping()])
+    monkeypatch.setattr(service, "get_async_redis_client", lambda: _async(FakeRedis()))
+    events = [_envelope("error", {"chunk": {"error_type": "max_steps", "error_message": "达到步数上限"}})]
+    monkeypatch.setattr(service, "list_run_stream_events", lambda *a, **k: _async_return(events))
+    await svc.project_pending_events("t1")
+    error_rows = [row for row in svc.events.rows if row.event_type == "error"]
+    assert error_rows[0].payload["code"] == "max_steps"
+
+
 def _question_interrupt_envelope():
     return _envelope("interrupt", {"chunk": {"questions": [{"question_id": "q1", "question": "继续？"}]}})
 

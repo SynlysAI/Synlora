@@ -20,6 +20,7 @@ from contextlib import aclosing
 from typing import Any, Literal
 
 from langchain.messages import AIMessage, AIMessageChunk, HumanMessage
+from langgraph.errors import GraphRecursionError
 from langgraph.types import Command
 from yuxi.agents.backends.paths import runtime_workdir_path
 from yuxi.agents.base import _json_safe
@@ -56,6 +57,21 @@ from yuxi.utils.question_utils import (
     normalize_questions as _normalize_interrupt_questions,
 )
 from yuxi.utils.thread_utils import extract_thread_id as _metadata_thread_id
+
+
+def _error_type_for_exception(exc: BaseException) -> str:
+    """把 LangGraph recursion limit 归一到 max_steps，复用 Plane 的“继续作答”。"""
+    message = str(exc)
+    if isinstance(exc, GraphRecursionError) or "Recursion limit" in message or "GRAPH_RECURSION_LIMIT" in message:
+        return "max_steps"
+    return "unexpected_error"
+
+
+def _error_message_for_type(error_type: str, exc: BaseException) -> str:
+    """返回面向用户的稳定错误说明，避免把 LangGraph 堆栈原文直接展示。"""
+    if error_type == "max_steps":
+        return "达到最大执行步数，助手已停止调用工具。已查到的信息仍在会话里，可以让它直接基于这些内容作答。"
+    return f"Error streaming messages: {exc}"
 
 
 def _with_attachment_context(message: HumanMessage, attachments: list[dict]) -> HumanMessage:
@@ -1265,8 +1281,8 @@ async def stream_agent_chat(
     except Exception as e:
         logger.exception(f"Error streaming messages: {e}")
 
-        error_msg = f"Error streaming messages: {e}"
-        error_type = "unexpected_error"
+        error_type = _error_type_for_exception(e)
+        error_msg = _error_message_for_type(error_type, e)
 
         full_msg = AIMessage(content="".join(accumulated_content)) if accumulated_content else None
 
