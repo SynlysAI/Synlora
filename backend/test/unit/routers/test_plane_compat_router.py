@@ -201,7 +201,7 @@ async def test_delegated_token_converges_to_bound_account(monkeypatch: pytest.Mo
     assert result["linked_user_id"] == "5"
     assert result["subject"] == "plane-ws-1-user-p1"
     assert result["schema_version"] == "plane-delegated-auth.v1"
-    assert result["expires_in"] == 3600
+    assert result["expires_in"] == 24 * 3600
     assert result["token"]
 
 

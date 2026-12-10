@@ -40,8 +40,10 @@ from yuxi.utils.logging_config import logger
 
 # 登录链路超时：sign-in 里 Plane 要做高迭代哈希 + 两次跳转，比普通 API 调用慢
 _LOGIN_TIMEOUT_SECONDS = 10.0
-PLANE_LOGIN_TTL_HOURS = 24
-PLANE_DELEGATED_TTL_HOURS = 1
+# 令牌签发后无法主动吊销：每次请求只校验用户存在、未删除、未锁定，不复验 Plane 绑定。
+# 因此调大有效期会同比延长"解绑 / 更换 PLANE_SERVICE_TOKEN 后旧令牌仍可用"的窗口。
+PLANE_LOGIN_TTL_HOURS = 7 * 24
+PLANE_DELEGATED_TTL_HOURS = 24
 # Plane AUTHENTICATION_ERROR_CODES 中需要精确映射的错误码（其余一律 401 防枚举）
 _CODE_RATE_LIMIT = "5900"
 _CODE_INSTANCE_NOT_CONFIGURED = "5000"
@@ -435,7 +437,7 @@ async def repair_account_link(
 
 
 def issue_plane_login_token(user: User, *, profile: PlaneProfile) -> str:
-    """签发 OpenEVA 网页登录令牌（24 小时）。"""
+    """签发 OpenEVA 网页登录令牌（7 天，与普通账号登录一致）。"""
     return AuthUtils.create_access_token(
         {
             "sub": str(user.id),
@@ -456,7 +458,11 @@ def issue_plane_delegated_token(
     plane_workspace_id: str,
     account_link_id: str,
 ) -> str:
-    """签发 Plane BFF 委托令牌（1 小时）。"""
+    """签发 Plane 委托令牌（24 小时）。
+
+    供 Plane BFF 调用接口与门户免登跳转（`#token=`）共用；门户会话直接持有该令牌，
+    有效期即门户页面免重新登录的时长。
+    """
     return AuthUtils.create_access_token(
         {
             "sub": str(user.id),
