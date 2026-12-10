@@ -26,7 +26,7 @@ Synlora 通过 `/api/v1` 兼容面向 Plane（OpenEVA）提供两类智能体流
 
 | 端点 | 语义 | 关键约束 |
 | --- | --- | --- |
-| `POST /api/v1/research/delegated-token` | 服务凭证换 1 小时委托令牌 | `Authorization: Bearer <PLANE_SERVICE_TOKEN>`；`plane_user_id` 对应 Synlora 中 `plane:<id>` 委托用户，无绑定时即时建号 |
+| `POST /api/v1/research/delegated-token` | 服务凭证换 24 小时委托令牌 | `Authorization: Bearer <PLANE_SERVICE_TOKEN>`；`plane_user_id` 对应 Synlora 中 `plane:<id>` 委托用户，无绑定时即时建号 |
 | `POST /api/v1/sessions` | 创建会话（201） | `assistant_id` 命中智能体 slug；带 `research_context` 时需 `X-Research-Context-Token` 回验，带 `plane_mcp` 时需 `X-Plane-MCP-Token`，工具必须在上下文 `allowed_tools` 内 |
 | `POST /api/v1/sessions/{id}/runs` | 提交后台 run（202） | `external_run_id` 幂等：同一键重放返回同一 `run_id`；同会话已有待处理请求时返回 429，不排队 |
 | `GET /api/v1/sessions/{id}/events?after_seq=` | 增量 durable 事件 | 会话级单调 `seq`；读取时先补投影 |
@@ -65,7 +65,7 @@ Synlora 通过 `/api/v1` 兼容面向 Plane（OpenEVA）提供两类智能体流
 
 ### 4.2 凭证与签发方变更
 
-1. 在 Plane 与 Synlora 同时更新 `PLANE_SERVICE_TOKEN` / `SYNLORA_SERVICE_TOKEN`，重启 API；旧令牌签发的委托令牌在 1 小时内自然过期，期间换票返回 403。
+1. 在 Plane 与 Synlora 同时更新 `PLANE_SERVICE_TOKEN` / `SYNLORA_SERVICE_TOKEN`，重启 API；换票返回 403，但换票前已签发的委托令牌无法主动吊销，最长 24 小时内仍可用。需要立即失效时轮换 `JWT_SECRET_KEY`（会使全部用户的登录态一并失效）。
 2. Plane 签发方地址变化时，把新地址加入 `PLANE_ALLOWED_ISSUERS` 后再切换 `PLANE_BASE_URL`；白名单外的签发方在创建会话与提交 run 时返回 403。
 3. `PLANE_DEFAULT_APPROVAL_MODE` 保持 `ask_for_dangerous`。改为 `always_allow` 会让全部 Plane 会话跳过工具审批。
 

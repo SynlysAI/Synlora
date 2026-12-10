@@ -25,6 +25,7 @@ from yuxi import get_version
 from yuxi.repositories.plane_account_link_repository import PlaneAccountLinkRepository
 from yuxi.services.plane_auth_service import (
     SYSTEM_PLANE_IDENTITY_PREFIX,
+    PLANE_DELEGATED_TTL_HOURS,
     PlaneAuthError,
     get_plane_deployment_id,
     issue_plane_delegated_token,
@@ -173,7 +174,7 @@ async def plane_delegated_token(
     request: Request,
     db: AsyncSession = Depends(get_db),
 ) -> dict:
-    """Plane 服务凭证换短期委托令牌；身份按 core=ai4ms 绑定收敛。"""
+    """Plane 服务凭证换委托令牌；身份按 core=ai4ms 绑定收敛。"""
     _require_service_token(request)
     try:
         if body.system_automation:
@@ -207,7 +208,7 @@ async def plane_delegated_token(
         "subject": body.external_subject,
         "linked_user_id": linked_user_id,
         "account_link_id": body.account_link_id,
-        "expires_in": 3600,
+        "expires_in": PLANE_DELEGATED_TTL_HOURS * 3600,
     }
 
 
