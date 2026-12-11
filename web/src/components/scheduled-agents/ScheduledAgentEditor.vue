@@ -272,6 +272,7 @@ function changeFrequency(frequency) {
           <span>模型</span>
           <div class="setting-control">
             <ModelSelectorComponent
+              include-private
               :model_spec="form.model_spec"
               clearable
               size="nano"

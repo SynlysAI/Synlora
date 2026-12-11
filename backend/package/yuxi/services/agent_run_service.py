@@ -30,7 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from yuxi.agents.buildin import AgentBackendNotFoundError, get_agent_backend
 from yuxi.agents.tool_approval import DEFAULT_TOOL_APPROVAL_MODE, normalize_tool_approval_mode
 from yuxi.config.options import system_options
-from yuxi.models.providers.cache import model_cache
+from yuxi.models.providers.cache import ModelInfo, model_cache
 from yuxi.repositories.agent_repository import AgentRepository
 from yuxi.repositories.agent_run_output_repository import AgentRunOutputRepository
 from yuxi.repositories.agent_run_repository import TERMINAL_RUN_STATUSES, AgentRunRepository
@@ -91,10 +91,34 @@ def load_agent_run_context(agent_item, agent_backend):
     return context
 
 
+def require_accessible_chat_model(model_spec: str, uid: str | None) -> ModelInfo:
+    """校验聊天模型存在、类型正确且当前用户有权使用。"""
+    info = model_cache.get_model_info(model_spec)
+    if not info or info.model_type != "chat":
+        # dict detail 带 code/message 属于用户可见业务错误契约，前端按形态透传 message；message 不得包含敏感信息。
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "chat_model_not_found",
+                "message": f"未找到可用聊天模型: '{model_spec}'",
+            },
+        )
+    if getattr(info, "owner_uid", None) is not None and info.owner_uid != uid:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "model_not_accessible",
+                "message": "无权使用该模型",
+            },
+        )
+    return info
+
+
 async def resolve_agent_run_model_spec(
     requested_model: str | None,
     configured_model: str | None,
     db: AsyncSession | None = None,
+    uid: str | None = None,
 ) -> str:
     """按请求、Agent 配置、系统默认的顺序解析并校验聊天模型。"""
     model_spec = next(
@@ -108,16 +132,7 @@ async def resolve_agent_run_model_spec(
     if model_spec is None:
         model_spec = str((await system_options.get(db))["default_model"]).strip()
 
-    info = model_cache.get_model_info(model_spec)
-    if not info or info.model_type != "chat":
-        # dict detail 带 code/message 属于用户可见业务错误契约，前端按形态透传 message；message 不得包含敏感信息。
-        raise HTTPException(
-            status_code=422,
-            detail={
-                "code": "chat_model_not_found",
-                "message": f"未找到可用聊天模型: '{model_spec}'",
-            },
-        )
+    require_accessible_chat_model(model_spec, uid)
     return model_spec
 
 
@@ -136,6 +151,7 @@ async def resolve_agent_run_config(
     agent_item,
     agent_backend,
     db: AsyncSession | None = None,
+    uid: str | None = None,
 ) -> tuple[str, str]:
     """一次性解析 model_spec 与 tool_approval_mode，共享同一份运行上下文。"""
     context = load_agent_run_context(agent_item, agent_backend)
@@ -143,6 +159,7 @@ async def resolve_agent_run_config(
         model_spec,
         getattr(context, "model", None),
         db,
+        uid,
     )
     resolved_tool_approval_mode = resolve_agent_run_tool_approval_mode(
         tool_approval_mode,

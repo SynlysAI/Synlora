@@ -5,7 +5,9 @@ import pytest
 
 os.environ.setdefault("OPENAI_API_KEY", "test-key")
 
+from yuxi.knowledge.utils.url_fetcher import SSRFGuardTransport
 from yuxi.models.providers.builtin import BUILTIN_PROVIDERS
+from yuxi.models.providers.repository import ModelProviderActor
 from yuxi.models.providers.service import (
     _normalize_payload,
     _normalize_remote_model,
@@ -15,6 +17,8 @@ from yuxi.models.providers.service import (
     fetch_remote_models,
     update_provider_config,
 )
+
+_ACTOR = ModelProviderActor(uid="tester", is_admin=True)
 
 
 def test_normalize_payload_accepts_enabled_chat_model():
@@ -136,35 +140,43 @@ async def test_update_provider_config_checks_effective_uid_header_flag(monkeypat
     """partial 更新不传开关时按 DB 现值校验：已开启的 provider 在密钥缺失时同样禁止保存。"""
     monkeypatch.delenv("YUXI_UID_SIGNATURE_SECRET", raising=False)
 
-    async def existing_provider(db, provider_id):
+    async def existing_provider(db, provider_id, *, actor):
         del db, provider_id
-        return SimpleNamespace(include_user_uid=True, provider_type="openai", enabled_models=[])
+        return SimpleNamespace(
+            owner_uid=None, include_user_uid=True, provider_type="openai", enabled_models=[]
+        )
 
     async def fail_write(*args, **kwargs):
         pytest.fail("不应在签名密钥缺失时写入 provider")
 
-    monkeypatch.setattr("yuxi.models.providers.service.get_model_provider", existing_provider)
+    monkeypatch.setattr("yuxi.models.providers.service.get_accessible_model_provider", existing_provider)
     monkeypatch.setattr("yuxi.models.providers.service.update_model_provider", fail_write)
 
     with pytest.raises(ValueError, match="YUXI_UID_SIGNATURE_SECRET"):
-        await update_provider_config(None, "uid-provider", {"display_name": "UID Provider"}, "tester")
+        await update_provider_config(
+            None, "uid-provider", {"display_name": "UID Provider"}, "tester", actor=_ACTOR
+        )
 
 
 @pytest.mark.asyncio
 async def test_update_provider_config_rejects_gemini_when_uid_header_is_enabled(monkeypatch):
     """把已启用 UID 头的供应商改成 Gemini 时拒绝保存无效组合。"""
-    async def existing_provider(db, provider_id):
+    async def existing_provider(db, provider_id, *, actor):
         del db, provider_id
-        return SimpleNamespace(include_user_uid=True, provider_type="openai", enabled_models=[])
+        return SimpleNamespace(
+            owner_uid=None, include_user_uid=True, provider_type="openai", enabled_models=[]
+        )
 
     async def fail_write(*args, **kwargs):
         pytest.fail("切换到 Gemini 后不应保留不生效的 UID 头设置")
 
-    monkeypatch.setattr("yuxi.models.providers.service.get_model_provider", existing_provider)
+    monkeypatch.setattr("yuxi.models.providers.service.get_accessible_model_provider", existing_provider)
     monkeypatch.setattr("yuxi.models.providers.service.update_model_provider", fail_write)
 
     with pytest.raises(ValueError, match="Gemini.*不支持"):
-        await update_provider_config(None, "uid-provider", {"provider_type": "gemini"}, "tester")
+        await update_provider_config(
+            None, "uid-provider", {"provider_type": "gemini"}, "tester", actor=_ACTOR
+        )
 
 
 @pytest.mark.asyncio
@@ -177,9 +189,11 @@ async def test_provider_uid_header_save_passes_when_signature_secret_present(mon
         del db, provider_id
         return None
 
-    async def existing_provider(db, provider_id):
+    async def existing_provider(db, provider_id, *, actor):
         del db, provider_id
-        return SimpleNamespace(include_user_uid=True, provider_type="openai", enabled_models=[])
+        return SimpleNamespace(
+            owner_uid=None, include_user_uid=True, provider_type="openai", enabled_models=[]
+        )
 
     async def fake_create_model_provider(db, payload):
         del db
@@ -207,10 +221,12 @@ async def test_provider_uid_header_save_passes_when_signature_secret_present(mon
 
     assert writes["create"]["include_user_uid"] is True
 
-    monkeypatch.setattr("yuxi.models.providers.service.get_model_provider", existing_provider)
+    monkeypatch.setattr("yuxi.models.providers.service.get_accessible_model_provider", existing_provider)
     monkeypatch.setattr("yuxi.models.providers.service.update_model_provider", fake_update_model_provider)
 
-    await update_provider_config(None, "uid-provider", {"display_name": "UID Provider 2"}, "tester")
+    await update_provider_config(
+        None, "uid-provider", {"display_name": "UID Provider 2"}, "tester", actor=_ACTOR
+    )
 
     assert writes["update"]["display_name"] == "UID Provider 2"
 
@@ -239,6 +255,411 @@ def test_normalize_payload_accepts_allowed_model_request_body_overrides():
     )
 
     assert payload["enabled_models"][0]["request_body_overrides"] == overrides
+
+
+@pytest.mark.asyncio
+async def test_create_private_provider_generates_id_and_forces_chat(monkeypatch):
+    """私有 provider 由服务端生成 u- 前缀标识，并只保留 chat 能力。"""
+    writes = {}
+
+    async def missing_provider(db, provider_id):
+        del db, provider_id
+        return None
+
+    async def fake_create(db, payload):
+        del db
+        writes["create"] = payload
+        return SimpleNamespace(**payload)
+
+    monkeypatch.setattr("yuxi.models.providers.service.get_model_provider", missing_provider)
+    monkeypatch.setattr("yuxi.models.providers.service.create_model_provider", fake_create)
+    async def public_addresses(hostname):
+        del hostname
+        return ["8.8.8.8"]
+
+    def allow_addresses(addresses):
+        del addresses
+        return None
+
+    monkeypatch.setattr("yuxi.models.providers.service.resolve_hostname_addresses", public_addresses)
+    monkeypatch.setattr("yuxi.models.providers.service.assert_no_blocked_address", allow_addresses)
+
+    provider = await create_provider_config(
+        None,
+        {
+            "provider_id": "ignored-by-user",
+            "display_name": "My Private Model",
+            "base_url": "https://8.8.8.8/v1",
+            "api_key": "sk-private",
+            "capabilities": ["chat"],
+            "enabled_models": [{"id": "private-chat", "type": "chat", "source": "manual"}],
+            "is_builtin": False,
+            "api_key_env": None,
+        },
+        "tester",
+        owner_uid="user-a",
+    )
+
+    assert provider.provider_id.startswith("u-")
+    assert provider.provider_id != "ignored-by-user"
+    assert provider.owner_uid == "user-a"
+    assert provider.is_builtin is False
+    assert provider.api_key_env is None
+    assert provider.capabilities == ["chat"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("payload", "message"),
+    [
+        ({"api_key_env": "YUXI_UID_SIGNATURE_SECRET"}, "api_key_env"),
+        ({"capabilities": ["chat", "embedding"]}, "仅支持 chat 能力"),
+        ({"is_builtin": True}, "内置"),
+        ({"embedding_base_url": "https://8.8.8.8/embeddings"}, "仅支持 chat"),
+    ],
+)
+async def test_create_private_provider_rejects_unsafe_fields(monkeypatch, payload, message):
+    """私有 provider 拒绝环境变量密钥、非 chat 能力与内置标记。"""
+    async def missing_provider(db, provider_id):
+        del db, provider_id
+        return None
+
+    monkeypatch.setattr("yuxi.models.providers.service.get_model_provider", missing_provider)
+
+    with pytest.raises(ValueError, match=message):
+        await create_provider_config(
+            None,
+            {
+                "display_name": "My Private Model",
+                "base_url": "https://8.8.8.8/v1",
+                "api_key": "sk-private",
+                **payload,
+            },
+            "tester",
+            owner_uid="user-a",
+        )
+
+
+@pytest.mark.asyncio
+async def test_create_global_provider_rejects_private_prefix(monkeypatch):
+    """全局 provider 不能占用私有模型的 u- 命名空间。"""
+    async def missing_provider(db, provider_id):
+        del db, provider_id
+        return None
+
+    monkeypatch.setattr("yuxi.models.providers.service.get_model_provider", missing_provider)
+
+    with pytest.raises(ValueError, match="u- 前缀"):
+        await create_provider_config(
+            None,
+            {
+                "provider_id": "u-user-model",
+                "display_name": "Impersonation",
+                "base_url": "https://8.8.8.8/v1",
+            },
+            "tester",
+        )
+
+
+@pytest.mark.asyncio
+async def test_create_private_provider_blocks_private_network_endpoint(monkeypatch):
+    """私有 endpoint 默认拒绝非公网解析结果。"""
+    async def missing_provider(db, provider_id):
+        del db, provider_id
+        return None
+
+    async def private_addresses(hostname):
+        del hostname
+        return ["10.0.0.1"]
+
+    def blocked(addresses):
+        del addresses
+        raise ValueError("Access to private IP addresses is forbidden: 10.0.0.1")
+
+    monkeypatch.setattr("yuxi.models.providers.service.get_model_provider", missing_provider)
+    monkeypatch.setattr("yuxi.models.providers.service.resolve_hostname_addresses", private_addresses)
+    monkeypatch.setattr("yuxi.models.providers.service.assert_no_blocked_address", blocked)
+    monkeypatch.delenv("YUXI_PRIVATE_MODEL_ALLOW_PRIVATE_NETWORK", raising=False)
+
+    with pytest.raises(ValueError, match="内网、回环或云元数据"):
+        await create_provider_config(
+            None,
+            {
+                "display_name": "My Private Model",
+                "base_url": "http://10.0.0.1/v1",
+                "api_key": "sk-private",
+            },
+            "tester",
+            owner_uid="user-a",
+        )
+
+
+@pytest.mark.asyncio
+async def test_create_private_provider_blocks_whitespace_prefixed_models_endpoint(monkeypatch):
+    """models_endpoint 先 strip 再校验，前导空白不能绕过 SSRF guard。"""
+    async def missing_provider(db, provider_id):
+        del db, provider_id
+        return None
+
+    async def private_addresses(hostname):
+        return ["8.8.8.8"] if hostname == "8.8.8.8" else ["169.254.169.254"]
+
+    def blocked(addresses):
+        if any(address != "8.8.8.8" for address in addresses):
+            raise ValueError("Access to private IP addresses is forbidden")
+
+    monkeypatch.setattr("yuxi.models.providers.service.get_model_provider", missing_provider)
+    monkeypatch.setattr("yuxi.models.providers.service.resolve_hostname_addresses", private_addresses)
+    monkeypatch.setattr("yuxi.models.providers.service.assert_no_blocked_address", blocked)
+    monkeypatch.delenv("YUXI_PRIVATE_MODEL_ALLOW_PRIVATE_NETWORK", raising=False)
+
+    with pytest.raises(ValueError, match="内网、回环或云元数据"):
+        await create_provider_config(
+            None,
+            {
+                "display_name": "My Private Model",
+                "base_url": "https://8.8.8.8/v1",
+                "models_endpoint": " http://169.254.169.254/latest/meta-data/",
+                "api_key": "sk-private",
+            },
+            "tester",
+            owner_uid="user-a",
+        )
+
+
+@pytest.mark.asyncio
+async def test_create_private_provider_blocks_private_base_url_override(monkeypatch):
+    """enabled_models[].base_url_override 必须通过同一套公网校验。"""
+    async def missing_provider(db, provider_id):
+        del db, provider_id
+        return None
+
+    async def private_addresses(hostname):
+        return ["8.8.8.8"] if hostname == "8.8.8.8" else ["169.254.169.254"]
+
+    def blocked(addresses):
+        if any(address != "8.8.8.8" for address in addresses):
+            raise ValueError("Access to private IP addresses is forbidden")
+
+    monkeypatch.setattr("yuxi.models.providers.service.get_model_provider", missing_provider)
+    monkeypatch.setattr("yuxi.models.providers.service.resolve_hostname_addresses", private_addresses)
+    monkeypatch.setattr("yuxi.models.providers.service.assert_no_blocked_address", blocked)
+    monkeypatch.delenv("YUXI_PRIVATE_MODEL_ALLOW_PRIVATE_NETWORK", raising=False)
+
+    with pytest.raises(ValueError, match="base_url_override"):
+        await create_provider_config(
+            None,
+            {
+                "display_name": "My Private Model",
+                "base_url": "https://8.8.8.8/v1",
+                "api_key": "sk-private",
+                "enabled_models": [
+                    {
+                        "id": "private-chat",
+                        "type": "chat",
+                        "base_url_override": "http://169.254.169.254/latest/meta-data/",
+                    }
+                ],
+            },
+            "tester",
+            owner_uid="user-a",
+        )
+
+
+@pytest.mark.asyncio
+async def test_create_private_provider_normalizes_blank_base_url_override(monkeypatch):
+    """空白 base_url_override 规范化为 null，不能落成空格串。"""
+    writes = {}
+
+    async def missing_provider(db, provider_id):
+        del db, provider_id
+        return None
+
+    async def public_addresses(hostname):
+        del hostname
+        return ["8.8.8.8"]
+
+    def allow_addresses(addresses):
+        del addresses
+        return None
+
+    async def fake_create(db, payload):
+        del db
+        writes["create"] = payload
+        return SimpleNamespace(**payload)
+
+    monkeypatch.setattr("yuxi.models.providers.service.get_model_provider", missing_provider)
+    monkeypatch.setattr("yuxi.models.providers.service.create_model_provider", fake_create)
+    monkeypatch.setattr("yuxi.models.providers.service.resolve_hostname_addresses", public_addresses)
+    monkeypatch.setattr("yuxi.models.providers.service.assert_no_blocked_address", allow_addresses)
+
+    provider = await create_provider_config(
+        None,
+        {
+            "display_name": "My Private Model",
+            "base_url": "https://8.8.8.8/v1",
+            "api_key": "sk-private",
+            "enabled_models": [
+                {
+                    "id": "private-chat",
+                    "type": "chat",
+                    "source": "manual",
+                    "base_url_override": "   ",
+                }
+            ],
+        },
+        "tester",
+        owner_uid="user-a",
+    )
+
+    assert provider.enabled_models[0]["base_url_override"] is None
+
+
+@pytest.mark.asyncio
+async def test_create_private_provider_rejects_non_list_enabled_models(monkeypatch):
+    """enabled_models 类型错误返回业务错误，不在模型字段访问处 500。"""
+    async def missing_provider(db, provider_id):
+        del db, provider_id
+        return None
+
+    monkeypatch.setattr("yuxi.models.providers.service.get_model_provider", missing_provider)
+
+    with pytest.raises(ValueError, match="enabled_models 必须是对象列表"):
+        await create_provider_config(
+            None,
+            {
+                "display_name": "My Private Model",
+                "base_url": "https://8.8.8.8/v1",
+                "api_key": "sk-private",
+                "enabled_models": {"id": "private-chat"},
+            },
+            "tester",
+            owner_uid="user-a",
+        )
+
+
+@pytest.mark.asyncio
+async def test_create_private_provider_allows_private_network_when_enabled(monkeypatch):
+    """显式设置环境变量时允许内网模型网关。"""
+    writes = {}
+
+    async def missing_provider(db, provider_id):
+        del db, provider_id
+        return None
+
+    async def fake_create(db, payload):
+        del db
+        writes["create"] = payload
+        return SimpleNamespace(**payload)
+
+    monkeypatch.setattr("yuxi.models.providers.service.get_model_provider", missing_provider)
+    monkeypatch.setattr("yuxi.models.providers.service.create_model_provider", fake_create)
+    monkeypatch.setenv("YUXI_PRIVATE_MODEL_ALLOW_PRIVATE_NETWORK", "true")
+
+    provider = await create_provider_config(
+        None,
+        {
+            "display_name": "My Private Model",
+            "base_url": "http://10.0.0.1/v1",
+            "api_key": "sk-private",
+        },
+        "tester",
+        owner_uid="user-a",
+    )
+
+    assert provider.owner_uid == "user-a"
+
+
+@pytest.mark.asyncio
+async def test_update_private_provider_rejects_api_key_env_and_visibility_change(monkeypatch):
+    """私有 provider 更新时同样禁止环境变量密钥与可见范围变更。"""
+    provider = SimpleNamespace(
+        owner_uid="user-a",
+        include_user_uid=False,
+        provider_type="openai",
+        enabled_models=[],
+        capabilities=["chat"],
+        provider_id="u-user-a-model",
+    )
+
+    async def existing_provider(db, provider_id, *, actor):
+        del db, provider_id, actor
+        return provider
+
+    monkeypatch.setattr("yuxi.models.providers.service.get_accessible_model_provider", existing_provider)
+
+    with pytest.raises(ValueError, match="api_key_env"):
+        await update_provider_config(
+            None,
+            "u-user-a-model",
+            {"api_key_env": "SECRET"},
+            "tester",
+            actor=ModelProviderActor(uid="user-a", is_admin=False),
+        )
+
+    with pytest.raises(ValueError, match="不可修改"):
+        await update_provider_config(
+            None,
+            "u-user-a-model",
+            {"visibility": "global"},
+            "tester",
+            actor=ModelProviderActor(uid="user-a", is_admin=False),
+        )
+
+
+@pytest.mark.asyncio
+async def test_update_private_provider_normalizes_blank_base_url_override(monkeypatch):
+    """私有 provider 更新时同样把空白覆盖值规范化为 null。"""
+    provider = SimpleNamespace(
+        owner_uid="user-a",
+        include_user_uid=False,
+        provider_type="openai",
+        enabled_models=[],
+        capabilities=["chat"],
+        provider_id="u-user-a-model",
+    )
+    writes = {}
+
+    async def existing_provider(db, provider_id, *, actor):
+        del db, provider_id, actor
+        return provider
+
+    async def public_addresses(hostname):
+        del hostname
+        return ["8.8.8.8"]
+
+    def allow_addresses(addresses):
+        del addresses
+        return None
+
+    async def fake_update(db, provider, data):
+        del db
+        writes["update"] = data
+        return provider
+
+    monkeypatch.setattr("yuxi.models.providers.service.get_accessible_model_provider", existing_provider)
+    monkeypatch.setattr("yuxi.models.providers.service.resolve_hostname_addresses", public_addresses)
+    monkeypatch.setattr("yuxi.models.providers.service.assert_no_blocked_address", allow_addresses)
+    monkeypatch.setattr("yuxi.models.providers.service.update_model_provider", fake_update)
+
+    await update_provider_config(
+        None,
+        "u-user-a-model",
+        {
+            "enabled_models": [
+                {
+                    "id": "private-chat",
+                    "type": "chat",
+                    "source": "manual",
+                    "base_url_override": "   ",
+                }
+            ]
+        },
+        "tester",
+        actor=ModelProviderActor(uid="user-a", is_admin=False),
+    )
+
+    assert writes["update"]["enabled_models"][0]["base_url_override"] is None
 
 
 @pytest.mark.parametrize(
@@ -287,6 +708,7 @@ def test_request_body_overrides_require_openai_chat_model(provider_type, model_t
 async def test_update_provider_config_rejects_provider_type_change_with_existing_overrides(monkeypatch):
     provider = SimpleNamespace(
         provider_id="openai-local",
+        owner_uid=None,
         provider_type="openai",
         capabilities=["chat"],
         enabled_models=[
@@ -298,18 +720,20 @@ async def test_update_provider_config_rejects_provider_type_change_with_existing
         ],
     )
 
-    async def fake_get_model_provider(db, provider_id):
+    async def fake_get_model_provider(db, provider_id, *, actor):
         del db
         return provider if provider_id == "openai-local" else None
 
     async def fail_update_model_provider(db, provider, data):
         pytest.fail("不应在非法 request_body_overrides 范围下写入 provider")
 
-    monkeypatch.setattr("yuxi.models.providers.service.get_model_provider", fake_get_model_provider)
+    monkeypatch.setattr("yuxi.models.providers.service.get_accessible_model_provider", fake_get_model_provider)
     monkeypatch.setattr("yuxi.models.providers.service.update_model_provider", fail_update_model_provider)
 
     with pytest.raises(ValueError, match="仅支持 OpenAI 兼容供应商"):
-        await update_provider_config(None, "openai-local", {"provider_type": "anthropic"}, "tester")
+        await update_provider_config(
+            None, "openai-local", {"provider_type": "anthropic"}, "tester", actor=_ACTOR
+        )
 
 
 def test_normalize_payload_accepts_anthropic_provider_type():
@@ -410,6 +834,76 @@ async def test_fetch_remote_models_loads_embedding_only_when_capability_enabled(
 
     assert calls == [("/models", "chat"), ("/embeddings/models", "embedding")]
     assert [model["type"] for model in models] == ["chat", "embedding"]
+
+
+def _private_remote_provider() -> SimpleNamespace:
+    return SimpleNamespace(
+        owner_uid="user-a",
+        base_url="https://example.com/v1",
+        api_key=None,
+        api_key_env=None,
+        headers_json={},
+        capabilities=["chat"],
+        models_endpoint="/models",
+        embedding_models_endpoint=None,
+        rerank_models_endpoint=None,
+    )
+
+
+@pytest.mark.asyncio
+async def test_fetch_remote_models_private_provider_uses_ssrf_guard_by_default(monkeypatch):
+    """私有 provider 默认通过 SSRF guard 连接远端模型端点。"""
+    captured = {}
+
+    class FakeAsyncClient:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+    async def fake_fetch(*args, **kwargs):
+        del args, kwargs
+        return []
+
+    monkeypatch.setattr("yuxi.models.providers.service.httpx.AsyncClient", FakeAsyncClient)
+    monkeypatch.setattr("yuxi.models.providers.service._fetch_models_from_endpoint", fake_fetch)
+    monkeypatch.delenv("YUXI_PRIVATE_MODEL_ALLOW_PRIVATE_NETWORK", raising=False)
+
+    await fetch_remote_models(_private_remote_provider())
+
+    assert isinstance(captured["transport"], SSRFGuardTransport)
+
+
+@pytest.mark.asyncio
+async def test_fetch_remote_models_private_provider_allows_private_network_when_enabled(monkeypatch):
+    """显式放行内网时不再挂 SSRF guard，与保存时校验语义一致。"""
+    captured = {}
+
+    class FakeAsyncClient:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+    async def fake_fetch(*args, **kwargs):
+        del args, kwargs
+        return []
+
+    monkeypatch.setattr("yuxi.models.providers.service.httpx.AsyncClient", FakeAsyncClient)
+    monkeypatch.setattr("yuxi.models.providers.service._fetch_models_from_endpoint", fake_fetch)
+    monkeypatch.setenv("YUXI_PRIVATE_MODEL_ALLOW_PRIVATE_NETWORK", "true")
+
+    await fetch_remote_models(_private_remote_provider())
+
+    assert "transport" not in captured
 
 
 def test_normalize_payload_rejects_ollama_provider_type():

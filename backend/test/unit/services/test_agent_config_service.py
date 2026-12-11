@@ -77,6 +77,57 @@ async def test_prepare_agent_config_write_does_not_load_resources_for_unrelated_
 
 
 @pytest.mark.asyncio
+async def test_prepare_agent_config_write_rejects_other_users_private_model(monkeypatch):
+    """智能体配置不能引用当前用户无权使用的私有模型。"""
+    monkeypatch.setattr(
+        agent_config_service.model_cache,
+        "get_model_info",
+        lambda _spec: SimpleNamespace(model_type="chat", owner_uid="user-a"),
+    )
+
+    with pytest.raises(ValueError, match="无权使用的私有模型"):
+        await agent_config_service.prepare_agent_config_write(
+            {"context": {"model": "u-user-a-model:private-chat"}},
+            context_schema=BaseContext,
+            db=object(),
+            user=SimpleNamespace(role="user", uid="user-b"),
+        )
+
+
+@pytest.mark.asyncio
+async def test_prepare_agent_config_write_allows_own_private_model(monkeypatch):
+    """所有者自己的私有模型可以写入智能体配置。"""
+    monkeypatch.setattr(
+        agent_config_service.model_cache,
+        "get_model_info",
+        lambda _spec: SimpleNamespace(model_type="chat", owner_uid="user-a"),
+    )
+
+    config, _resource_access = await agent_config_service.prepare_agent_config_write(
+        {"context": {"model": "u-user-a-model:private-chat"}},
+        context_schema=BaseContext,
+        db=object(),
+        user=SimpleNamespace(role="user", uid="user-a"),
+    )
+
+    assert config["context"]["model"] == "u-user-a-model:private-chat"
+
+
+@pytest.mark.asyncio
+async def test_prepare_agent_config_write_rejects_unknown_model(monkeypatch):
+    """缓存未命中时不能确认模型归属，Agent 配置 fail-closed。"""
+    monkeypatch.setattr(agent_config_service.model_cache, "get_model_info", lambda _spec: None)
+
+    with pytest.raises(ValueError, match="不存在或不可用"):
+        await agent_config_service.prepare_agent_config_write(
+            {"context": {"model": "missing:model"}},
+            context_schema=BaseContext,
+            db=object(),
+            user=SimpleNamespace(role="user", uid="user-a"),
+        )
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("subagents", [[], ["undeclared-subagent"]])
 @pytest.mark.parametrize("selection", [[], "all"])
 async def test_prepare_agent_config_write_does_not_load_resources_for_strategy_switch(

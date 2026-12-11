@@ -21,6 +21,7 @@ import {
 
 import { modelProviderApi } from '@/apis/system_api'
 import { useConfigStore } from '@/stores/config'
+import { useUserStore } from '@/stores/user'
 import { modelAvatars } from '@/utils/modelIcon'
 import {
   formatModelPriceDisplay,
@@ -33,6 +34,7 @@ import InfoCard from '@/components/shared/InfoCard.vue'
 import ExtensionCardGrid from '@/components/extensions/ExtensionCardGrid.vue'
 
 const configStore = useConfigStore()
+const userStore = useUserStore()
 const loading = ref(false)
 const remoteLoading = ref(false)
 const saving = ref(false)
@@ -76,9 +78,11 @@ const providerForm = reactive({
   capabilities: ['chat'],
   is_enabled: true,
   include_user_uid: false,
+  visibility: 'global',
   headers_text: '{}',
   extra_text: '{}'
 })
+const isPrivateProvider = computed(() => providerForm.visibility === 'private')
 // 启用状态由标题栏独立保存，不计入其他字段的未保存判断。
 const hasUnsavedProviderFields = computed(
   () => JSON.stringify({ ...providerForm, is_enabled: null }) !== originalProviderFields.value
@@ -279,6 +283,9 @@ const editingModelTypeOptions = computed(() => {
   const types = Array.isArray(caps) && caps.length ? caps : ['chat', 'embedding', 'rerank']
   return types.map((c) => ({ value: c, label: c }))
 })
+const isPrivateModelProvider = computed(
+  () => currentProviderForModels.value?.visibility === 'private'
+)
 
 const parseJsonObject = (text, label) => {
   let parsed
@@ -320,6 +327,7 @@ function getProviderInfo(provider) {
   return [
     { label: 'Base URL', value: provider.base_url || '-' },
     { label: '能力', value: provider.capabilities?.join(', ') || 'chat' },
+    { label: '可见范围', value: provider.visibility === 'private' ? '仅自己' : '全局' },
     { label: '请求用户 ID', value: getUserUidHeaderDisplay(provider) }
   ]
 }
@@ -348,6 +356,7 @@ const openCreateProviderModal = () => {
     capabilities: ['chat'],
     is_enabled: true,
     include_user_uid: false,
+    visibility: userStore.isAdmin ? 'global' : 'private',
     headers_text: '{}',
     extra_text: '{}'
   })
@@ -373,6 +382,7 @@ const openEditProviderModal = (provider) => {
     capabilities: provider.capabilities?.length ? provider.capabilities : ['chat'],
     is_enabled: provider.is_enabled !== false,
     include_user_uid: provider.include_user_uid === true,
+    visibility: provider.visibility === 'private' ? 'private' : 'global',
     headers_text: formatJsonText(provider.headers_json),
     extra_text: formatJsonText(provider.extra_json)
   })
@@ -380,25 +390,44 @@ const openEditProviderModal = (provider) => {
   showProviderModal.value = true
 }
 
-const buildProviderPayload = () => ({
-  provider_id: providerForm.provider_id || undefined,
-  display_name: providerForm.display_name,
-  provider_type: providerForm.provider_type,
-  default_protocol: null,
-  base_url: providerForm.base_url,
-  embedding_base_url: providerForm.embedding_base_url || null,
-  rerank_base_url: providerForm.rerank_base_url || null,
-  models_endpoint: providerForm.models_endpoint || null,
-  embedding_models_endpoint: providerForm.embedding_models_endpoint || null,
-  rerank_models_endpoint: providerForm.rerank_models_endpoint || null,
-  api_key_env: providerForm.api_key_env || null,
-  api_key: providerForm.api_key || null,
-  capabilities: providerForm.capabilities,
-  is_enabled: providerForm.is_enabled,
-  include_user_uid: providerForm.provider_type !== 'gemini' && providerForm.include_user_uid,
-  headers_json: parseJsonObject(providerForm.headers_text, '请求头'),
-  extra_json: parseJsonObject(providerForm.extra_text, '扩展配置')
-})
+const buildProviderPayload = () => {
+  const privateProvider = isPrivateProvider.value
+  return {
+    ...(privateProvider ? {} : { provider_id: providerForm.provider_id || undefined }),
+    visibility: privateProvider ? 'private' : 'global',
+    display_name: providerForm.display_name,
+    provider_type: providerForm.provider_type,
+    default_protocol: null,
+    base_url: providerForm.base_url,
+    embedding_base_url: privateProvider ? null : providerForm.embedding_base_url || null,
+    rerank_base_url: privateProvider ? null : providerForm.rerank_base_url || null,
+    models_endpoint: providerForm.models_endpoint || null,
+    embedding_models_endpoint: privateProvider
+      ? null
+      : providerForm.embedding_models_endpoint || null,
+    rerank_models_endpoint: privateProvider ? null : providerForm.rerank_models_endpoint || null,
+    api_key_env: privateProvider ? null : providerForm.api_key_env || null,
+    api_key: providerForm.api_key || null,
+    capabilities: privateProvider ? ['chat'] : providerForm.capabilities,
+    is_enabled: providerForm.is_enabled,
+    include_user_uid: providerForm.provider_type !== 'gemini' && providerForm.include_user_uid,
+    headers_json: parseJsonObject(providerForm.headers_text, '请求头'),
+    extra_json: parseJsonObject(providerForm.extra_text, '扩展配置')
+  }
+}
+
+const handleVisibilityChange = (checked) => {
+  providerForm.visibility = checked ? 'private' : 'global'
+  if (checked) {
+    providerForm.provider_id = ''
+    providerForm.api_key_env = ''
+    providerForm.capabilities = ['chat']
+    providerForm.embedding_base_url = ''
+    providerForm.rerank_base_url = ''
+    providerForm.embedding_models_endpoint = ''
+    providerForm.rerank_models_endpoint = ''
+  }
+}
 
 const createProvider = async () => {
   saving.value = true
@@ -779,7 +808,7 @@ defineExpose({
         </a-button>
         <a-button type="primary" class="lucide-icon-btn" @click="openCreateProviderModal">
           <Plus :size="14" />
-          新增供应商
+          {{ userStore.isAdmin ? '新增供应商' : '新增我的模型' }}
         </a-button>
       </template>
     </PageShoulder>
@@ -790,7 +819,13 @@ defineExpose({
     >
       <a-empty
         :image="false"
-        :description="searchQuery ? '无匹配供应商' : '暂无供应商，点击上方按钮新增'"
+        :description="
+          searchQuery
+            ? '无匹配供应商'
+            : userStore.isAdmin
+              ? '暂无供应商，点击上方按钮新增'
+              : '暂无自己的模型，点击上方按钮新增'
+        "
       />
     </div>
 
@@ -823,6 +858,18 @@ defineExpose({
               <img :src="getProviderAvatar(provider).icon" alt="" />
             </span>
           </template>
+          <template #status>
+            <span
+              v-if="provider.visibility === 'private'"
+              class="card-status-tag card-status-tag--info"
+              >仅自己</span
+            >
+            <span
+              v-if="provider.credential_status === 'warning'"
+              class="card-status-tag card-status-tag--warning"
+              >凭证缺失</span
+            >
+          </template>
           <template #footer>
             <button class="view-models-btn" type="button" @click.stop="openModelsModal(provider)">
               <Settings2 :size="14" />
@@ -844,7 +891,11 @@ defineExpose({
           :key="provider.provider_id"
           variant="mini"
           :title="provider.display_name"
-          :description="provider.provider_id"
+          :description="
+            provider.visibility === 'private'
+              ? `${provider.provider_id} · 仅自己`
+              : provider.provider_id
+          "
           @click="openEditProviderModal(provider)"
         >
           <template #icon>
@@ -875,7 +926,13 @@ defineExpose({
     >
       <template #title>
         <div class="provider-modal-titlebar">
-          <span>{{ editingProviderId ? '编辑供应商' : '新增供应商' }}</span>
+          <span>{{
+            editingProviderId
+              ? '编辑供应商'
+              : userStore.isAdmin
+                ? '新增供应商'
+                : '新增我的模型'
+          }}</span>
           <div class="provider-modal-status">
             <span>启用</span>
             <a-switch
@@ -915,7 +972,7 @@ defineExpose({
       </template>
       <div class="modal-form" autocomplete="off" :inert="saving">
         <div class="form-row">
-          <label class="form-label">
+          <label v-if="!isPrivateProvider" class="form-label">
             <span>Provider ID</span>
             <a-input
               v-model:value="providerForm.provider_id"
@@ -923,6 +980,10 @@ defineExpose({
               placeholder="my-provider"
               autocomplete="off"
             />
+          </label>
+          <label v-else class="form-label">
+            <span>模型标识</span>
+            <a-input value="由系统自动生成" disabled />
           </label>
           <label class="form-label">
             <span>展示名称</span>
@@ -932,6 +993,27 @@ defineExpose({
               autocomplete="off"
             />
           </label>
+        </div>
+
+        <div class="form-row">
+          <label class="form-label">
+            <span>可见范围</span>
+            <a-switch
+              :checked="isPrivateProvider"
+              :disabled="!!editingProviderId || !userStore.isAdmin"
+              checked-children="仅自己"
+              un-checked-children="全局"
+              :aria-label="isPrivateProvider ? '仅自己可见' : '全局可见'"
+              @change="handleVisibilityChange"
+            />
+          </label>
+          <p class="form-help">
+            {{
+              isPrivateProvider
+                ? '该模型仅你自己可见，可在对话、智能体和定时任务中使用。'
+                : '该模型对所有用户可见。'
+            }}
+          </p>
         </div>
 
         <div class="form-row">
@@ -958,7 +1040,7 @@ defineExpose({
         </div>
 
         <div class="form-row">
-          <label class="form-label">
+          <label v-if="!isPrivateProvider" class="form-label">
             <span>API Key Env</span>
             <a-input
               v-model:value="providerForm.api_key_env"
@@ -995,7 +1077,7 @@ defineExpose({
           </label>
         </div>
 
-        <template v-if="providerForm.capabilities.includes('embedding')">
+        <template v-if="!isPrivateProvider && providerForm.capabilities.includes('embedding')">
           <div class="form-row">
             <label class="form-label">
               <span>Embedding Base URL</span>
@@ -1014,7 +1096,7 @@ defineExpose({
           </div>
         </template>
 
-        <template v-if="providerForm.capabilities.includes('rerank')">
+        <template v-if="!isPrivateProvider && providerForm.capabilities.includes('rerank')">
           <div class="form-row">
             <label class="form-label">
               <span>Rerank Base URL</span>
@@ -1035,7 +1117,11 @@ defineExpose({
 
         <label class="form-label full-width">
           <span>能力</span>
-          <a-select v-model:value="providerForm.capabilities" mode="multiple">
+          <a-select
+            v-model:value="providerForm.capabilities"
+            mode="multiple"
+            :disabled="isPrivateProvider"
+          >
             <a-select-option value="chat">chat</a-select-option>
             <a-select-option value="embedding">embedding</a-select-option>
             <a-select-option value="rerank">rerank</a-select-option>
@@ -1363,7 +1449,7 @@ defineExpose({
             <span>协议覆盖</span>
             <a-input v-model:value="editingModel.protocol_override" placeholder="可选" />
           </label>
-          <label class="form-label">
+          <label v-if="!isPrivateModelProvider" class="form-label">
             <span>Base URL 覆盖</span>
             <a-input v-model:value="editingModel.base_url_override" placeholder="可选" />
           </label>

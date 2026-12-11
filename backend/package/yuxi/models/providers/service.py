@@ -1,24 +1,35 @@
 # ruff: noqa: E501
 
 import asyncio
+import hashlib
 import json
 import os
 import re
+import uuid
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from yuxi.knowledge.utils.url_fetcher import (
+    SSRFGuardTransport,
+    assert_no_blocked_address,
+    resolve_hostname_addresses,
+)
 from yuxi.models.providers.builtin import BUILTIN_PROVIDERS
 from yuxi.models.providers.cache import USER_UID_SIGNATURE_SECRET_ENV
 from yuxi.models.providers.repository import (
+    ModelProviderActor,
     create_model_provider,
     delete_model_provider,
+    get_accessible_model_provider,
     get_model_provider,
     list_model_providers,
     update_model_provider,
 )
 from yuxi.storage.postgres.models_business import ModelProvider
+from yuxi.utils import logger
 
 VALID_MODEL_TYPES = {"chat", "embedding", "rerank"}
 VALID_MODEL_SOURCES = {"manual", "remote"}
@@ -32,6 +43,8 @@ ALLOWED_EXTRA_BODY_FIELDS = {
     "thinking_budget",
 }
 _PROVIDER_ID_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{1,99}$")
+_PRIVATE_PROVIDER_PREFIX = "u-"
+_PRIVATE_NETWORK_ENV = "YUXI_PRIVATE_MODEL_ALLOW_PRIVATE_NETWORK"
 
 
 def _normalize_list(value: Any) -> list:
@@ -45,6 +58,98 @@ def _normalize_dict(value: Any) -> dict:
 def _validate_provider_id(provider_id: str) -> None:
     if not _PROVIDER_ID_RE.match(provider_id):
         raise ValueError("provider_id 只能包含字母、数字、下划线和中划线，长度 2-100")
+
+
+def _private_network_allowed() -> bool:
+    """内网模型网关需显式放行；默认阻止私有模型指向非公网地址。"""
+    return os.getenv(_PRIVATE_NETWORK_ENV, "").strip().lower() in {"1", "true", "yes"}
+
+
+def _private_provider_slug(display_name: str) -> str:
+    slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", (display_name or "").strip().lower()).strip("-")[:40]
+    return slug or "model"
+
+
+async def _generate_private_provider_id(db: AsyncSession, owner_uid: str, display_name: str) -> str:
+    """为私有供应商生成全局唯一且可读的标识。"""
+    digest = hashlib.sha256(owner_uid.encode("utf-8")).hexdigest()[:8]
+    base = f"{_PRIVATE_PROVIDER_PREFIX}{digest}-{_private_provider_slug(display_name)}"
+    candidate = base
+    for _ in range(5):
+        if await get_model_provider(db, candidate) is None:
+            return candidate
+        candidate = f"{base}-{uuid.uuid4().hex[:6]}"
+    raise ValueError("无法生成唯一的私有模型标识")
+
+
+async def _validate_private_endpoint(url: str, *, field: str) -> None:
+    """私有模型地址只接受 http/https；默认拒绝非公网解析结果。"""
+    parsed = urlparse((url or "").strip())
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError(f"{field} 必须是 http/https 地址")
+    if _private_network_allowed():
+        return
+    try:
+        addresses = await resolve_hostname_addresses(parsed.hostname)
+        assert_no_blocked_address(addresses)
+    except ValueError as exc:
+        # 不记录解析出的私网地址，避免把用户私有端点写入日志。
+        logger.warning(f"私有模型地址校验失败: {field}: {type(exc).__name__}")
+        raise ValueError(
+            f"{field} 不允许指向内网、回环或云元数据地址；"
+            f"内网部署可设置 {_PRIVATE_NETWORK_ENV}=true 放行"
+        ) from exc
+
+
+def _validate_private_provider_fields(payload: dict[str, Any], *, partial: bool = False) -> None:
+    """私有供应商只支持 chat，并禁止借配置探测服务器环境变量。"""
+    if "api_key_env" in payload and payload["api_key_env"]:
+        raise ValueError("私有模型不允许配置 api_key_env，请直接填写 API Key")
+    if "is_builtin" in payload and payload["is_builtin"]:
+        raise ValueError("私有模型不能标记为内置")
+    if "capabilities" in payload:
+        capabilities = set(payload.get("capabilities") or [])
+        if not capabilities:
+            payload["capabilities"] = ["chat"]
+        elif capabilities != {"chat"}:
+            raise ValueError("私有模型仅支持 chat 能力")
+    elif not partial:
+        payload["capabilities"] = ["chat"]
+    for endpoint_field in (
+        "embedding_base_url",
+        "rerank_base_url",
+        "embedding_models_endpoint",
+        "rerank_models_endpoint",
+    ):
+        if payload.get(endpoint_field):
+            raise ValueError(f"私有模型仅支持 chat，不能配置 {endpoint_field}")
+    models = payload.get("enabled_models")
+    if models is not None and not isinstance(models, list):
+        raise ValueError("enabled_models 必须是对象列表")
+    for model in models or []:
+        if not isinstance(model, dict):
+            raise ValueError("模型配置必须是对象列表")
+        if model.get("type") != "chat":
+            raise ValueError(f"私有模型仅支持 chat 模型: {model.get('id')}")
+
+
+async def _validate_private_model_overrides(payload: dict[str, Any]) -> None:
+    """私有模型的 base_url_override 同样必须通过公网地址校验。"""
+    for model in payload.get("enabled_models") or []:
+        if not isinstance(model, dict):
+            continue
+        raw_override = model.get("base_url_override")
+        if raw_override is not None and not isinstance(raw_override, str):
+            raise ValueError(f"模型 {model.get('id')} 的 base_url_override 必须是字符串")
+        override = raw_override.strip() if raw_override is not None else ""
+        if raw_override is not None and not override:
+            # 空白覆盖值不能落成空格串，否则运行时会被当作有效 base_url。
+            model["base_url_override"] = None
+            continue
+        if override:
+            await _validate_private_endpoint(
+                override, field=f"模型 {model.get('id')} 的 base_url_override"
+            )
 
 
 def _normalize_include_user_uid(value: Any) -> bool:
@@ -338,9 +443,44 @@ def _validate_user_uid_header(provider_type: str, include_user_uid: bool) -> Non
         )
 
 
-async def create_provider_config(db: AsyncSession, data: dict[str, Any], username: str) -> ModelProvider:
-    """创建独立模型供应商配置。"""
+async def create_provider_config(
+    db: AsyncSession,
+    data: dict[str, Any],
+    username: str,
+    *,
+    owner_uid: str | None = None,
+) -> ModelProvider:
+    """创建独立模型供应商配置；owner_uid 非空表示仅该用户可见的私有模型。"""
+    if owner_uid is not None:
+        data = dict(data)
+        data.pop("provider_id", None)
+        data.pop("visibility", None)
+        _validate_private_provider_fields(data)
+        await _validate_private_model_overrides(data)
+        if data.get("base_url"):
+            await _validate_private_endpoint(str(data["base_url"]), field="base_url")
+        models_endpoint = str(data.get("models_endpoint") or "").strip()
+        if models_endpoint.startswith(("http://", "https://")):
+            await _validate_private_endpoint(models_endpoint, field="models_endpoint")
+        data["provider_id"] = await _generate_private_provider_id(
+            db, owner_uid, str(data.get("display_name") or "")
+        )
     payload = _normalize_payload(data)
+    if owner_uid is not None:
+        payload["owner_uid"] = owner_uid
+        payload["is_builtin"] = False
+        payload["api_key_env"] = None
+        payload["capabilities"] = ["chat"]
+        for endpoint_field in (
+            "embedding_base_url",
+            "rerank_base_url",
+            "embedding_models_endpoint",
+            "rerank_models_endpoint",
+        ):
+            payload[endpoint_field] = None
+    else:
+        if payload["provider_id"].startswith(_PRIVATE_PROVIDER_PREFIX):
+            raise ValueError("全局模型标识不能使用 u- 前缀")
     if await get_model_provider(db, payload["provider_id"]):
         raise ValueError(f"供应商 {payload['provider_id']} 已存在")
     _validate_user_uid_header(payload["provider_type"], payload["include_user_uid"])
@@ -354,11 +494,27 @@ async def update_provider_config(
     provider_id: str,
     data: dict[str, Any],
     username: str,
+    *,
+    actor: ModelProviderActor,
 ) -> ModelProvider | None:
-    """更新独立模型供应商配置。"""
-    provider = await get_model_provider(db, provider_id)
+    """更新当前访问者可见的独立模型供应商配置。"""
+    provider = await get_accessible_model_provider(db, provider_id, actor=actor)
     if provider is None:
         return None
+    data = dict(data)
+    if "visibility" in data:
+        expected = "private" if provider.owner_uid else "global"
+        if data["visibility"] != expected:
+            raise ValueError("模型可见范围创建后不可修改")
+        data.pop("visibility", None)
+    if provider.owner_uid is not None:
+        _validate_private_provider_fields(data, partial=True)
+        await _validate_private_model_overrides(data)
+        if data.get("base_url"):
+            await _validate_private_endpoint(str(data["base_url"]), field="base_url")
+        models_endpoint = str(data.get("models_endpoint") or "").strip()
+        if models_endpoint.startswith(("http://", "https://")):
+            await _validate_private_endpoint(models_endpoint, field="models_endpoint")
     payload = _normalize_payload(data, partial=True)
     # partial 更新时仅传 enabled_models，结合 DB 中现有 capabilities 校验
     if "enabled_models" in payload and "capabilities" not in payload:
@@ -375,12 +531,14 @@ async def update_provider_config(
         payload.get("include_user_uid", provider.include_user_uid),
     )
     payload["updated_by"] = username
+    if provider.owner_uid is not None:
+        payload["api_key_env"] = None
     return await update_model_provider(db, provider, payload)
 
 
-async def delete_provider_config(db: AsyncSession, provider_id: str) -> bool:
-    """删除独立模型供应商配置。"""
-    provider = await get_model_provider(db, provider_id)
+async def delete_provider_config(db: AsyncSession, provider_id: str, *, actor: ModelProviderActor) -> bool:
+    """删除当前访问者可见的独立模型供应商配置。"""
+    provider = await get_accessible_model_provider(db, provider_id, actor=actor)
     if provider is None:
         return False
     await delete_model_provider(db, provider)
@@ -437,7 +595,10 @@ async def fetch_remote_models(provider: ModelProvider) -> list[dict[str, Any]]:
 
     seen_ids: set[tuple[str, str]] = set()
     models: list[dict[str, Any]] = []
-    async with httpx.AsyncClient(timeout=40.0) as client:
+    client_kwargs: dict[str, Any] = {"timeout": 40.0}
+    if getattr(provider, "owner_uid", None) is not None and not _private_network_allowed():
+        client_kwargs["transport"] = SSRFGuardTransport()
+    async with httpx.AsyncClient(**client_kwargs) as client:
         results = await asyncio.gather(
             *[
                 _fetch_models_from_endpoint(client, provider, headers, endpoint, model_type)
@@ -454,13 +615,15 @@ async def fetch_remote_models(provider: ModelProvider) -> list[dict[str, Any]]:
     return models
 
 
-async def test_model_status_by_spec(spec: str) -> dict:
-    """根据 spec 测试模型连接状态。"""
+async def test_model_status_by_spec(spec: str, *, uid: str | None = None) -> dict:
+    """根据 spec 测试模型连接状态；私有模型仅所有者可测试。"""
     from yuxi.models.providers.cache import model_cache
 
     info = model_cache.get_model_info(spec)
     if not info:
         return {"spec": spec, "status": "error", "message": f"未找到模型: {spec}"}
+    if info.owner_uid is not None and info.owner_uid != uid:
+        return {"spec": spec, "status": "error", "message": "无权测试该模型"}
 
     try:
         if info.model_type == "embedding":

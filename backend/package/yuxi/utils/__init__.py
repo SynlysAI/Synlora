@@ -12,5 +12,5 @@ def get_docker_safe_url(base_url):
         # 替换所有可能的本地地址形式
         base_url = base_url.replace("http://localhost", "http://host.docker.internal")
         base_url = base_url.replace("http://127.0.0.1", "http://host.docker.internal")
-        logger.info(f"Running in docker, using {base_url} as base url")
+        logger.info("Running in docker, using docker-safe base url")
     return base_url

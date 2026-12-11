@@ -806,6 +806,13 @@ class ModelProvider(Base):
     is_enabled = Column(Boolean, nullable=False, default=True, index=True, comment="供应商是否启用")
     is_builtin = Column(Boolean, nullable=False, default=False, comment="是否内置")
     include_user_uid = Column(Boolean, nullable=False, default=False, comment="聊天模型请求是否注入带签名的用户 UID 头")
+    owner_uid = Column(
+        String(64),
+        ForeignKey("users.uid", ondelete="CASCADE", name="fk_model_providers_owner_uid_users"),
+        nullable=True,
+        index=True,
+        comment="私有模型所有者 UID；NULL 表示全局模型",
+    )
 
     created_by = Column(String(100), nullable=True)
     updated_by = Column(String(100), nullable=True)
@@ -834,6 +841,8 @@ class ModelProvider(Base):
             "is_enabled": bool(self.is_enabled),
             "is_builtin": bool(self.is_builtin),
             "include_user_uid": bool(self.include_user_uid),
+            "owner_uid": self.owner_uid,
+            "visibility": "private" if self.owner_uid else "global",
             "created_by": self.created_by,
             "updated_by": self.updated_by,
             "created_at": format_utc_datetime(self.created_at),

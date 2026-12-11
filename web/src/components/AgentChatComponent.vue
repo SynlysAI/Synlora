@@ -308,6 +308,7 @@
                       <div class="input-model-selector">
                         <ModelSelectorComponent
                           upward
+                          include-private
                           :model_spec="currentModelSpec"
                           size="nano"
                           display-name="mini"

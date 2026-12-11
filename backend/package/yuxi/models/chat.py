@@ -15,7 +15,12 @@ from langchain_openai import ChatOpenAI
 from pydantic import Field, SecretStr
 
 from yuxi import get_version
-from yuxi.models.providers.cache import USER_UID_SIGNATURE_SECRET_ENV, ModelInfo, model_cache
+from yuxi.models.providers.cache import (
+    USER_UID_SIGNATURE_SECRET_ENV,
+    ModelInfo,
+    model_cache,
+    redact_model_spec_for_log,
+)
 from yuxi.utils import get_docker_safe_url, logger
 
 USER_UID_HEADER = "x-yuxi-uid"
@@ -57,7 +62,10 @@ def load_chat_model(
         "yuxi_model_spec": info.spec,
     }
 
-    logger.debug(f"Loading model {fully_specified_name} with provider_type={info.provider_type}")
+    logger.debug(
+        f"Loading model {redact_model_spec_for_log(fully_specified_name or '')} "
+        f"with provider_type={info.provider_type}"
+    )
 
     if info.provider_type == "anthropic":
         return ChatAnthropicAdapter(
@@ -215,7 +223,10 @@ class LangChainChatAdapter:
             response = await self.model.ainvoke(messages)
             return GeneralResponse(response.text)
         except Exception as e:
-            err = f"Error calling model: {e}, URL: {self.base_url}, Model: {self.model_name}"
+            if isinstance(self.info, dict) and self.info.get("owner_uid") is not None:
+                err = "Error calling private model"
+            else:
+                err = f"Error calling model: {e}, URL: {self.base_url}, Model: {self.model_name}"
             logger.error(err)
             raise Exception(err)
 
@@ -237,7 +248,9 @@ def select_model(model_spec: str, **kwargs) -> LangChainChatAdapter:
 
     info = _require_chat_model_info(model_spec)
 
-    logger.info(f"Selecting model: {model_spec} (provider_type={info.provider_type})")
+    logger.info(
+        f"Selecting model: {redact_model_spec_for_log(model_spec)} (provider_type={info.provider_type})"
+    )
 
     model = load_chat_model(
         model_spec,
@@ -247,7 +260,11 @@ def select_model(model_spec: str, **kwargs) -> LangChainChatAdapter:
         model,
         model_name=info.model_id,
         base_url=info.base_url,
-        info={"provider_type": info.provider_type, "provider_id": info.provider_id},
+        info={
+            "provider_type": info.provider_type,
+            "provider_id": info.provider_id,
+            "owner_uid": info.owner_uid,
+        },
     )
 
 
@@ -256,7 +273,7 @@ def _require_chat_model_info(spec: str) -> ModelInfo:
     info = model_cache.get_model_info(spec)
     if not info:
         all_specs = model_cache.get_all_specs("chat")
-        available_ids = [item.spec for item in all_specs[:10]]
+        available_ids = [item.spec for item in all_specs if item.owner_uid is None][:10]
         raise ValueError(f"未找到模型: '{spec}'。可用聊天模型 ({len(all_specs)}): {available_ids}")
     if info.model_type != "chat":
         raise ValueError(f"Model {spec} is not a chat model (type={info.model_type})")
