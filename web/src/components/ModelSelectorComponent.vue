@@ -60,6 +60,7 @@
     </template>
     <template #search-suffix>
       <button
+        v-if="userStore.isAdmin"
         type="button"
         :disabled="props.disabled || state.refreshingCache || loadingV2Models"
         :title="state.refreshingCache ? '刷新中...' : '刷新模型'"
@@ -91,6 +92,7 @@
       >
         <div class="model-provider-title" :title="providerId">
           {{ getProviderDisplayName(providerId, providerData) }}
+          <span v-if="providerData.is_private" class="model-private-badge">私有</span>
         </div>
         <button
           v-for="model in providerData.models"
@@ -105,6 +107,7 @@
             <span v-if="modelType === 'embedding' && model.dimension" class="model-dimension"
               >({{ model.dimension }})</span
             >
+            <span v-if="model.is_private" class="model-private-badge">私有</span>
           </span>
           <span class="model-option-signals">
             <span
@@ -139,22 +142,16 @@
     </template>
     <template #footer>
       <div
-        v-if="
-          modelType === 'chat' &&
-          !modelMetadataNoticeDismissed &&
-          (userStore.isAdmin || hasModelMetadata)
-        "
+        v-if="modelType === 'chat' && !modelMetadataNoticeDismissed"
         class="model-metadata-source"
       >
         <div class="model-metadata-source-content">
-          <template v-if="userStore.isAdmin">
-            没有合适的模型？
-            <RouterLink :to="{ path: '/agent-manage', query: { tab: 'providers' } }" @click.stop>
-              配置模型
-            </RouterLink>
-          </template>
+          没有合适的模型？
+          <RouterLink :to="{ path: '/agent-manage', query: { tab: 'providers' } }" @click.stop>
+            {{ userStore.isAdmin ? '配置模型' : '配置我的模型' }}
+          </RouterLink>
           <template v-if="hasModelMetadata">
-            <span v-if="userStore.isAdmin">。 </span>
+            <span>。 </span>
             部分信息（价格、能力等）来自
             <a href="https://models.dev" target="_blank" rel="noreferrer" @click.stop>models.dev</a>
             填补。仅供参考，可能和官网有偏差。
@@ -217,6 +214,10 @@ const props = defineProps({
     type: String,
     default: 'full',
     validator: (value) => ['full', 'short', 'mini'].includes(value)
+  },
+  includePrivate: {
+    type: Boolean,
+    default: false
   }
 })
 
@@ -291,7 +292,9 @@ const fetchV2Models = async () => {
   modelsError.value = ''
   fetchV2ModelsPromise = (async () => {
     try {
-      const response = await modelProviderApi.getV2Models(props.modelType)
+      const response = await modelProviderApi.getV2Models(props.modelType, {
+        includePrivate: props.includePrivate
+      })
       if (!response.success) throw new Error('模型目录请求失败')
       v2Models.value = response.data || {}
       if (props.modelType === 'embedding') {
@@ -603,6 +606,19 @@ const handleClear = () => {
   border-radius: 4px;
   color: var(--gray-600);
   background: var(--gray-100);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.model-private-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 17px;
+  margin-left: 6px;
+  padding: 0 5px;
+  border-radius: 4px;
+  color: var(--main-700);
+  background: var(--main-50);
   font-size: 10px;
   font-weight: 600;
 }

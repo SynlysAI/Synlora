@@ -23,7 +23,7 @@ from yuxi.utils import logger
 from yuxi.utils.singleton import SingletonMeta
 
 AGENT_RUN_TERMINAL_STATUS_SQL = ", ".join(f"'{status}'" for status in AGENT_RUN_TERMINAL_STATUSES)
-BUSINESS_SCHEMA_VERSION = 14
+BUSINESS_SCHEMA_VERSION = 15
 KNOWLEDGE_SCHEMA_VERSION = 2
 SCHEMA_VERSION_TABLE = "yuxi_schema_migrations"
 AGENT_RUN_LEASE_SCHEMA_STATEMENTS = (
@@ -430,6 +430,24 @@ RUNTIME_SCOPE_SCHEMA_STATEMENTS = (
     END $$
     """,
 )
+MODEL_PROVIDER_OWNER_SCHEMA_STATEMENTS = (
+    "ALTER TABLE IF EXISTS model_providers ADD COLUMN IF NOT EXISTS owner_uid VARCHAR(64)",
+    "CREATE INDEX IF NOT EXISTS ix_model_providers_owner_uid ON model_providers(owner_uid)",
+    """
+    DO $$
+    BEGIN
+        IF NOT EXISTS (
+            SELECT 1 FROM pg_constraint
+            WHERE conname = 'fk_model_providers_owner_uid_users'
+              AND conrelid = 'model_providers'::regclass
+        ) THEN
+            ALTER TABLE model_providers
+            ADD CONSTRAINT fk_model_providers_owner_uid_users
+            FOREIGN KEY (owner_uid) REFERENCES users(uid) ON DELETE CASCADE;
+        END IF;
+    END $$
+    """,
+)
 
 
 class PostgresManager(metaclass=SingletonMeta):
@@ -620,7 +638,7 @@ class PostgresManager(metaclass=SingletonMeta):
             )
 
     async def upgrade_plane_compat_schema(self) -> None:
-        """创建 Plane 兼容层表并原子记录 business 当前版本。"""
+        """创建 Plane 兼容层表并原子记录 business v14。"""
         self._check_initialized()
         async with self.async_engine.begin() as conn:
             version = await conn.scalar(
@@ -628,7 +646,7 @@ class PostgresManager(metaclass=SingletonMeta):
             )
             if version == BUSINESS_SCHEMA_VERSION:
                 return
-            if version not in (None, 9, 10, 11, 12, 13):
+            if version not in (None, 9, 10, 11, 12, 13, 14):
                 raise RuntimeError(f"Unsupported business schema version: {version}")
             for statement in PLANE_COMPAT_SCHEMA_STATEMENTS:
                 await conn.execute(text(statement))
@@ -637,6 +655,29 @@ class PostgresManager(metaclass=SingletonMeta):
             for statement in PLANE_RWS_SCHEMA_STATEMENTS:
                 await conn.execute(text(statement))
             for statement in PLANE_ARTIFACT_DELIVERY_SCHEMA_STATEMENTS:
+                await conn.execute(text(statement))
+            await conn.execute(
+                text(f"""
+                    INSERT INTO {SCHEMA_VERSION_TABLE} (domain, version, applied_at)
+                    VALUES ('business', 14, CURRENT_TIMESTAMP)
+                    ON CONFLICT (domain) DO UPDATE
+                    SET version = 14, applied_at = EXCLUDED.applied_at
+                """)
+            )
+
+    async def upgrade_model_provider_owner_schema(self) -> None:
+        """为模型供应商补私有归属列并原子记录 business 当前版本。"""
+        self._check_initialized()
+        async with self.async_engine.begin() as conn:
+            version = await conn.scalar(
+                text(f"SELECT version FROM {SCHEMA_VERSION_TABLE} WHERE domain = 'business' FOR UPDATE")
+            )
+            if version == BUSINESS_SCHEMA_VERSION:
+                return
+            # Plane 兼容层迁移必须先收敛到 v14；这里只接受 v14 与全新安装。
+            if version not in (None, 14):
+                raise RuntimeError(f"Unsupported business schema version: {version}")
+            for statement in MODEL_PROVIDER_OWNER_SCHEMA_STATEMENTS:
                 await conn.execute(text(statement))
             await conn.execute(
                 text(f"""
@@ -1294,6 +1335,7 @@ class PostgresManager(metaclass=SingletonMeta):
                 is_enabled BOOLEAN NOT NULL DEFAULT TRUE,
                 is_builtin BOOLEAN NOT NULL DEFAULT FALSE,
                 include_user_uid BOOLEAN NOT NULL DEFAULT FALSE,
+                owner_uid VARCHAR(64),
                 created_by VARCHAR(100),
                 updated_by VARCHAR(100),
                 created_at TIMESTAMPTZ DEFAULT NOW(),
@@ -1318,6 +1360,7 @@ class PostgresManager(metaclass=SingletonMeta):
                 "ALTER TABLE IF EXISTS model_providers ADD COLUMN IF NOT EXISTS "
                 "include_user_uid BOOLEAN NOT NULL DEFAULT FALSE"
             ),
+            *MODEL_PROVIDER_OWNER_SCHEMA_STATEMENTS,
             "ALTER TABLE IF EXISTS agent_runs ADD COLUMN IF NOT EXISTS agent_slug VARCHAR(64)",
             "ALTER TABLE IF EXISTS agent_runs ADD COLUMN IF NOT EXISTS conversation_thread_id VARCHAR(64)",
             "ALTER TABLE IF EXISTS agent_runs ADD COLUMN IF NOT EXISTS created_by_run_id VARCHAR(64)",

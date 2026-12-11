@@ -34,6 +34,7 @@
                   :class="{ 'is-readonly': isReadOnlyConfig }"
                 >
                   <ModelSelectorComponent
+                    include-private
                     @select-model="(spec) => handleModelChange(key, spec)"
                     :model_spec="agentConfig[key] || ''"
                     :disabled="isReadOnlyConfig"

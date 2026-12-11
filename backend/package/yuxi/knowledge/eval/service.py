@@ -16,6 +16,7 @@ from yuxi.knowledge.eval.benchmark_generation import (
 from yuxi.knowledge.eval.evaluator import aggregate_metrics, evaluate_question
 from yuxi.knowledge.runtime import knowledge_base as kb_manager
 from yuxi.models import select_model
+from yuxi.models.providers.cache import redact_model_spec_for_log
 from yuxi.repositories.evaluation_repository import EvaluationRepository
 from yuxi.repositories.knowledge_base_repository import KnowledgeBaseRepository
 from yuxi.repositories.knowledge_chunk_repository import KnowledgeChunkRepository
@@ -726,10 +727,10 @@ class EvaluationService:
                 judge_model_spec = retrieval_config.get("judge_llm") or retrieval_config.get("answer_llm")
                 if judge_model_spec:
                     try:
-                        logger.debug(f"Initializing Judge LLM: {judge_model_spec}")
+                        logger.debug(f"Initializing Judge LLM: {redact_model_spec_for_log(judge_model_spec)}")
                         judge_llm = select_model(model_spec=judge_model_spec)
                     except Exception as e:
-                        logger.error(f"Failed to load judge LLM: {e}")
+                        logger.error(f"Failed to load judge LLM: {type(e).__name__}")
 
             all_retrieval_metrics = []
             all_answer_metrics = []

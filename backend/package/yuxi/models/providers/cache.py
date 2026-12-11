@@ -16,7 +16,9 @@ from typing import Any
 from yuxi.storage.redis import sync_redis_client
 from yuxi.utils.logging_config import logger
 
-REDIS_CACHE_KEY = "yuxi:model_cache"
+# v2 缓存条目携带 owner_uid；与旧版本键隔离，避免旧进程重建缓存后
+# 私有模型因缺少归属字段被新版本误判为全局模型。
+REDIS_CACHE_KEY = "yuxi:model_cache:v2"
 _CACHE_TTL_SECONDS = 5
 # UID 签名密钥只从这一个固定环境变量读取：provider 配置不接收环境变量名，
 # 从结构上消除借签名头探测或离线猜解服务器其他环境变量的通道。
@@ -44,6 +46,8 @@ class ModelInfo:
     request_body_overrides: dict[str, Any] = field(default_factory=dict)
     # 开启后聊天模型请求注入带 HMAC 签名的 x-yuxi-uid 头，供外部网关按用户计量。
     include_user_uid: bool = False
+    # 私有模型所有者 UID；None 表示全局模型。授权判断由调用方按 uid 执行。
+    owner_uid: str | None = None
 
     # Embedding 专属
     dimension: int | None = None
@@ -66,6 +70,7 @@ class ModelInfo:
             "extra": self.extra,
             "request_body_overrides": self.request_body_overrides,
             "include_user_uid": self.include_user_uid,
+            "owner_uid": self.owner_uid,
             "dimension": self.dimension,
             "batch_size": self.batch_size,
         }
@@ -84,6 +89,7 @@ class ModelInfo:
             extra=data.get("extra", {}),
             request_body_overrides=data.get("request_body_overrides", {}),
             include_user_uid=bool(data.get("include_user_uid", False)),
+            owner_uid=data.get("owner_uid"),
             dimension=data.get("dimension"),
             batch_size=data.get("batch_size", 40),
         )
@@ -133,11 +139,20 @@ class ModelCache:
             return list(cache.values())
         return [info for info in cache.values() if info.model_type == model_type]
 
-    def get_specs_grouped_by_provider(self, model_type: str = "chat") -> dict[str, list[ModelInfo]]:
+    def get_specs_grouped_by_provider(
+        self,
+        model_type: str = "chat",
+        *,
+        uid: str | None = None,
+        include_private: bool = False,
+    ) -> dict[str, list[ModelInfo]]:
+        """按供应商分组；私有模型仅在 include_private 且属于该 uid 时返回。"""
         cache = self._load_cache()
         grouped: dict[str, list[ModelInfo]] = {}
         for info in cache.values():
             if info.model_type != model_type:
+                continue
+            if info.owner_uid is not None and (not include_private or info.owner_uid != uid):
                 continue
             grouped.setdefault(info.provider_id, []).append(info)
         return grouped
@@ -169,6 +184,7 @@ class ModelCache:
                     extra=dict(provider.extra_json or {}),
                     request_body_overrides=dict(model.get("request_body_overrides") or {}),
                     include_user_uid=bool(provider.include_user_uid),
+                    owner_uid=getattr(provider, "owner_uid", None),
                     dimension=model.get("dimension"),
                     batch_size=model.get("batch_size", 40),
                 )
@@ -208,5 +224,14 @@ def resolve_model_spec(spec: str) -> ModelInfo:
         return info
 
     all_specs = model_cache.get_all_specs()
-    available = [item.spec for item in all_specs[:10]]
+    available = [item.spec for item in all_specs if item.owner_uid is None][:10]
     raise ValueError(f"未找到模型: '{spec}'。可用模型 ({len(all_specs)}): {available}")
+
+
+def redact_model_spec_for_log(spec: str) -> str:
+    """日志中隐藏私有模型标识，避免管理员日志泄露他人私有模型。"""
+    info = model_cache.get_model_info(spec)
+    if info is not None:
+        return "<private-model>" if info.owner_uid is not None else spec
+    # 缓存未命中时按保留的私有命名空间兜底，避免私有 spec 进入日志。
+    return "<private-model>" if spec.startswith("u-") else spec

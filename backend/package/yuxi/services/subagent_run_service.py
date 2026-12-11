@@ -225,6 +225,7 @@ class SubagentRunService:
             getattr(context, "model", None),
             creator_run.input_payload.get("model_spec"),
             self.db,
+            current_uid,
         )
         runtime_payload = {
             "tool_call_id": tool_call_id,

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import fields
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -10,8 +11,35 @@ from yuxi.agents.context import (
     resolve_agent_resource_options,
 )
 from yuxi.agents.presets import discover_agent_presets
+from yuxi.models.providers.cache import model_cache
 from yuxi.repositories.agent_repository import AgentRepository
 from yuxi.storage.postgres.models_business import User
+
+
+def _validate_agent_model_access(
+    config_json: dict[str, Any],
+    *,
+    context_schema: type[BaseContext] | None,
+    user: User,
+) -> None:
+    """拒绝把当前用户无权使用的私有模型写入智能体配置。"""
+    context = config_json.get("context")
+    if not isinstance(context, dict):
+        return
+    uid = getattr(user, "uid", None)
+    if uid is None:
+        return
+    for item in fields(context_schema or BaseContext):
+        if item.metadata.get("kind") != "llm":
+            continue
+        value = context.get(item.name)
+        if not isinstance(value, str) or not value.strip():
+            continue
+        info = model_cache.get_model_info(value.strip())
+        if info is None:
+            raise ValueError("智能体模型不存在或不可用")
+        if info.owner_uid is not None and info.owner_uid != str(uid):
+            raise ValueError("智能体模型包含无权使用的私有模型")
 
 
 async def prepare_agent_config_write(
@@ -23,6 +51,7 @@ async def prepare_agent_config_write(
 ) -> tuple[dict[str, Any], dict[str, set[str]]]:
     """过滤可写配置，并解析本次资源补丁对应的可访问键。"""
     filtered = filter_config_by_role(config_json, user.role, context_schema)
+    _validate_agent_model_access(filtered, context_schema=context_schema, user=user)
     context = filtered.get("context")
     if not isinstance(context, dict):
         return filtered, {}

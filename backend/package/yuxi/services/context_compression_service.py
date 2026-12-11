@@ -65,6 +65,7 @@ async def compress_thread_context(
         (conversation.extra_metadata or {}).get("model_spec"),
         context.model,
         db,
+        uid,
     )
     workdir_path = await ensure_conversation_workdir_available(
         conversation=conversation,
