@@ -232,6 +232,29 @@ async def test_stale_version_refetches_latest_snapshot(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_stale_version_with_plane_tool_error_envelope_refetches(monkeypatch):
+    """统一 MCP 的工具级错误把码放在 error_code：必须按码识别，不依赖消息里的 stale 字样。"""
+    stale = service.PlaneMcpError(
+        "Plane MCP 工具 plane_get_workspace_tree 执行失败",
+        error={
+            "error_code": "workspace_tree_stale",
+            "message": "Tree snapshot is outdated; request the latest one.",
+            "latest_tree_version": 8,
+        },
+    )
+    assert service._error_code(stale) == "workspace_tree_stale"
+    client = FakeClient(tree={"tree_version": 8, "snapshot_id": "s8", "nodes": []}, stale_error=stale)
+    redis = _install(monkeypatch, conversation=FakeConversation(plane=_plane_meta()), client=client)
+
+    result = await service.get_workspace_tree(
+        object(), thread_id="t1", user=SimpleNamespace(uid="u1"), scope="mine", tree_version=7
+    )
+
+    assert (result["tree_version"], result["stale"]) == (8, True)
+    assert _key("latest") in redis.store
+
+
+@pytest.mark.asyncio
 async def test_non_stale_error_does_not_retry(monkeypatch):
     client = FakeClient(
         tree={"tree_version": 8, "nodes": []},
