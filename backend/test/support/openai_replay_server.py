@@ -25,6 +25,27 @@ PLANE_AUTOMATION_MARKER = "PLANE_AUTOMATION_E2E"
 PLANE_JOINT_MARKER = "JOINT-JUDGE"
 PLANE_JOINT_TOOL_ID = "call-joint-research-tasks"
 PLANE_INTERRUPT_MARKER = "PLANE_INTERRUPT_E2E"
+# Plane 数据热区 E2E：工作区级上下文 + 统一 MCP 假端点（/api/mcp/）
+PLANE_DATA_MARKER = "PLANE_DATA_HEAT_E2E"
+PLANE_DATA_TOOL_ID = "call-plane-data-asset"
+PLANE_DATA_WORKSPACE_ID = "5b1d5f6a-6f6a-4f6a-9f6a-6f6a6f6a6f6a"
+PLANE_DATA_WORKSPACE_SLUG = "ci-data-heat"
+PLANE_DATA_CONTEXT_PATH = f"/api/research/workspaces/{PLANE_DATA_WORKSPACE_SLUG}"
+PLANE_DATA_CONTEXT_TOKEN = "ci-data-context-token"
+PLANE_DATA_MCP_TOKEN = "pum-ci-data-heat"
+PLANE_DATA_MCP_PATH = "/api/mcp/"
+PLANE_DATA_ASSET_REVISION_ID = "6f1f6f6a-6f6a-4f6a-9f6a-6f6a6f6a6f6a"
+PLANE_DATA_SNAPSHOT_ID = "7a1d5f6a-6f6a-4f6a-9f6a-6f6a6f6a6f6a"
+PLANE_DATA_CHAIN_ID = "8a1d5f6a-6f6a-4f6a-9f6a-6f6a6f6a6f6a"
+PLANE_DATA_TREE_VERSION = 3
+PLANE_DATA_READ_TOOLS = (
+    "plane_get_workspace_tree",
+    "plane_search_data",
+    "plane_get_data_asset",
+    "plane_get_data_coverage",
+)
+# 只允许服务端回流调用，不得出现在 Agent 工具面
+PLANE_DATA_WRITE_TOOLS = ("plane_record_data_citation", "plane_create_data_product")
 PLANE_FIXTURE_ORIGIN = "http://api:8765"
 PLANE_FIXTURE_PATH = "/api/research/workspaces/ci-system-judge"
 PLANE_FIXTURE_TOKEN = "ci-system-context-token"
@@ -42,6 +63,28 @@ PLANE_FIXTURE_CONTEXT = {
     "subject": {"scope_kind": "SYSTEM_AUTOMATION", "plane_user_id": "c5e3c848-aae9-4b58-ad84-5a673fac41e2"},
     "policy": {"allowed_tools": ["list_research_node_tasks"]},
 }
+PLANE_DATA_CONTEXT = {
+    "schema_version": "plane-agent-context.v3",
+    "issuer": PLANE_FIXTURE_ORIGIN,
+    "context_id": "ci-data-context",
+    "context_hash": "ci-data-context-hash",
+    "target": {
+        "type": "WORKSPACE",
+        "workspace_id": PLANE_DATA_WORKSPACE_ID,
+        "workspace_slug": PLANE_DATA_WORKSPACE_SLUG,
+    },
+    "subject": {
+        "scope_kind": "DELEGATED",
+        "plane_user_id": "c5e3c848-aae9-4b58-ad84-5a673fac41e2",
+        "delegated_subject": "",
+    },
+    "policy": {"allowed_tools": list(PLANE_DATA_READ_TOOLS)},
+}
+# Plane 数据热区 E2E：读到资产后给出固定结论
+PLANE_DATA_OUTPUT = "已基于 1 个数据资产完成分析。"
+PLANE_DATA_MCP_CALLS: list[dict] = []
+PLANE_DATA_MCP_LOCK = Lock()
+PLANE_DATA_FAIL_WRITES = False
 # Plane 科研自动化 E2E：JUDGE 智能体按任务 schema 返回的固定判定
 PLANE_JUDGE_OUTPUT = json.dumps(
     {
@@ -94,6 +137,18 @@ def validate_request(authorization: str | None, request: dict) -> str | None:
             task_id = facts["evidence_ref"].removeprefix("task:")
             if [item["id"] for item in payload.get("data", [])] != [task_id]:
                 return "joint_judge_tool_result_outside_target"
+        return None
+    if PLANE_DATA_MARKER in serialized_messages:
+        # 数据热区剧本：Agent 工具面必须有只读数据工具；写工具只允许服务端回流调用
+        exposed = {
+            item.get("function", {}).get("name")
+            for item in request.get("tools") or []
+            if isinstance(item, dict) and isinstance(item.get("function"), dict)
+        }
+        if "plane_get_data_asset" not in exposed:
+            return "plane_data_tool_missing"
+        if exposed & set(PLANE_DATA_WRITE_TOOLS):
+            return "plane_data_write_tool_leaked"
         return None
     if PLANE_AUTOMATION_MARKER in serialized_messages or PLANE_INTERRUPT_MARKER in serialized_messages:
         # Plane 自动化 E2E 不经 Skill 装配：JUDGE 智能体不得带提问/子智能体工具，
@@ -207,6 +262,45 @@ def _stream_payloads(model: str, messages: list[dict]) -> list[dict]:
         return [
             {**common, "choices": [{"index": 0, "delta": delta, "finish_reason": None}]},
             {**common, "choices": [{"index": 0, "delta": {}, "finish_reason": reason}]},
+        ]
+    if PLANE_DATA_MARKER in serialized_messages:
+        # 只看当前这一轮：同一会话的后续 run 会带着上一轮的工具结果
+        last_user = max(index for index, item in enumerate(messages) if item.get("role") == "user")
+        tool_called = any(
+            item.get("role") == "tool" and item.get("tool_call_id") == PLANE_DATA_TOOL_ID
+            for item in messages[last_user + 1 :]
+        )
+        if tool_called:
+            delta = {"role": "assistant", "content": PLANE_DATA_OUTPUT}
+            reason = "stop"
+        else:
+            delta = {
+                "role": "assistant",
+                "tool_calls": [
+                    {
+                        "index": 0,
+                        "id": PLANE_DATA_TOOL_ID,
+                        "type": "function",
+                        "function": {
+                            "name": "plane_get_data_asset",
+                            "arguments": json.dumps(
+                                {
+                                    "workspace_slug": PLANE_DATA_WORKSPACE_SLUG,
+                                    "asset_revision_id": PLANE_DATA_ASSET_REVISION_ID,
+                                }
+                            ),
+                        },
+                    }
+                ],
+            }
+            reason = "tool_calls"
+        return [
+            {**common, "choices": [{"index": 0, "delta": delta, "finish_reason": None}]},
+            {
+                **common,
+                "choices": [{"index": 0, "delta": {}, "finish_reason": reason}],
+                "usage": {"prompt_tokens": 8, "completion_tokens": 4, "total_tokens": 12},
+            },
         ]
     if PLANE_AUTOMATION_MARKER in serialized_messages:
         return [
@@ -376,6 +470,17 @@ class ReplayHandler(BaseHTTPRequestHandler):
             else:
                 self._write_json(401, {"error": "invalid_context_credentials"})
             return
+        if parsed.path == f"{PLANE_DATA_CONTEXT_PATH}/context/":
+            if self._valid_plane_data_context():
+                self._write_json(200, {"context": PLANE_DATA_CONTEXT})
+            else:
+                self._write_json(401, {"error": "invalid_context_credentials"})
+            return
+        if parsed.path == "/plane-data-mcp/calls":
+            with PLANE_DATA_MCP_LOCK:
+                calls = [dict(item) for item in PLANE_DATA_MCP_CALLS]
+            self._write_json(200, {"calls": calls})
+            return
         if parsed.path == "/release-subagent":
             token = parse_qs(parsed.query).get("token", [""])[0]
             with BLOCKING_REQUEST_TOKENS_LOCK:
@@ -395,7 +500,23 @@ class ReplayHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         mcp = self.path == f"{PLANE_FIXTURE_PATH}/agent-access/mcp/"
-        if not mcp and self.path.rstrip("/") != "/v1/chat/completions":
+        path = urlparse(self.path).path
+        if path.rstrip("/") == PLANE_DATA_MCP_PATH.rstrip("/"):
+            self._plane_data_mcp()
+            return
+        if path == "/plane-data-mcp/reset":
+            global PLANE_DATA_FAIL_WRITES
+            try:
+                length = int(self.headers.get("content-length", "0"))
+                reset_body = json.loads(self.rfile.read(length) or b"{}")
+            except (TypeError, ValueError, json.JSONDecodeError):
+                reset_body = {}
+            PLANE_DATA_FAIL_WRITES = bool(isinstance(reset_body, dict) and reset_body.get("fail_writes"))
+            with PLANE_DATA_MCP_LOCK:
+                PLANE_DATA_MCP_CALLS.clear()
+            self._write_json(200, {"reset": True, "fail_writes": PLANE_DATA_FAIL_WRITES})
+            return
+        if not mcp and path != "/v1/chat/completions":
             self._write_json(404, {"error": "not_found"})
             return
 
@@ -496,6 +617,194 @@ class ReplayHandler(BaseHTTPRequestHandler):
             self._write_json(403, {"error": "outside_context_grant"})
             return
         self._write_json(200, {"jsonrpc": "2.0", "id": request.get("id"), "result": result})
+
+    def _valid_plane_data_context(self) -> bool:
+        """数据热区上下文只认专用凭证与哈希。"""
+        return (
+            self.headers.get("X-Research-Context-Token") == PLANE_DATA_CONTEXT_TOKEN
+            and self.headers.get("X-Research-Context-Hash") == PLANE_DATA_CONTEXT["context_hash"]
+        )
+
+    @staticmethod
+    def _plane_data_tool_def(name: str) -> dict:
+        text_prop = {"type": "string"}
+        uuid_prop = {"type": "string", "format": "uuid"}
+        catalog = {
+            "plane_get_workspace_tree": {
+                "type": "object",
+                "properties": {
+                    "workspace_slug": text_prop,
+                    "scope": {"type": "string", "enum": ["mine", "mentoring", "group"]},
+                    "tree_version": {"type": "integer", "minimum": 1},
+                    "depth": {"type": "integer", "minimum": 1, "maximum": 4, "default": 3},
+                },
+                "required": ["workspace_slug"],
+            },
+            "plane_search_data": {
+                "type": "object",
+                "properties": {"workspace_slug": text_prop, "query": text_prop},
+                "required": ["workspace_slug"],
+            },
+            "plane_get_data_asset": {
+                "type": "object",
+                "properties": {"workspace_slug": text_prop, "asset_revision_id": uuid_prop},
+                "required": ["workspace_slug", "asset_revision_id"],
+            },
+            "plane_get_data_coverage": {
+                "type": "object",
+                "properties": {"workspace_slug": text_prop, "scope": {"type": "string"}},
+                "required": ["workspace_slug"],
+            },
+            "plane_record_data_citation": {
+                "type": "object",
+                "properties": {
+                    "workspace_slug": text_prop,
+                    "asset_revision_id": uuid_prop,
+                    "source_type": text_prop,
+                    "source_id": uuid_prop,
+                    "run_id": text_prop,
+                },
+                "required": ["workspace_slug", "asset_revision_id", "source_type", "source_id"],
+            },
+            "plane_create_data_product": {
+                "type": "object",
+                "properties": {"workspace_slug": text_prop, "chain_id": uuid_prop, "title": text_prop},
+                "required": ["workspace_slug", "chain_id", "title"],
+            },
+        }
+        schema = catalog.get(name) or {
+            "type": "object",
+            "properties": {"workspace_slug": text_prop},
+            "required": ["workspace_slug"],
+        }
+        return {"name": name, "description": f"{name}（确定性回放）", "inputSchema": schema}
+
+    @staticmethod
+    def _plane_data_tree(arguments: dict) -> dict:
+        root = f"workspace:{PLANE_DATA_WORKSPACE_ID}"
+        chain = f"chain:{PLANE_DATA_CHAIN_ID}"
+        asset = f"asset:{PLANE_DATA_ASSET_REVISION_ID}"
+        return {
+            "schema_version": "research-workspace-tree.v1",
+            "workspace_id": PLANE_DATA_WORKSPACE_ID,
+            "scope": str(arguments.get("scope") or "mine").upper(),
+            "tree_version": PLANE_DATA_TREE_VERSION,
+            "snapshot_id": PLANE_DATA_SNAPSHOT_ID,
+            "acl_hash": "sha256:ci-data-acl",
+            "generated_at": "2026-12-12T00:00:00+00:00",
+            "counts": {"chains": 1, "nodes": 3, "assets": 1},
+            "nodes": [
+                {
+                    "node_id": root,
+                    "type": "WORKSPACE",
+                    "plane_object": {"type": "WORKSPACE", "id": PLANE_DATA_WORKSPACE_ID},
+                    "label": "CI Data Heat",
+                    "parent_id": None,
+                    "children": [chain],
+                    "data": {"slug": PLANE_DATA_WORKSPACE_SLUG},
+                },
+                {
+                    "node_id": chain,
+                    "type": "CHAIN",
+                    "plane_object": {"type": "RESEARCH_CHAIN", "id": PLANE_DATA_CHAIN_ID},
+                    "label": "DH-A 可分析课题",
+                    "parent_id": root,
+                    "children": [asset],
+                    "data": {
+                        "asset_count": 1,
+                        "tree_version": PLANE_DATA_TREE_VERSION,
+                        "snapshot_id": PLANE_DATA_SNAPSHOT_ID,
+                    },
+                },
+                {
+                    "node_id": asset,
+                    "type": "ASSET",
+                    "plane_object": {"type": "DATA_ASSET", "id": PLANE_DATA_ASSET_REVISION_ID},
+                    "label": "a1.pdf",
+                    "parent_id": chain,
+                    "children": [],
+                    "data": {"asset_revision_id": PLANE_DATA_ASSET_REVISION_ID, "version": 1},
+                },
+            ],
+        }
+
+    @staticmethod
+    def _plane_data_text(payload: dict, *, is_error: bool = False) -> dict:
+        return {
+            "isError": is_error,
+            "content": [{"type": "text", "text": json.dumps(payload, ensure_ascii=False)}],
+        }
+
+    def _plane_data_tool_result(self, params: dict) -> dict:
+        name = str(params.get("name") or "")
+        arguments = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
+        if name == "plane_get_workspace_tree":
+            if arguments.get("tree_version") not in (None, PLANE_DATA_TREE_VERSION):
+                return self._plane_data_text(
+                    {
+                        # 与 Plane 统一 MCP 的工具级错误信封一致：码在 error_code
+                        "error_code": "workspace_tree_stale",
+                        "message": "Tree version is stale; request the latest snapshot.",
+                        "latest_tree_version": PLANE_DATA_TREE_VERSION,
+                    },
+                    is_error=True,
+                )
+            return self._plane_data_text({"data": self._plane_data_tree(arguments)})
+        if name == "plane_get_data_asset":
+            if arguments.get("asset_revision_id") != PLANE_DATA_ASSET_REVISION_ID:
+                return self._plane_data_text({"code": "not_found", "message": "asset not found"}, is_error=True)
+            return self._plane_data_text(
+                {
+                    "ok": True,
+                    "data": {
+                        "asset": {
+                            "asset_revision_id": PLANE_DATA_ASSET_REVISION_ID,
+                            "asset_version": 1,
+                            "title": "a1.pdf",
+                        }
+                    },
+                }
+            )
+        if name in PLANE_DATA_WRITE_TOOLS:
+            return self._plane_data_text({"ok": True, "data": {"id": f"{name}-receipt"}})
+        return self._plane_data_text({"code": "unsupported_tool", "message": name}, is_error=True)
+
+    def _plane_data_mcp(self) -> None:
+        """Plane 统一 MCP 假端点：只认线程凭证，记录每次调用供断言。"""
+        global PLANE_DATA_FAIL_WRITES
+        if self.headers.get("Authorization") != f"Bearer {PLANE_DATA_MCP_TOKEN}":
+            self._write_json(401, {"error": "invalid_mcp_credentials"})
+            return
+        try:
+            length = int(self.headers.get("content-length", "0"))
+            request = json.loads(self.rfile.read(length) or b"{}")
+        except (TypeError, ValueError, json.JSONDecodeError):
+            self._write_json(400, {"error": "invalid_json"})
+            return
+        params = request.get("params") if isinstance(request.get("params"), dict) else {}
+        # 凭证在读完之后、回流之前失效：写调用被拒，读调用不受影响
+        if (
+            request.get("method") == "tools/call"
+            and str(params.get("name") or "") in PLANE_DATA_WRITE_TOOLS
+            and PLANE_DATA_FAIL_WRITES
+        ):
+            with PLANE_DATA_MCP_LOCK:
+                PLANE_DATA_MCP_CALLS.append({"method": request.get("method"), "params": params, "failed": True})
+            self._write_json(401, {"error": "invalid_mcp_credentials"})
+            return
+        with PLANE_DATA_MCP_LOCK:
+            PLANE_DATA_MCP_CALLS.append({"method": request.get("method"), "params": params})
+        envelope: dict = {"jsonrpc": "2.0", "id": request.get("id")}
+        method = request.get("method")
+        if method == "tools/list":
+            envelope["result"] = {
+                "tools": [self._plane_data_tool_def(name) for name in (*PLANE_DATA_READ_TOOLS, *PLANE_DATA_WRITE_TOOLS)]
+            }
+        elif method == "tools/call":
+            envelope["result"] = self._plane_data_tool_result(params)
+        else:
+            envelope["error"] = {"code": -32601, "message": "method not found"}
+        self._write_json(200, envelope)
 
     def log_message(self, format: str, *args: object) -> None:
         return
