@@ -81,6 +81,83 @@ def test_scheduled_run_model_owns_execution_configuration_snapshot():
     )
 
 
+@pytest.mark.asyncio
+async def test_create_scheduled_job_rejects_inaccessible_model(monkeypatch):
+    """保存定时任务时校验模型可访问性，避免任务保存后才在 dispatch 失败。"""
+
+    def deny(spec, uid):
+        assert spec == "u-user-b:chat"
+        assert uid == "user-a"
+        raise HTTPException(status_code=422, detail={"code": "model_not_accessible", "message": "无权使用该模型"})
+
+    monkeypatch.setattr(service, "require_accessible_chat_model", deny)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await service.create_scheduled_job(
+            user=SimpleNamespace(uid="user-a"),
+            db=object(),
+            data={
+                "request_id": "request-12345678",
+                "project_id": "project-1",
+                "agent_slug": "agent-1",
+                "name": "job",
+                "prompt": "hello",
+                "cron_expression": "0 9 * * *",
+                "timezone": "UTC",
+                "model_spec": "u-user-b:chat",
+            },
+        )
+
+    assert exc_info.value.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_update_scheduled_job_rejects_inaccessible_model(monkeypatch):
+    """更新定时任务的模型时同样执行访问校验。"""
+    job = SimpleNamespace(
+        id="job-1",
+        uid="user-1",
+        project_id="project-1",
+        agent_slug="agent-1",
+        name="job",
+        prompt="hello",
+        tool_approval_mode="default",
+        model_spec=None,
+        cron_expression="0 9 * * *",
+        timezone="UTC",
+        enabled=True,
+        updated_at=None,
+        to_dict=lambda: {"enabled": True},
+    )
+
+    class Repository:
+        async def get_job(self, job_id, uid, *, lock):
+            assert (job_id, uid, lock) == ("job-1", "user-1", True)
+            return job
+
+    class Db:
+        async def commit(self):
+            return None
+
+    def deny(spec, uid):
+        assert spec == "u-user-b:chat"
+        assert uid == "user-1"
+        raise HTTPException(status_code=422, detail={"code": "model_not_accessible", "message": "无权使用该模型"})
+
+    monkeypatch.setattr(service, "ScheduledAgentRepository", lambda _db: Repository())
+    monkeypatch.setattr(service, "require_accessible_chat_model", deny)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await service.update_scheduled_job(
+            job_id="job-1",
+            user=SimpleNamespace(uid="user-1"),
+            db=Db(),
+            data={"model_spec": "u-user-b:chat"},
+        )
+
+    assert exc_info.value.status_code == 422
+
+
 def test_scheduled_run_model_uses_unique_thread_per_execution_and_preserves_history():
     from yuxi.storage.postgres.models_business import ScheduledAgentJob, ScheduledAgentRun
 

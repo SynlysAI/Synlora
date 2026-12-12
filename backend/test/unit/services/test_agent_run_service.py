@@ -1938,6 +1938,19 @@ async def test_resolve_agent_run_model_spec_rejects_unknown_explicit_model(monke
     }
 
 
+@pytest.mark.parametrize("model_spec", [[], {}, 123, "", "   "])
+def test_require_accessible_chat_model_rejects_non_string_or_blank_spec(model_spec):
+    """HTTP meta 中的 model_spec 可能不是字符串；在缓存查找前显式拒绝，避免 500。"""
+    with pytest.raises(agent_run_service.HTTPException) as exc:
+        agent_run_service.require_accessible_chat_model(model_spec, "user-a")
+
+    assert exc.value.status_code == 422
+    assert exc.value.detail == {
+        "code": "chat_model_not_found",
+        "message": "未找到可用聊天模型",
+    }
+
+
 @pytest.mark.asyncio
 async def test_resolve_agent_run_model_spec_rejects_non_chat_explicit_model(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(

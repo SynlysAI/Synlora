@@ -284,8 +284,9 @@ async def get_model_status_by_spec(
     info = model_cache.get_model_info(spec)
     if info is not None and info.owner_uid is not None and info.owner_uid != str(current_user.uid):
         raise HTTPException(status_code=404, detail=f"模型 {spec} 不存在")
+    is_admin = current_user.role in ("admin", "superadmin")
     try:
-        result = await test_model_status_by_spec(spec, uid=str(current_user.uid))
+        result = await test_model_status_by_spec(spec, uid=str(current_user.uid), include_diagnostics=is_admin)
         return {"success": True, "data": result}
     except HTTPException:
         raise

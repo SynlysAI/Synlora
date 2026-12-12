@@ -1218,8 +1218,8 @@ defineExpose({
                 <span
                   v-if="model.source === 'manual'"
                   class="type-tag manual"
-                  title="管理员手动添加"
-                  aria-label="管理员手动添加"
+                  title="手动添加"
+                  aria-label="手动添加"
                 >
                   <LayersPlus :size="12" />
                 </span>

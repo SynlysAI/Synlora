@@ -26,19 +26,21 @@ def _validate_agent_model_access(
     context = config_json.get("context")
     if not isinstance(context, dict):
         return
-    uid = getattr(user, "uid", None)
-    if uid is None:
-        return
+    uid = str(getattr(user, "uid", "") or "")
     for item in fields(context_schema or BaseContext):
         if item.metadata.get("kind") != "llm":
             continue
         value = context.get(item.name)
         if not isinstance(value, str) or not value.strip():
             continue
+        if not uid:
+            raise ValueError("无法确认用户身份，不能配置智能体模型")
         info = model_cache.get_model_info(value.strip())
         if info is None:
             raise ValueError("智能体模型不存在或不可用")
-        if info.owner_uid is not None and info.owner_uid != str(uid):
+        if info.model_type != "chat":
+            raise ValueError("智能体模型必须是聊天模型")
+        if info.owner_uid is not None and info.owner_uid != uid:
             raise ValueError("智能体模型包含无权使用的私有模型")
 
 

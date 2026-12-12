@@ -15,6 +15,7 @@ from yuxi.models.providers.service import (
     check_credential_status,
     create_provider_config,
     fetch_remote_models,
+    test_model_status_by_spec as model_status_by_spec,
     update_provider_config,
 )
 
@@ -1121,3 +1122,71 @@ def test_normalize_payload_allows_model_type_within_capabilities():
     sources = [model["source"] for model in payload["enabled_models"]]
     assert types == ["chat", "embedding"]
     assert sources == ["manual", "manual"]
+
+
+class _FailingChatModel:
+    """模拟模型调用失败，用于验证状态接口的错误回显范围。"""
+
+    def __init__(self, message: str):
+        self._message = message
+
+    async def call(self, messages, stream=False):
+        raise Exception(self._message)
+
+
+@pytest.mark.asyncio
+async def test_model_status_hides_global_diagnostics_for_non_admin(monkeypatch):
+    """普通用户检查全局模型时只得到通用失败信息，不暴露内部 Base URL。"""
+    info = SimpleNamespace(model_type="chat", owner_uid=None)
+    monkeypatch.setattr(
+        "yuxi.models.providers.cache.model_cache",
+        SimpleNamespace(get_model_info=lambda _spec: info),
+    )
+    monkeypatch.setattr(
+        "yuxi.models.chat.select_model",
+        lambda **_kwargs: _FailingChatModel("Error calling model: boom, URL: https://internal.example/v1"),
+    )
+
+    result = await model_status_by_spec("global:chat", uid="user-a", include_diagnostics=False)
+
+    assert result["status"] == "error"
+    assert result["message"] == "模型连接失败"
+    assert "internal.example" not in result["message"]
+
+
+@pytest.mark.asyncio
+async def test_model_status_keeps_global_diagnostics_for_admin(monkeypatch):
+    """管理员仍保留全局模型的 URL 诊断。"""
+    info = SimpleNamespace(model_type="chat", owner_uid=None)
+    monkeypatch.setattr(
+        "yuxi.models.providers.cache.model_cache",
+        SimpleNamespace(get_model_info=lambda _spec: info),
+    )
+    monkeypatch.setattr(
+        "yuxi.models.chat.select_model",
+        lambda **_kwargs: _FailingChatModel("Error calling model: boom, URL: https://internal.example/v1"),
+    )
+
+    result = await model_status_by_spec("global:chat", uid="admin", include_diagnostics=True)
+
+    assert result["status"] == "error"
+    assert "URL: https://internal.example/v1" in result["message"]
+
+
+@pytest.mark.asyncio
+async def test_model_status_keeps_private_diagnostics_for_owner(monkeypatch):
+    """私有模型所有者仍能看到脱敏后的状态码与错误码。"""
+    info = SimpleNamespace(model_type="chat", owner_uid="user-a")
+    monkeypatch.setattr(
+        "yuxi.models.providers.cache.model_cache",
+        SimpleNamespace(get_model_info=lambda _spec: info),
+    )
+    monkeypatch.setattr(
+        "yuxi.models.chat.select_model",
+        lambda **_kwargs: _FailingChatModel("Error calling private model (HTTP 429, code 1308)"),
+    )
+
+    result = await model_status_by_spec("u-user-a:chat", uid="user-a", include_diagnostics=False)
+
+    assert result["status"] == "error"
+    assert "HTTP 429" in result["message"]
