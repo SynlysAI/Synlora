@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -356,6 +357,46 @@ def test_prompt_renderer_injects_plane_user_identity():
 
 def test_prompt_renderer_empty_returns_empty():
     assert context_mod.render_plane_runtime_prompt({}) == ""
+
+
+def test_prompt_renderer_injects_data_rules_only_for_enabled_interactive_sessions(monkeypatch):
+    """数据纪律：开关开且会话拿到数据工具才注入；默认关闭、系统判定与无数据工具的会话都不注入。"""
+    runtime = {
+        "plane_mcp": {
+            "url": "http://plane.test/api/mcp/",
+            "allowed_tools": ["plane_get_workspace_tree", "plane_get_data_asset"],
+        }
+    }
+    # 默认关闭：与引入前的渲染结果一致
+    assert context_mod.render_plane_runtime_prompt(runtime) == ""
+
+    monkeypatch.setattr(context_mod, "plane_config", SimpleNamespace(plane_data_agent_enabled=True))
+    rendered = context_mod.render_plane_runtime_prompt(runtime)
+    assert "# Plane Data Analysis Rules" in rendered
+    assert "没有可用数据" in rendered
+    # 会话没有提案工具：不诱导模型去调一个并不存在的写工具
+    assert "plane_prepare_research_operation" not in rendered
+
+    with_proposal = {
+        "plane_mcp": {
+            **runtime["plane_mcp"],
+            "allowed_tools": [*runtime["plane_mcp"]["allowed_tools"], "plane_prepare_research_operation"],
+        }
+    }
+    assert "写操作走提案" in context_mod.render_plane_runtime_prompt(with_proposal)
+
+    # 没有数据工具的会话不注入
+    assert context_mod.render_plane_runtime_prompt({"plane_mcp": {"allowed_tools": ["plane_list_tasks"]}}) == ""
+    # 系统判定只读、无人应答：不注入交互式数据纪律
+    system = {
+        "research_context": {
+            "subject": {"scope_kind": "SYSTEM_AUTOMATION"},
+            "target": {"type": "RESEARCH_CHAIN_NODE", "workspace_slug": "ws"},
+            "policy": {"allowed_tools": ["list_research_node_tasks"]},
+        },
+        "plane_mcp": {"allowed_tools": ["plane_get_workspace_tree"]},
+    }
+    assert "Data Analysis Rules" not in context_mod.render_plane_runtime_prompt(system)
 
 
 def test_prompt_renderer_limits_system_automation_to_target_and_tools():

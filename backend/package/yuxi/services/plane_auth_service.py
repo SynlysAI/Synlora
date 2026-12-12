@@ -79,6 +79,8 @@ class PlaneConfig:
     plane_workspace_tree_enabled: bool = False
     # 是否把数据引用与交付产物回流到 Plane（服务端写，不进入 Agent 工具面）。
     plane_data_backflow_enabled: bool = False
+    # 是否启用 Data Agent：数据纪律注入、数据上下文与提案卡。
+    plane_data_agent_enabled: bool = False
 
     @classmethod
     def from_env(cls) -> PlaneConfig:
@@ -109,6 +111,7 @@ class PlaneConfig:
             plane_artifact_delivery_enabled=_env_bool("PLANE_ARTIFACT_DELIVERY_ENABLED", False),
             plane_workspace_tree_enabled=_env_bool("PLANE_WORKSPACE_TREE_ENABLED", False),
             plane_data_backflow_enabled=_env_bool("PLANE_DATA_BACKFLOW_ENABLED", False),
+            plane_data_agent_enabled=_env_bool("PLANE_DATA_AGENT_ENABLED", False),
         )
 
 

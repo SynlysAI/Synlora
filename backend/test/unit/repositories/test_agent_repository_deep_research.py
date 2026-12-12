@@ -50,6 +50,7 @@ async def test_discovered_presets_creates_orchestrator_and_subagents(monkeypatch
         "sciverse",
         "academic-research",
         "plane-alert-judge",
+        "plane-data-analyst",
     }
 
     explorer = created["research-explorer"]
@@ -70,6 +71,15 @@ async def test_discovered_presets_creates_orchestrator_and_subagents(monkeypatch
     assert judge.backend_id == DEFAULT_AGENT_BACKEND_ID and judge.is_subagent is False
     assert judge.config_json["context"] == {
         "system_prompt": judge.config_json["context"]["system_prompt"],
+        "tools": [],
+        "skills": [],
+        "subagents": [],
+    }
+    # Plane 数据分析 preset 同样以主智能体落库且零能力：数据工具由会话 grant 运行时注入
+    analyst = created["plane-data-analyst"]
+    assert analyst.backend_id == DEFAULT_AGENT_BACKEND_ID and analyst.is_subagent is False
+    assert analyst.config_json["context"] == {
+        "system_prompt": analyst.config_json["context"]["system_prompt"],
         "tools": [],
         "skills": [],
         "subagents": [],
