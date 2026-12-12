@@ -803,7 +803,6 @@
         <AgentPanel
           :agent-state="currentAgentState"
           :thread-id="currentChatId"
-          :plane-context="currentPlaneContext"
           :active-run-id="currentThreadState?.activeRunId || null"
           :run-active="Boolean(currentThreadState?.activeRunId && currentThreadState?.isStreaming)"
           :visible="isFilePanelOpen && subagentObservationEnabled"
@@ -905,7 +904,7 @@ import {
   bindMessageRequestRun
 } from '@/utils/messageDebug'
 import { MessageProcessor } from '@/utils/messageProcessor'
-import { formatPlaneDataMention } from '@/utils/planeTree'
+import { formatPlaneDataMention, isPlaneAssetNode } from '@/utils/planeTree'
 import dayjs, { parseToShanghai } from '@/utils/time'
 import { agentApi, threadApi } from '@/apis'
 import HumanApprovalModal from '@/components/HumanApprovalModal.vue'
@@ -989,9 +988,15 @@ const userInput = ref(threadDraftStore.read(currentThreadId.value || DRAFT_THREA
 watch(userInput, (text) => threadDraftSession.saveInput(text))
 const agentInputAreaRef = ref(null)
 const handleSelectPlaneNode = (node) => {
-  if (!node) return
+  if (!node || !isPlaneAssetNode(node)) return
   const mention = formatPlaneDataMention(node)
   userInput.value = `${userInput.value}${userInput.value ? ' ' : ''}${mention}`.trim()
+  nextTick(() => agentInputAreaRef.value?.focus?.())
+}
+const applyPrefill = (text) => {
+  const value = String(text || '').trim()
+  if (!value) return
+  userInput.value = `${userInput.value}${userInput.value ? ' ' : ''}${value}`.trim()
   nextTick(() => agentInputAreaRef.value?.focus?.())
 }
 const sendCooldownActive = ref(false)
@@ -1393,7 +1398,6 @@ const currentAgent = computed(() => {
   return agents.value.find((a) => a.id === currentAgentId.value) || null
 })
 const currentChatId = computed(() => currentThreadId.value)
-const currentPlaneContext = computed(() => currentThread.value?.metadata?.plane || null)
 
 watch(
   [currentChatId, () => props.initialProjectId],
@@ -3661,7 +3665,8 @@ const buildExportPayload = () => {
 
 defineExpose({
   getExportPayload: buildExportPayload,
-  selectThreadFromRoute
+  selectThreadFromRoute,
+  applyPrefill
 })
 
 const handleAgentStateRefresh = async (threadId = null) => {

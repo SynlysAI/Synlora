@@ -157,7 +157,7 @@ const mainList = computed(() => {
   })
 
   items.push({
-    name: '个人空间',
+    name: '科研空间',
     path: '/workspace',
     icon: HardDrive,
     activeIcon: HardDrive
@@ -501,7 +501,7 @@ provide('settingsModal', {
       default-mode="conversation"
       :recent-threads="threads"
       :file-search="searchWorkspace"
-      file-placeholder="搜索个人空间文件..."
+      file-placeholder="搜索个人文件..."
       @select-thread="handleSearchSelectThread"
       @create-thread="handleCreateConversationFromSearch"
       @thread-found="handleSearchThreadFound"

@@ -42,6 +42,7 @@ Plane 的科研数据热区提供可见研究树、数据资产和实验引用�
   `plane_create_data_product` 等工具尚未进入 Plane 统一 MCP 目录，提前实现只能得到无法联调
   的半成品。
 - 独立「科研空间」页面：需要新的 Plane 机器凭证或服务端点，超出本阶段范围。
+  已由 [`2026-12-12-plane-research-space-persistent.md`](./2026-12-12-plane-research-space-persistent.md) 取代：Plane 新增只读服务端点，Synlora 以共享 service token + 用户绑定提供常驻入口。
 
 ## 后果
 

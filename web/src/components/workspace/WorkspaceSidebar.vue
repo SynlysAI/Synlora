@@ -49,11 +49,23 @@
       <button
         type="button"
         class="workspace-nav-item"
+        :class="{ active: activeKey === 'research' }"
+        @click="$emit('select-research')"
+      >
+        <FolderTree :size="16" />
+        <span>科研空间</span>
+      </button>
+    </section>
+
+    <section class="sidebar-section">
+      <button
+        type="button"
+        class="workspace-nav-item"
         :class="{ active: activeKey === 'personal' && !isQuickAccessPath(currentPath) }"
         @click="$emit('select-personal')"
       >
         <FileTypeIcon is-dir folder-variant="personal" :size="16" />
-        <span>个人空间</span>
+        <span>个人文件</span>
       </button>
     </section>
 
@@ -122,7 +134,7 @@
 
 <script setup>
 import { computed, ref } from 'vue'
-import { ChevronDown, FolderPlus, Loader2, Upload } from '@lucide/vue'
+import { ChevronDown, FolderPlus, FolderTree, Loader2, Upload } from '@lucide/vue'
 import FileTypeIcon from '@/components/common/FileTypeIcon.vue'
 import { useOutsidePointerdown } from '@/composables/useOutsidePointerdown'
 
@@ -151,6 +163,7 @@ const props = defineProps({
 })
 
 const emit = defineEmits([
+  'select-research',
   'select-personal',
   'select-database',
   'select-path',

@@ -175,7 +175,7 @@ const readiness = (node) => String(node?.data?.readiness || '')
 const handleSelect = (_keys, info) => {
   const data = info?.node?.data || info?.node
   const node = data?.planeNode || data
-  if (node && isPlaneAssetNode(node)) emit('select-node', node)
+  if (node) emit('select-node', node)
 }
 </script>
 

@@ -208,6 +208,16 @@ const consumeRouteAgentSelection = async () => {
   }
 }
 
+const consumeRoutePrefill = async () => {
+  const prefill = route.query.prefill
+  if (typeof prefill !== 'string' || !prefill.trim()) return
+  await nextTick()
+  chatComponentRef.value?.applyPrefill?.(prefill)
+  const nextQuery = { ...route.query }
+  delete nextQuery.prefill
+  await router.replace({ query: nextQuery })
+}
+
 watch(
   () => route.params.thread_id,
   () => {
@@ -224,9 +234,18 @@ watch(
   { immediate: true }
 )
 
+watch(
+  () => route.query.prefill,
+  () => {
+    void consumeRoutePrefill()
+  },
+  { immediate: true }
+)
+
 watch(chatComponentRef, (instance) => {
   if (!instance) return
   syncSelectedThreadFromRoute()
+  void consumeRoutePrefill()
 })
 
 const handleThreadChange = (threadId) => {
