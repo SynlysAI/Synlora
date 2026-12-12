@@ -181,6 +181,8 @@ jobs:
           printf '%s\n' 'PLANE_BASE_URL=http://api:8765' 'PLANE_SERVICE_TOKEN=ci-plane-service-token' >> .env
           # 数据热区 E2E：工作区树镜像与引用回流默认关闭，需显式开启
           printf '%s\n' 'PLANE_WORKSPACE_TREE_ENABLED=1' 'PLANE_DATA_BACKFLOW_ENABLED=1' >> .env
+          # 提案 E2E：Data Agent 工具面与写工具；审批模式取模板推荐值（自动化会话显式传 always_allow，不受影响）
+          printf '%s\n' 'PLANE_DATA_AGENT_ENABLED=1' 'PLANE_WRITE_TOOLS_ENABLED=1' 'PLANE_DEFAULT_APPROVAL_MODE=ask_for_dangerous' >> .env
       - name: Restore api image layer cache
         uses: actions/cache@v4
         with:

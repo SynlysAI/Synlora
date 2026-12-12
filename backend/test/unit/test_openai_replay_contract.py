@@ -187,7 +187,9 @@ def test_replay_plane_data_mcp_serves_context_tree_asset_and_records_writes(repl
 
     assert _mcp(replay_server, "tools/list", token="pum-expired").status_code == 401
     listed = _mcp(replay_server, "tools/list").json()["result"]["tools"]
-    assert {tool["name"] for tool in listed} == set(replay.PLANE_DATA_READ_TOOLS + replay.PLANE_DATA_WRITE_TOOLS)
+    assert {tool["name"] for tool in listed} == set(
+        replay.PLANE_DATA_READ_TOOLS + replay.PLANE_DATA_WRITE_TOOLS + replay.PLANE_PROPOSAL_TOOLS
+    )
     asset_tool = next(tool for tool in listed if tool["name"] == "plane_get_data_asset")
     assert asset_tool["inputSchema"]["required"] == ["workspace_slug", "asset_revision_id"]
 
@@ -261,3 +263,34 @@ def test_replay_plane_data_mcp_can_expire_writes_only(replay_server):
         ("plane_record_data_citation", True),
         ("plane_get_workspace_tree", False),
     ]
+
+
+def test_replay_proposal_script_keeps_execution_out_of_agent_surface():
+    """提案剧本：Agent 能提交提案，但拿不到执行工具；提交后停下等用户确认。"""
+    marker = replay.PLANE_PROPOSAL_MARKER
+    assert (
+        validate_request("Bearer ci-replay-key", _plane_body(marker, ["plane_get_data_asset"]))
+        == "plane_proposal_tool_missing"
+    )
+    assert (
+        validate_request(
+            "Bearer ci-replay-key",
+            _plane_body(marker, ["plane_prepare_research_operation", "plane_execute_research_operation"]),
+        )
+        == "plane_proposal_execute_leaked"
+    )
+    assert validate_request("Bearer ci-replay-key", _plane_body(marker, ["plane_prepare_research_operation"])) is None
+    payloads = replay._stream_payloads("deterministic-chat", [{"role": "user", "content": marker}])
+    call = payloads[0]["choices"][0]["delta"]["tool_calls"][0]
+    assert call["function"]["name"] == "plane_prepare_research_operation"
+    assert json.loads(call["function"]["arguments"])["action"] == "create_task"
+    assert payloads[-1]["choices"][0]["finish_reason"] == "tool_calls"
+    answered = replay._stream_payloads(
+        "deterministic-chat",
+        [
+            {"role": "user", "content": marker},
+            {"role": "assistant", "tool_calls": [call]},
+            {"role": "tool", "tool_call_id": replay.PLANE_PROPOSAL_TOOL_ID, "content": "{}"},
+        ],
+    )
+    assert answered[0]["choices"][0]["delta"]["content"] == replay.PLANE_PROPOSAL_OUTPUT
