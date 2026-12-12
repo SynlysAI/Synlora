@@ -2,9 +2,11 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import {
+  DRAFT_MODEL_KEY,
   clearLastModelPreference,
   isModelUnavailableError,
   readLastModelPreference,
+  resolveChatModelSpec,
   writeLastModelPreference
 } from '../../src/utils/modelSelectionMemory.js'
 
@@ -85,4 +87,95 @@ test('识别模型不存在或无权使用的业务错误', () => {
     false
   )
   assert.equal(isModelUnavailableError(null), false)
+})
+
+test('新建对话按显式草稿选择、上次使用、智能体默认的顺序解析', () => {
+  assert.equal(
+    resolveChatModelSpec({
+      threadId: null,
+      selectedByThread: { [DRAFT_MODEL_KEY]: 'draft:model' },
+      threadModelSpec: 'thread:model',
+      lastUsedModelSpec: 'last:model',
+      agentDefaultModel: 'default:model'
+    }),
+    'draft:model'
+  )
+  assert.equal(
+    resolveChatModelSpec({
+      threadId: null,
+      selectedByThread: {},
+      threadModelSpec: 'thread:model',
+      lastUsedModelSpec: 'last:model',
+      agentDefaultModel: 'default:model'
+    }),
+    'last:model'
+  )
+  assert.equal(
+    resolveChatModelSpec({
+      threadId: null,
+      selectedByThread: {},
+      threadModelSpec: 'thread:model',
+      lastUsedModelSpec: '',
+      agentDefaultModel: 'default:model'
+    }),
+    'default:model'
+  )
+})
+
+test('已有对话按当前选择、Conversation、智能体默认的顺序解析，不读取上次使用模型', () => {
+  assert.equal(
+    resolveChatModelSpec({
+      threadId: 'thread-1',
+      selectedByThread: { 'thread-1': 'selected:model' },
+      threadModelSpec: 'thread:model',
+      lastUsedModelSpec: 'last:model',
+      agentDefaultModel: 'default:model'
+    }),
+    'selected:model'
+  )
+  assert.equal(
+    resolveChatModelSpec({
+      threadId: 'thread-1',
+      selectedByThread: {},
+      threadModelSpec: 'thread:model',
+      lastUsedModelSpec: 'last:model',
+      agentDefaultModel: 'default:model'
+    }),
+    'thread:model'
+  )
+  assert.equal(
+    resolveChatModelSpec({
+      threadId: 'thread-1',
+      selectedByThread: {},
+      threadModelSpec: '',
+      lastUsedModelSpec: 'last:model',
+      agentDefaultModel: 'default:model'
+    }),
+    'default:model'
+  )
+})
+
+test('上次使用的模型更新后，新草稿立即使用最新模型', () => {
+  const selectedByThread = {}
+
+  assert.equal(
+    resolveChatModelSpec({
+      threadId: null,
+      selectedByThread,
+      threadModelSpec: '',
+      lastUsedModelSpec: 'old:model',
+      agentDefaultModel: 'default:model'
+    }),
+    'old:model'
+  )
+  assert.equal(
+    resolveChatModelSpec({
+      threadId: null,
+      selectedByThread,
+      threadModelSpec: '',
+      lastUsedModelSpec: 'new:model',
+      agentDefaultModel: 'default:model'
+    }),
+    'new:model'
+  )
 })

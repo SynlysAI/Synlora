@@ -949,9 +949,11 @@ import {
   writeToolApprovalModePreference
 } from '@/utils/toolApproval'
 import {
+  DRAFT_MODEL_KEY,
   clearLastModelPreference,
   isModelUnavailableError,
   readLastModelPreference,
+  resolveChatModelSpec,
   writeLastModelPreference
 } from '@/utils/modelSelectionMemory'
 
@@ -1402,7 +1404,6 @@ watch(
 
 // ==================== 对话级模型覆盖 ====================
 // 当前选择优先；否则依次使用 Conversation、智能体和系统默认模型。
-const DRAFT_MODEL_KEY = '__draft__'
 const selectedModelByThread = reactive({})
 const savedToolApprovalMode = ref(readToolApprovalModePreference())
 const agentDefaultModel = computed(
@@ -1412,31 +1413,23 @@ const agentDefaultModel = computed(
     configStore.config?.default_model ||
     ''
 )
-const currentModelSpec = computed(
-  () =>
-    selectedModelByThread[currentChatId.value || DRAFT_MODEL_KEY] ||
-    currentThread.value?.metadata?.model_spec ||
-    agentDefaultModel.value
-)
-
 // 当前用户最后一次成功发送使用的模型；只用于新建对话的草稿默认值。
 const lastUsedModelSpec = ref(readLastModelPreference(userStore.uid))
 watch(
   () => userStore.uid,
   (uid) => {
     lastUsedModelSpec.value = readLastModelPreference(uid)
+    delete selectedModelByThread[DRAFT_MODEL_KEY]
   }
 )
-watch(
-  [currentChatId, lastUsedModelSpec],
-  ([threadId]) => {
-    if (threadId) return
-    if (selectedModelByThread[DRAFT_MODEL_KEY] !== undefined) return
-    if (lastUsedModelSpec.value) {
-      selectedModelByThread[DRAFT_MODEL_KEY] = lastUsedModelSpec.value
-    }
-  },
-  { immediate: true }
+const currentModelSpec = computed(() =>
+  resolveChatModelSpec({
+    threadId: currentChatId.value,
+    selectedByThread: selectedModelByThread,
+    threadModelSpec: currentThread.value?.metadata?.model_spec,
+    lastUsedModelSpec: lastUsedModelSpec.value,
+    agentDefaultModel: agentDefaultModel.value
+  })
 )
 
 const handleModelSelect = (spec) => {
@@ -3501,10 +3494,12 @@ const handleSendMessage = async ({ images = [], queuePolicy = 'enqueue' } = {}) 
       userInput.value = text
     }
     if (isModelUnavailableError(error)) {
+      const code = error?.response?.data?.detail?.code
+      const reason = code === 'model_not_accessible' ? '无权使用该模型' : '上次使用的模型已不可用'
       clearLastModelPreference(userStore.uid)
       lastUsedModelSpec.value = ''
       delete selectedModelByThread[threadId]
-      message.error('上次使用的模型已不可用，已清除记忆，请重新选择模型后再发送')
+      message.error(`${reason}，已清除记忆，请重新选择模型后再发送`)
     } else {
       handleChatError(error, 'send')
     }

@@ -12,10 +12,10 @@ Owner：web/src/components/AgentChatComponent.vue
 
 ### 实现方案
 
-在浏览器本地按用户保存“上次成功发送使用的模型”，进入新建对话且草稿尚未显式选择模型时用它填充草稿选择。偏好只在运行被接受（非 `rejected`）后写入；发送被 `chat_model_not_found` 或 `model_not_accessible` 拒绝时清除偏好并提示重新选择。已有对话仍按 `selectedModelByThread`、`Conversation.metadata.model_spec`、智能体默认模型的顺序解析，不读取该偏好。
+在浏览器本地按用户保存“上次成功发送使用的模型”。输入框展示模型由 `resolveChatModelSpec` 统一解析：已有对话按显式选择、`Conversation.metadata.model_spec`、智能体默认模型；新建对话按显式草稿选择、上次成功发送模型、智能体默认模型。偏好只在运行被接受（非 `rejected`）后写入；发送被 `chat_model_not_found` 或 `model_not_accessible` 拒绝时清除偏好并提示重新选择。
 
 - `web/src/utils/modelSelectionMemory.js` 拥有 `yuxi:last_model_spec:<uid>` 的读写、清除和模型不可用错误识别；只保存 `provider_id:model_id`，不保存 API Key。
-- `AgentChatComponent.vue` 在 `currentChatId` 为空且草稿键不存在时填充 `selectedModelByThread[DRAFT_MODEL_KEY]`；发送被接受后写入偏好；失败分支清除偏好并提示“上次使用的模型已不可用，已清除记忆，请重新选择模型后再发送”。
+- `AgentChatComponent.vue` 通过 `resolveChatModelSpec` 解析当前展示模型；发送被接受后写入偏好；失败分支清除偏好并区分“模型不存在”与“无权使用”提示；用户切换时清理草稿键。
 - 不新增后端接口、数据库列或迁移。
 
 ## 替代方案
@@ -30,4 +30,4 @@ Owner：web/src/components/AgentChatComponent.vue
 
 ## 验证
 
-`pnpm run test:unit` 413 passed，其中 `modelSelectionMemory.test.js` 覆盖按用户隔离、空输入、storage 不可用和模型不可用错误识别，`conversationModelBinding.test.js` 覆盖草稿填充、发送后写入偏好和失败清除。`pnpm run lint:check`、`pnpm run build` 通过。真实页面以 testuser 验证：发送使用 `HW-LOCAL:qwen3.8` 后新建对话默认同一模型，刷新后仍保留；将偏好改为不存在的 `HW-LOCAL:missing-model` 后发送返回 422，偏好被清除，新建对话回退 `HW-LOCAL:deepseek-v4.1-flash`。未验证跨设备同步，因为该能力不在本次范围。
+`pnpm run test:unit` 416 passed，其中 `modelSelectionMemory.test.js` 覆盖按用户隔离、空输入、storage 不可用、模型不可用错误识别，以及新建/已有对话的模型解析优先级和“上次模型更新后新草稿立即使用最新模型”的行为测试；`conversationModelBinding.test.js` 覆盖组件装配、发送后写入偏好和失败清除。`pnpm run lint:check`、`pnpm run build` 通过。真实页面以 testuser 验证：发送使用 `HW-LOCAL:qwen3.8` 后新建对话默认同一模型，刷新后仍保留；将偏好改为不存在的 `HW-LOCAL:missing-model` 后发送返回 422，偏好被清除，新建对话回退 `HW-LOCAL:deepseek-v4.1-flash`。未验证跨设备同步，因为该能力不在本次范围。
