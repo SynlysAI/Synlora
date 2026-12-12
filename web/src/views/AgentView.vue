@@ -208,16 +208,23 @@ const consumeRouteAgentSelection = async () => {
   }
 }
 
+let prefillInFlight = false
 const consumeRoutePrefill = async () => {
+  if (prefillInFlight) return
   const prefill = route.query.prefill
   if (typeof prefill !== 'string' || !prefill.trim()) return
-  await nextTick()
-  const chat = chatComponentRef.value
-  if (!chat?.applyPrefill) return
-  chat.applyPrefill(prefill)
-  const nextQuery = { ...route.query }
-  delete nextQuery.prefill
-  await router.replace({ query: nextQuery })
+  prefillInFlight = true
+  try {
+    await nextTick()
+    const chat = chatComponentRef.value
+    if (!chat?.applyPrefill) return
+    chat.applyPrefill(prefill)
+    const nextQuery = { ...route.query }
+    delete nextQuery.prefill
+    await router.replace({ query: nextQuery })
+  } finally {
+    prefillInFlight = false
+  }
 }
 
 watch(
