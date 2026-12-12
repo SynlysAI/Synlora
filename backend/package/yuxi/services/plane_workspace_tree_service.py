@@ -72,12 +72,17 @@ async def _save_cached(key: str, payload: dict) -> None:
 
 
 def _error_code(exc: PlaneMcpError) -> str:
+    """读取 Plane 工具级错误的机器码。
+
+    统一 MCP 的工具错误把码放在 ``error_code``（与 REST 信封同名字段）；
+    兼容仍按 ``code`` / ``data.code`` / ``data.details.code`` 传码的调用方与夹具。
+    """
     error = exc.error if isinstance(exc.error, dict) else {}
     data = error.get("data")
     data = data if isinstance(data, dict) else {}
     details = data.get("details")
     details = details if isinstance(details, dict) else {}
-    return str(error.get("code") or data.get("code") or details.get("code") or "")
+    return str(error.get("error_code") or error.get("code") or data.get("code") or details.get("code") or "")
 
 
 def _is_stale_error(exc: PlaneMcpError) -> bool:
