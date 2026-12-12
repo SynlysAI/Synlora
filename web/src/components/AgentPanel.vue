@@ -86,17 +86,41 @@
           <div class="tree-toolbar-actions">
             <button
               class="header-action-btn"
-              :title="activeTreeScope === 'workspace' ? '搜索个人空间' : '搜索对话目录'"
-              :aria-label="activeTreeScope === 'workspace' ? '搜索个人空间' : '搜索对话目录'"
-              :disabled="activeTreeScope === 'thread' && !threadId"
+              :title="
+                activeTreeScope === 'plane'
+                  ? '科研空间暂不支持搜索'
+                  : activeTreeScope === 'workspace'
+                    ? '搜索个人空间'
+                    : '搜索对话目录'
+              "
+              :aria-label="
+                activeTreeScope === 'plane'
+                  ? '科研空间暂不支持搜索'
+                  : activeTreeScope === 'workspace'
+                    ? '搜索个人空间'
+                    : '搜索对话目录'
+              "
+              :disabled="activeTreeScope === 'plane' || (activeTreeScope === 'thread' && !threadId)"
               @click="fileSearchOpen = true"
             >
               <Search :size="15" />
             </button>
             <button
               class="header-action-btn"
-              :title="activeTreeScope === 'workspace' ? '刷新个人空间' : '刷新文件'"
-              :aria-label="activeTreeScope === 'workspace' ? '刷新个人空间' : '刷新文件'"
+              :title="
+                activeTreeScope === 'plane'
+                  ? '刷新科研空间'
+                  : activeTreeScope === 'workspace'
+                    ? '刷新个人空间'
+                    : '刷新文件'
+              "
+              :aria-label="
+                activeTreeScope === 'plane'
+                  ? '刷新科研空间'
+                  : activeTreeScope === 'workspace'
+                    ? '刷新个人空间'
+                    : '刷新文件'
+              "
               @click="emitRefresh"
             >
               <RefreshCw :size="15" />
@@ -189,6 +213,21 @@
             </FileTreeComponent>
           </div>
         </div>
+        <div v-show="activeTreeScope === 'plane'" class="tree-scope-pane">
+          <PlaneTreeComponent
+            :tree-data="planeTreeData"
+            :loading="planeTreeLoading"
+            :error="planeTreeError"
+            :version="planeTreeRaw?.tree_version"
+            :generated-at="planeTreeRaw?.generated_at"
+            :stale="planeTreeStale"
+            :scope="planeTreeScope"
+            :reset-key="threadId"
+            @refresh="refreshPlaneTree"
+            @update:scope="setPlaneTreeScope"
+            @select-node="(node) => emit('select-plane-node', node)"
+          />
+        </div>
       </div>
       <div v-show="activeSection?.type === 'file'" class="preview-pane">
         <AgentFilePreview
@@ -273,6 +312,7 @@ import { Modal, message } from 'ant-design-vue'
 import FileTreeComponent from '@/components/FileTreeComponent.vue'
 import AgentFilePreview from '@/components/AgentFilePreview.vue'
 import GlobalSearchModal from '@/components/GlobalSearchModal.vue'
+import PlaneTreeComponent from '@/components/PlaneTreeComponent.vue'
 import FileTypeIcon from '@/components/common/FileTypeIcon.vue'
 import FallbackAvatar from '@/components/common/FallbackAvatar.vue'
 import SubagentThreadView from '@/components/SubagentThreadView.vue'
@@ -302,7 +342,9 @@ import {
 } from '@/apis/workspace_api'
 import { normalizePreviewResponse } from '@/utils/file_preview'
 import { parseDownloadFilename } from '@/utils/file_utils'
+import { buildPlaneTree } from '@/utils/planeTree'
 import { threadApi } from '@/apis/agent_api'
+import { planeApi } from '@/apis/plane_api'
 
 const props = defineProps({
   runs: { type: Array, default: () => [] },
@@ -312,6 +354,10 @@ const props = defineProps({
   },
   threadId: {
     type: String,
+    default: null
+  },
+  planeContext: {
+    type: Object,
     default: null
   },
   activeRunId: {
@@ -371,7 +417,8 @@ const emit = defineEmits([
   'view-mode-change',
   'toggle-maximize',
   'activate-section',
-  'close-section'
+  'close-section',
+  'select-plane-node'
 ])
 const currentFile = ref(null)
 const currentFilePath = ref('')
@@ -383,11 +430,17 @@ const selectedKeys = ref([])
 const expandedKeys = ref([])
 const deletingPaths = ref(new Set())
 
-// 个人空间（个人 workspace）树：与对话目录相互独立、切换保活。
-const treeScopes = [
+// 个人空间（个人 workspace）与科研空间树：与对话目录相互独立、切换保活。
+const baseTreeScopes = [
   { key: 'thread', label: '对话目录' },
   { key: 'workspace', label: '个人空间' }
 ]
+const treeScopes = computed(() => {
+  if (!props.planeContext?.plane_mcp || !props.planeContext?.workspace_tree_enabled) {
+    return baseTreeScopes
+  }
+  return [...baseTreeScopes, { key: 'plane', label: '科研空间' }]
+})
 const activeTreeScope = ref('thread')
 const workspaceTreeData = ref([])
 const workspaceSelectedKeys = ref([])
@@ -395,6 +448,13 @@ const workspaceExpandedKeys = ref([])
 const workspaceLoading = ref(false)
 const workspaceError = ref('')
 const workspaceLoaded = ref(false)
+const planeTreeData = ref([])
+const planeTreeRaw = ref(null)
+const planeTreeLoading = ref(false)
+const planeTreeError = ref('')
+const planeTreeStale = ref(false)
+const planeTreeScope = ref('mine')
+let planeTreeGeneration = 0
 const isResizing = ref(false)
 const fileSearchOpen = ref(false)
 const sectionTabsRef = ref(null)
@@ -409,6 +469,13 @@ const hasMessageDebugSection = computed(() =>
     (section) => section.type === 'message-debug' || section.key === 'message-debug'
   )
 )
+const planeTreeAvailable = computed(() => treeScopes.value.some((scope) => scope.key === 'plane'))
+const defaultPlaneScope = computed(() => {
+  const actor = props.planeContext?.plane_meta?.actor || {}
+  if (actor.is_main_pi || actor.is_research_admin) return 'group'
+  if (actor.is_mentor) return 'mentoring'
+  return 'mine'
+})
 const activeSection = computed(
   () => normalizedSections.value.find((section) => section.key === props.activeSectionKey) || null
 )
@@ -757,6 +824,54 @@ const onWorkspaceFileSelect = (nextSelectedKeys, { node }) => {
   emit('open-preview', node.fileData, false)
 }
 
+const resetPlaneTree = () => {
+  planeTreeGeneration += 1
+  planeTreeLoading.value = false
+  planeTreeData.value = []
+  planeTreeRaw.value = null
+  planeTreeError.value = ''
+  planeTreeStale.value = false
+  planeTreeScope.value = defaultPlaneScope.value
+}
+
+const loadPlaneTree = async ({ force = false } = {}) => {
+  if (!props.threadId || !planeTreeAvailable.value) return
+  const generation = ++planeTreeGeneration
+  planeTreeLoading.value = true
+  planeTreeError.value = ''
+  try {
+    const payload = await planeApi.getWorkspaceTree({
+      threadId: props.threadId,
+      scope: planeTreeScope.value,
+      treeVersion: force ? null : planeTreeRaw.value?.tree_version || null,
+      refresh: force
+    })
+    if (generation !== planeTreeGeneration) return
+    planeTreeRaw.value = payload
+    planeTreeData.value = buildPlaneTree(payload?.nodes || [])
+    planeTreeStale.value = Boolean(payload?.stale)
+  } catch (error) {
+    if (generation !== planeTreeGeneration) return
+    planeTreeError.value = error?.detail?.message || error?.message || '科研空间加载失败'
+  } finally {
+    if (generation === planeTreeGeneration) {
+      planeTreeLoading.value = false
+    }
+  }
+}
+
+const setPlaneTreeScope = (scope) => {
+  if (!['mine', 'mentoring', 'group'].includes(scope) || scope === planeTreeScope.value) return
+  planeTreeScope.value = scope
+  planeTreeData.value = []
+  planeTreeRaw.value = null
+  planeTreeStale.value = false
+  planeTreeError.value = ''
+  void loadPlaneTree({ force: true })
+}
+
+const refreshPlaneTree = () => loadPlaneTree({ force: true })
+
 const setTreeScope = (scope) => {
   if (activeTreeScope.value === scope) return
   activeTreeScope.value = scope
@@ -1078,6 +1193,10 @@ const releaseWorkspacePreviewCache = () => {
 }
 
 const emitRefresh = async () => {
+  if (activeTreeScope.value === 'plane') {
+    await loadPlaneTree({ force: true })
+    return
+  }
   if (activeTreeScope.value === 'workspace') {
     releaseWorkspacePreviewCache()
     await refreshWorkspaceTree({ force: true, refreshPreview: true })
@@ -1166,7 +1285,9 @@ onMounted(() => {
 onActivated(() => {
   const wasInactive = !componentActive.value
   componentActive.value = true
-  if (wasInactive && activeTreeScope.value === 'workspace') {
+  if (wasInactive && activeTreeScope.value === 'plane') {
+    void loadPlaneTree({ force: true })
+  } else if (wasInactive && activeTreeScope.value === 'workspace') {
     void refreshWorkspaceTree({ force: true, refreshPreview: true })
   } else if (wasInactive && props.filesystemVisible) {
     void refreshFileSystem({ silent: true })
@@ -1207,8 +1328,12 @@ watch(
     expandedKeys.value = []
     selectedKeys.value = []
     filesystemError.value = ''
+    resetPlaneTree()
     if (threadId && props.filesystemVisible) {
       refreshFileSystem({ ensure: true })
+    }
+    if (threadId && activeTreeScope.value === 'plane' && planeTreeAvailable.value) {
+      void loadPlaneTree({ force: true })
     }
   }
 )
@@ -1230,8 +1355,34 @@ watch(
     if (!visible || !componentActive.value) return
     if (activeTreeScope.value === 'workspace') {
       void refreshWorkspaceTree({ force: true, refreshPreview: true })
+    } else if (activeTreeScope.value === 'plane') {
+      void loadPlaneTree({ force: true })
     } else void refreshFileSystem({ silent: true })
   }
+)
+
+watch(activeTreeScope, (scope) => {
+  if (
+    scope === 'plane' &&
+    planeTreeAvailable.value &&
+    (!planeTreeData.value.length || planeTreeError.value)
+  ) {
+    void loadPlaneTree()
+  }
+})
+
+watch(
+  planeTreeAvailable,
+  (available) => {
+    if (!available) {
+      if (activeTreeScope.value === 'plane') activeTreeScope.value = 'thread'
+      resetPlaneTree()
+      return
+    }
+    planeTreeScope.value = defaultPlaneScope.value
+    if (activeTreeScope.value === 'plane') void loadPlaneTree()
+  },
+  { immediate: true }
 )
 
 watch([() => props.filesystemPollingActive, componentActive], syncFilesystemRefreshPolling)
@@ -1240,7 +1391,9 @@ watch(
   () => props.filesystemRefreshVersion,
   () => {
     if (!props.filesystemVisible || !componentActive.value) return
-    if (activeTreeScope.value === 'workspace') {
+    if (activeTreeScope.value === 'plane') {
+      void loadPlaneTree()
+    } else if (activeTreeScope.value === 'workspace') {
       void refreshWorkspaceTree({ force: true, refreshPreview: true })
     } else {
       void refreshFileSystem({ silent: true, ensure: true })

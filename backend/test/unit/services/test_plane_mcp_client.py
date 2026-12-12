@@ -73,6 +73,45 @@ async def test_call_tool_returns_text_and_raises_on_error(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_call_tool_exposes_tool_error_text(monkeypatch):
+    """工具级 isError 的文本要进入结构化字段，供 stale 判定使用。"""
+
+    async def patched_rpc(self, method, params=None):
+        if method == "tools/call":
+            return {"isError": True, "content": [{"type": "text", "text": "stale snapshot"}]}
+        return {}
+
+    monkeypatch.setattr(client_mod.PlaneUnifiedMcpClient, "_rpc", patched_rpc)
+    client = client_mod.PlaneUnifiedMcpClient("http://plane.test/api/mcp/", "pum_token")
+
+    with pytest.raises(client_mod.PlaneMcpError) as exc:
+        await client.call_tool("plane_get_workspace_tree", {})
+
+    assert exc.value.error["message"] == "stale snapshot"
+
+
+@pytest.mark.asyncio
+async def test_call_tool_parses_json_tool_error(monkeypatch):
+    """工具级 JSON 错误文本要保留 code，供 stale 判定。"""
+
+    async def patched_rpc(self, method, params=None):
+        if method == "tools/call":
+            return {
+                "isError": True,
+                "content": [{"type": "text", "text": '{"code":"version_mismatch","message":"stale"}'}],
+            }
+        return {}
+
+    monkeypatch.setattr(client_mod.PlaneUnifiedMcpClient, "_rpc", patched_rpc)
+    client = client_mod.PlaneUnifiedMcpClient("http://plane.test/api/mcp/", "pum_token")
+
+    with pytest.raises(client_mod.PlaneMcpError) as exc:
+        await client.call_tool("plane_get_workspace_tree", {})
+
+    assert exc.value.error["code"] == "version_mismatch"
+
+
+@pytest.mark.asyncio
 async def test_build_tools_filters_write_and_unauthorized(monkeypatch):
     tool_defs = [
         {
@@ -82,6 +121,7 @@ async def test_build_tools_filters_write_and_unauthorized(monkeypatch):
         },
         {"name": "plane_write_thing", "description": "写", "inputSchema": {}},
         {"name": "plane_get_context", "description": "上下文", "inputSchema": {}},
+        {"name": "plane_search_data", "description": "搜索数据", "inputSchema": {}},
         {"name": "plane_secret_tool", "description": "未授权", "inputSchema": {}},
     ]
 
@@ -98,10 +138,16 @@ async def test_build_tools_filters_write_and_unauthorized(monkeypatch):
         "t1",
         {
             "url": "http://plane.test/api/mcp/",
-            "allowed_tools": ["plane_list_nodes", "plane_get_context", "plane_write_thing", "plane_secret_tool"],
+            "allowed_tools": [
+                "plane_list_nodes",
+                "plane_get_context",
+                "plane_search_data",
+                "plane_write_thing",
+                "plane_secret_tool",
+            ],
         },
     )
-    assert [t.name for t in tools] == ["plane_list_nodes", "plane_get_context"]
+    assert [t.name for t in tools] == ["plane_list_nodes", "plane_get_context", "plane_search_data"]
 
 
 @pytest.mark.asyncio
@@ -197,6 +243,58 @@ async def test_build_tools_keeps_uuid_constraint_hint(monkeypatch):
 async def test_build_tools_empty_without_token(monkeypatch):
     monkeypatch.setattr(client_mod, "load_plane_mcp_token", lambda _t: _async(""))
     assert await client_mod.build_plane_runtime_tools("t1", {"url": "x"}) == []
+
+
+@pytest.mark.asyncio
+async def test_rpc_wraps_transport_error(monkeypatch):
+    """Plane 连接失败应包装为业务异常，不能冒泡成 HTTP 500。"""
+
+    class FakeAsyncClient:
+        def __init__(self, timeout):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def send(self, request):
+            raise httpx.ConnectError("connection refused")
+
+    monkeypatch.setattr(client_mod.httpx, "AsyncClient", FakeAsyncClient)
+    client = client_mod.PlaneUnifiedMcpClient("http://plane.test/api/mcp/", "pum_token")
+
+    with pytest.raises(client_mod.PlaneMcpError) as exc:
+        await client._rpc("tools/list")
+
+    assert "服务不可达" in str(exc.value)
+
+
+@pytest.mark.asyncio
+async def test_rpc_marks_401_as_token_invalid(monkeypatch):
+    """上游 401 带结构化 code，供树服务映射为凭证过期。"""
+
+    class FakeAsyncClient:
+        def __init__(self, timeout):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def send(self, request):
+            return httpx.Response(401, json={"detail": "invalid token"})
+
+    monkeypatch.setattr(client_mod.httpx, "AsyncClient", FakeAsyncClient)
+    client = client_mod.PlaneUnifiedMcpClient("http://plane.test/api/mcp/", "pum_token")
+
+    with pytest.raises(client_mod.PlaneMcpError) as exc:
+        await client._rpc("tools/list")
+
+    assert exc.value.error["code"] == "plane_token_invalid"
 
 
 def _async(value):

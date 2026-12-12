@@ -36,12 +36,12 @@ Yuxi is built for teams that need control over their data, models, and permissio
 
 ### Prerequisites
 
-Install [Docker Engine](https://docs.docker.com/get-docker/) and Docker Compose, and have a working LLM API available. The repository's default configuration targets `v0.7.3`.
+Install [Docker Engine](https://docs.docker.com/get-docker/) and Docker Compose, and have a working LLM API available. The repository's default configuration targets `v0.11.0`.
 
 ### 1. Get the Code and Initialize
 
 ```bash
-git clone --branch v0.7.3 --depth 1 https://github.com/xerrors/Yuxi.git
+git clone --branch v0.11.0 --depth 1 https://github.com/xerrors/Yuxi.git
 cd Yuxi
 
 # Linux/macOS
