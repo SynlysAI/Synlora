@@ -4,6 +4,23 @@
 
 同一版本的多次更新按功能归并。后续修复某项功能引入的问题时，直接更新原条目，避免同一问题在多个位置重复出现。当前版本的条目优先说明用户影响、操作变化和验证边界；实现细节只保留对升级、排障或贡献有帮助的部分。
 
+## v0.12.0 (2026-12-12)
+
+### 功能
+
+- Plane 数据引用从只展示升级为服务端落库：工具结果投影时调用 `plane_record_data_citation`，把回答中的固定资产版本引用写回 Plane；按 `(asset, source)` 幂等，失败只告警不阻塞对话。
+- 交付产物回流为 `DATA_PRODUCT`：`present_artifacts` 交付成功后调用 `plane_create_data_product`，用本轮引用作为 `input_asset_ids` 血缘；同一 run 的多个产物按交付 ID 区分。
+- 新增需审批的 Plane 写工具装配：`plane_link_data`（绑定数据）与 `plane_request_index`（请求索引）；仍受 `PLANE_WRITE_TOOLS_ENABLED`、会话 `allowed_tools` 与审批中间件约束。
+
+### 配置
+
+- 新增 `PLANE_DATA_BACKFLOW_ENABLED`，默认关闭。开启后服务端用线程 MCP 凭证调用引用落库与产物回流；需要 Plane 连接为动态科研 `read_write`，且 Plane 侧启用 `RESEARCH_MCP_WRITE_ENABLED` 与工作区 `research_mcp_write_enabled`（Plane 11.66.0 起提供对应写工具）。
+
+### 边界
+
+- 访问账本由 Plane 读操作自动写入，Synlora 不重复调用 `plane_record_data_access`；外部 SpecLabOS 引用没有 `asset_revision_id`，不伪造引用。
+- 引用与产物回流是旁路：MCP 凭证缺失/过期或 Plane 不可达时跳过并告警，不影响对话与交付状态。
+
 ## v0.11.1 (2026-12-12)
 
 ### 文档

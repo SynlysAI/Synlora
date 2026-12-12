@@ -77,6 +77,8 @@ class PlaneConfig:
     plane_artifact_delivery_enabled: bool = False
     # 是否启用 Plane 科研空间树镜像（会话内只读树入口）。
     plane_workspace_tree_enabled: bool = False
+    # 是否把数据引用与交付产物回流到 Plane（服务端写，不进入 Agent 工具面）。
+    plane_data_backflow_enabled: bool = False
 
     @classmethod
     def from_env(cls) -> PlaneConfig:
@@ -106,6 +108,7 @@ class PlaneConfig:
             plane_write_tools_enabled=_env_bool("PLANE_WRITE_TOOLS_ENABLED", False),
             plane_artifact_delivery_enabled=_env_bool("PLANE_ARTIFACT_DELIVERY_ENABLED", False),
             plane_workspace_tree_enabled=_env_bool("PLANE_WORKSPACE_TREE_ENABLED", False),
+            plane_data_backflow_enabled=_env_bool("PLANE_DATA_BACKFLOW_ENABLED", False),
         )
 
 
