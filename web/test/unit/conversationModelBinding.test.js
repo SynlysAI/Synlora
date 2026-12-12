@@ -7,26 +7,18 @@ const source = readFileSync(
   'utf8'
 )
 
-test('模型选择按当前选择、Conversation、智能体默认的顺序解析', () => {
+test('组件通过 resolveChatModelSpec 解析当前展示模型', () => {
   const modelBlock = source.slice(
     source.indexOf('const currentModelSpec = computed'),
     source.indexOf('const handleModelSelect')
   )
 
-  for (const expression of [
-    'selectedModelByThread',
-    'currentThread.value?.metadata?.model_spec',
-    'agentDefaultModel.value'
-  ]) assert.ok(modelBlock.includes(expression), expression)
-
-  assert.ok(
-    modelBlock.indexOf('selectedModelByThread') <
-      modelBlock.indexOf('currentThread.value?.metadata?.model_spec')
-  )
-  assert.ok(
-    modelBlock.indexOf('currentThread.value?.metadata?.model_spec') <
-      modelBlock.indexOf('agentDefaultModel.value')
-  )
+  assert.match(modelBlock, /resolveChatModelSpec\(\{/)
+  assert.match(modelBlock, /threadId: currentChatId\.value/)
+  assert.match(modelBlock, /selectedByThread: selectedModelByThread/)
+  assert.match(modelBlock, /threadModelSpec: currentThread\.value\?\.metadata\?\.model_spec/)
+  assert.match(modelBlock, /lastUsedModelSpec: lastUsedModelSpec\.value/)
+  assert.match(modelBlock, /agentDefaultModel: agentDefaultModel\.value/)
 })
 
 test('发送当前展示模型并在请求被接受后同步 Conversation metadata', () => {
@@ -43,14 +35,13 @@ test('发送当前展示模型并在请求被接受后同步 Conversation metada
 
 test('新建对话从本地偏好恢复上次成功使用的模型', () => {
   const modelBlock = source.slice(
-    source.indexOf('const currentModelSpec = computed'),
+    source.indexOf('const lastUsedModelSpec'),
     source.indexOf('const handleModelSelect')
   )
 
   assert.match(modelBlock, /readLastModelPreference\(userStore\.uid\)/)
-  assert.match(modelBlock, /lastUsedModelSpec/)
-  assert.match(modelBlock, /selectedModelByThread\[DRAFT_MODEL_KEY\]/)
-  assert.match(modelBlock, /if \(threadId\) return/)
+  assert.match(modelBlock, /delete selectedModelByThread\[DRAFT_MODEL_KEY\]/)
+  assert.match(modelBlock, /lastUsedModelSpec: lastUsedModelSpec\.value/)
 })
 
 test('发送被接受后记录本次模型', () => {

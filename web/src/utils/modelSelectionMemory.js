@@ -6,6 +6,8 @@
 
 const STORAGE_KEY_PREFIX = 'yuxi:last_model_spec:'
 
+export const DRAFT_MODEL_KEY = '__draft__'
+
 const resolveStorage = (storage) =>
   storage || (typeof window !== 'undefined' ? window.localStorage : null)
 
@@ -52,4 +54,23 @@ export const clearLastModelPreference = (uid, storage) => {
 export const isModelUnavailableError = (error) => {
   const code = error?.response?.data?.detail?.code
   return code === 'chat_model_not_found' || code === 'model_not_accessible'
+}
+
+/**
+ * 解析输入框当前应展示的模型。
+ *
+ * 已有对话：显式选择 > Conversation metadata > 智能体默认。
+ * 新建对话：显式草稿选择 > 上次成功发送使用的模型 > 智能体默认。
+ */
+export const resolveChatModelSpec = ({
+  threadId,
+  selectedByThread,
+  threadModelSpec,
+  lastUsedModelSpec,
+  agentDefaultModel
+}) => {
+  const selected = selectedByThread?.[threadId || DRAFT_MODEL_KEY]
+  if (selected) return selected
+  if (threadId) return threadModelSpec || agentDefaultModel
+  return lastUsedModelSpec || agentDefaultModel
 }
