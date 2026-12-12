@@ -14,7 +14,7 @@
 
 ### 配置
 
-- 依赖 Plane 11.72.0 的只读服务端点 `GET /api/research/workspaces/<workspace_id>/synlora/workspace-tree/`，使用现有共享 `SYNLORA_SERVICE_TOKEN` / `PLANE_SERVICE_TOKEN` 与 `X-Plane-User-ID`；Plane 每次请求重算成员关系与 ACL。
+- 依赖 Plane 11.73.0 的只读服务端点 `GET /api/research/workspaces/<workspace_id>/synlora/workspace-tree/`，使用现有共享 `SYNLORA_SERVICE_TOKEN` / `PLANE_SERVICE_TOKEN` 与 `X-Plane-User-ID`；Plane 每次请求重算成员关系与 ACL。
 - `PLANE_WORKSPACE_TREE_ENABLED` 继续作为总开关；`GET /api/system/config` 增加只读 `plane_workspace_tree_enabled` 供前端 gating。
 
 ### 边界
