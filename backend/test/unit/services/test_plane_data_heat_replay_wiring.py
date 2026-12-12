@@ -13,6 +13,7 @@ import pytest
 from test.support import openai_replay_server as replay
 from yuxi.services import plane_data_backflow_service as backflow_mod
 from yuxi.services import plane_mcp_client as client_mod
+from yuxi.services import plane_proposal_service as proposal_mod
 from yuxi.services import plane_workspace_tree_service as tree_mod
 from yuxi.services.plane_mcp_client import PlaneMcpError, PlaneUnifiedMcpClient
 
@@ -43,7 +44,9 @@ async def test_fake_mcp_envelope_is_understood_by_real_client(replay_server):
     """tools/list、正常结果、stale 错误与 401 都按真实客户端的错误分类落地。"""
     client = _client(replay_server)
     listed = await client.list_tools()
-    assert {tool["name"] for tool in listed} == set(replay.PLANE_DATA_READ_TOOLS + replay.PLANE_DATA_WRITE_TOOLS)
+    assert {tool["name"] for tool in listed} == set(
+        replay.PLANE_DATA_READ_TOOLS + replay.PLANE_DATA_WRITE_TOOLS + replay.PLANE_PROPOSAL_TOOLS
+    )
 
     raw = await client.call_tool(
         "plane_get_workspace_tree",
@@ -122,3 +125,47 @@ async def test_citation_backflow_records_once_and_tolerates_rejection(replay_ser
         "thr-wiring", "run-2", [message], plane_mcp=plane_mcp, workspace_slug=replay.PLANE_DATA_WORKSPACE_SLUG
     )
     assert rejected == 0
+
+
+async def test_proposal_surface_and_projection_against_fake(replay_server, monkeypatch):
+    """Data Agent 开启：执行工具不装配、提案免审批；假端点的提案投影能被归一为事件负载。"""
+
+    async def _token(_thread_id: str) -> str:
+        return replay.PLANE_DATA_MCP_TOKEN
+
+    monkeypatch.setattr(client_mod, "load_plane_mcp_token", _token)
+    monkeypatch.setattr(client_mod, "_write_tools_enabled", lambda: True)
+    monkeypatch.setattr(client_mod, "_data_agent_enabled", lambda: True)
+    tools = await client_mod.build_plane_runtime_tools(
+        "thr-proposal",
+        {
+            "url": f"{replay_server}{replay.PLANE_DATA_MCP_PATH}",
+            "allowed_tools": [*replay.PLANE_DATA_READ_TOOLS, *replay.PLANE_PROPOSAL_TOOLS],
+        },
+    )
+    by_name = {tool.name: tool for tool in tools}
+    assert "plane_execute_research_operation" not in by_name
+    assert by_name["plane_prepare_research_operation"].metadata["requires_approval"] is False
+
+    raw = await by_name["plane_prepare_research_operation"].ainvoke(
+        {
+            "node": {
+                "domain": "research",
+                "object_type": "ResearchChainNode",
+                "workspace_slug": replay.PLANE_PROPOSAL_SLUG,
+                "id": replay.PLANE_PROPOSAL_NODE_ID,
+            },
+            "request_id": "ci-proposal-request",
+            "action": "create_task",
+            "payload": replay.PLANE_PROPOSAL_PAYLOAD,
+        }
+    )
+    operation = proposal_mod.parse_research_operation(raw)
+    assert operation["operation_id"] == replay.PLANE_PROPOSAL_OPERATION_ID
+    payload = proposal_mod.research_operation_payload(operation)
+    assert (payload["action"], payload["status"], payload["workspace_slug"]) == (
+        "create_task",
+        "PROPOSED",
+        replay.PLANE_PROPOSAL_SLUG,
+    )
+    assert payload["payload"]["title"] == replay.PLANE_PROPOSAL_PAYLOAD["title"]

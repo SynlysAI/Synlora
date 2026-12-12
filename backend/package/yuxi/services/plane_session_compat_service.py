@@ -51,7 +51,13 @@ from yuxi.services.plane_data_backflow_service import (
     record_data_citations,
 )
 from yuxi.services.plane_mcp_client import PlaneUnifiedMcpClient, load_plane_mcp_token, store_plane_mcp_token
+from yuxi.services.plane_proposal_service import (
+    OPERATION_EVENT,
+    parse_research_operation,
+    research_operation_payload,
+)
 from yuxi.services.plane_context_service import (
+    DATA_PROPOSAL_TOOL,
     PlaneMcpRuntime,
     ResearchContextError,
     ResearchContextMetadata,
@@ -937,6 +943,10 @@ class PlaneSessionCompatService:
                 await self._enqueue_artifact_deliveries(thread_id, v1_run_id, message)
             if (message.extra_metadata or {}).get("tool_name") in DATA_TOOL_NAMES:
                 await self._backflow_data_citations(thread_id, v1_run_id, message)
+            if (message.extra_metadata or {}).get("tool_name") == DATA_PROPOSAL_TOOL:
+                await self._emit_research_operation(
+                    thread_id, v1_run_id, message, f"{current_run_id}:terminal:operation:{message.id}"
+                )
             marker = message.id
         await redis.set(marker_key, marker, ex=7 * 24 * 3600)
 
@@ -1255,3 +1265,35 @@ class PlaneSessionCompatService:
                 await self._enqueue_artifact_deliveries(thread_id, v1_run_id, message)
             if (message.extra_metadata or {}).get("tool_name") in DATA_TOOL_NAMES:
                 await self._backflow_data_citations(thread_id, v1_run_id, message)
+            if (message.extra_metadata or {}).get("tool_name") == DATA_PROPOSAL_TOOL:
+                await self._emit_research_operation(thread_id, v1_run_id, message, f"{source}:operation:{message.id}")
+
+    async def _emit_research_operation(
+        self, thread_id: str, v1_run_id: str, message: Message, source_key: str
+    ) -> None:
+        """把提案工具结果投影为 research/operation，供两端渲染提案卡。
+
+        提案投影是工具结果之外的旁路：解析失败或落库异常只告警。``_append_event``
+        的冲突重试耗尽仍向上抛出，由调用方保持游标、下一轮重投。
+        """
+        if not getattr(plane_config, "plane_data_agent_enabled", False):
+            return
+        try:
+            operation = parse_research_operation(message.content)
+        except (TypeError, ValueError):
+            return
+        if operation is None:
+            return
+        try:
+            await self._append_event(
+                thread_id=thread_id,
+                event_type=OPERATION_EVENT,
+                run_id=v1_run_id,
+                payload=research_operation_payload(operation),
+                source_key=source_key,
+            )
+        except RuntimeError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - 提案投影不能影响工具结果投影
+            logger.warning(f"plane research operation projection skipped thread={thread_id} error={exc}")
+

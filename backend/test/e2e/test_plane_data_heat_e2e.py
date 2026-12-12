@@ -95,11 +95,18 @@ async def _create_data_agent(client: httpx.AsyncClient, headers: dict[str, str])
     return slug
 
 
-@pytest_asyncio.fixture
-async def data_heat_thread(e2e_client: httpx.AsyncClient, e2e_headers: dict[str, str]):
-    """委托用户 + 零能力智能体 + 绑定 Plane 上下文与统一 MCP 的 v1 会话。"""
-    await automation._require_replay_server()
-    await _reset_replay_writes(e2e_client, fail_writes=False)
+async def _bound_thread(
+    e2e_client: httpx.AsyncClient,
+    e2e_headers: dict[str, str],
+    *,
+    context: dict,
+    context_token: str,
+    slug: str,
+    allowed_tools: tuple[str, ...],
+    approval_mode: str,
+    title: str,
+) -> SimpleNamespace:
+    """委托用户 + 零能力智能体 + 绑定指定 Plane 上下文与统一 MCP 的 v1 会话。"""
     plane_user_id = f"data-heat-e2e-{uuid.uuid4().hex[:12]}"
     # 换票可能因缺少 PLANE_SERVICE_TOKEN 而跳过：先于任何创建动作执行
     token = await automation._delegated_token(e2e_client, plane_user_id)
@@ -107,31 +114,27 @@ async def data_heat_thread(e2e_client: httpx.AsyncClient, e2e_headers: dict[str,
     await automation._create_provider(e2e_client, e2e_headers)
     auth = {
         "Authorization": f"Bearer {token}",
-        "X-Research-Context-Token": replay.PLANE_DATA_CONTEXT_TOKEN,
+        "X-Research-Context-Token": context_token,
         "X-Plane-MCP-Token": replay.PLANE_DATA_MCP_TOKEN,
     }
     created = await e2e_client.post(
         "/api/v1/sessions",
         json={
-            "title": "[数据热区] workspace tree · e2e",
+            "title": title,
             "assistant_id": agent_slug,
             "model_provider_id": automation.MODEL_SPEC,
-            "approval_mode": "always_allow",
-            "research_context": replay.PLANE_DATA_CONTEXT,
+            "approval_mode": approval_mode,
+            "research_context": context,
             "plane_mcp": {
                 "url": f"{replay.PLANE_FIXTURE_ORIGIN}{replay.PLANE_DATA_MCP_PATH}",
-                "connection_id": replay.PLANE_DATA_CONTEXT["context_id"],
-                "allowed_tools": list(replay.PLANE_DATA_READ_TOOLS),
+                "connection_id": context["context_id"],
+                "allowed_tools": list(allowed_tools),
             },
             "plane_meta": {
-                "workspace": {
-                    "id": replay.PLANE_DATA_WORKSPACE_ID,
-                    "slug": replay.PLANE_DATA_WORKSPACE_SLUG,
-                    "name": "CI Data Heat",
-                },
+                "workspace": {"id": replay.PLANE_DATA_WORKSPACE_ID, "slug": slug, "name": "CI Data Heat"},
                 "target": {"type": "WORKSPACE", "id": replay.PLANE_DATA_WORKSPACE_ID},
                 "actor": {
-                    "id": replay.PLANE_DATA_CONTEXT["subject"]["plane_user_id"],
+                    "id": context["subject"]["plane_user_id"],
                     "display_name": "数据热区 PI（E2E）",
                     "is_main_pi": True,
                 },
@@ -140,14 +143,58 @@ async def data_heat_thread(e2e_client: httpx.AsyncClient, e2e_headers: dict[str,
         headers=auth,
     )
     assert created.status_code == 201, created.text
-    thread_id = created.json()["_id"]
+    return SimpleNamespace(
+        plane_user_id=plane_user_id, token=token, auth=auth, thread_id=created.json()["_id"], agent_slug=agent_slug
+    )
+
+
+async def _release_thread(e2e_client: httpx.AsyncClient, e2e_headers: dict[str, str], session: SimpleNamespace) -> None:
+    await automation._purge_plane_test_user(f"plane:{session.plane_user_id}", session.thread_id)
+    await delete_agent(e2e_client, e2e_headers, session.agent_slug)
+    await automation._delete_provider(e2e_client, e2e_headers)
+    await _reset_replay_writes(e2e_client, fail_writes=False)
+
+
+async def _thread_fixture(e2e_client: httpx.AsyncClient, e2e_headers: dict[str, str], **kwargs):
+    await automation._require_replay_server()
+    await _reset_replay_writes(e2e_client, fail_writes=False)
+    session = await _bound_thread(e2e_client, e2e_headers, **kwargs)
     try:
-        yield SimpleNamespace(plane_user_id=plane_user_id, token=token, auth=auth, thread_id=thread_id)
+        yield session
     finally:
-        await automation._purge_plane_test_user(f"plane:{plane_user_id}", thread_id)
-        await delete_agent(e2e_client, e2e_headers, agent_slug)
-        await automation._delete_provider(e2e_client, e2e_headers)
-        await _reset_replay_writes(e2e_client, fail_writes=False)
+        await _release_thread(e2e_client, e2e_headers, session)
+
+
+@pytest_asyncio.fixture
+async def data_heat_thread(e2e_client: httpx.AsyncClient, e2e_headers: dict[str, str]):
+    """数据热区会话：只读数据工具，完全信任。"""
+    async for session in _thread_fixture(
+        e2e_client,
+        e2e_headers,
+        context=replay.PLANE_DATA_CONTEXT,
+        context_token=replay.PLANE_DATA_CONTEXT_TOKEN,
+        slug=replay.PLANE_DATA_WORKSPACE_SLUG,
+        allowed_tools=replay.PLANE_DATA_READ_TOOLS,
+        approval_mode="always_allow",
+        title="[数据热区] workspace tree · e2e",
+    ):
+        yield session
+
+
+@pytest_asyncio.fixture
+async def proposal_thread(e2e_client: httpx.AsyncClient, e2e_headers: dict[str, str]):
+    """提案会话：读工具 + 提案工具；危险操作需审批，提案本身不单独审批。"""
+    async for session in _thread_fixture(
+        e2e_client,
+        e2e_headers,
+        context=replay.PLANE_PROPOSAL_CONTEXT,
+        context_token=replay.PLANE_PROPOSAL_CONTEXT_TOKEN,
+        slug=replay.PLANE_PROPOSAL_SLUG,
+        allowed_tools=(*replay.PLANE_DATA_READ_TOOLS, *replay.PLANE_PROPOSAL_TOOLS),
+        approval_mode="ask_for_dangerous",
+        title="[数据热区] research proposal · e2e",
+    ):
+        yield session
 
 
 async def _submit_run(client: httpx.AsyncClient, session: SimpleNamespace, label: str) -> str:
@@ -249,3 +296,60 @@ async def test_plane_data_heat_backflow_failure_does_not_fail_the_run(
     await _read_asset_events(e2e_client, session)
     citation = await _wait_for_write_call(e2e_client, CITATION_TOOL, failed=False)
     assert citation["params"]["arguments"]["run_id"] == recovered_run_id
+
+
+async def test_plane_data_heat_proposal_is_projected_without_agent_execution(
+    e2e_client: httpx.AsyncClient, proposal_thread: SimpleNamespace
+):
+    """Agent 提交提案后停下：不触发审批中断，投影为 research/operation，且 Agent 没有执行工具。"""
+    session = proposal_thread
+    submitted = await e2e_client.post(
+        f"/api/v1/sessions/{session.thread_id}/runs",
+        json={
+            "text": f"{replay.PLANE_PROPOSAL_MARKER} 请为课题创建补传原始数据的任务。",
+            "external_run_id": f"proposal:{uuid.uuid4()}",
+            "plane_user": {"id": session.plane_user_id, "display_name": "数据热区(E2E)"},
+        },
+        headers=session.auth,
+    )
+    assert submitted.status_code == 202, submitted.text
+    v1_run_id = submitted.json()["run_id"]
+
+    events = await automation._wait_for_event(e2e_client, session.token, session.thread_id, "turn/end")
+    prepared = next(
+        event["payload"]
+        for event in events
+        if event["type"] == "tool/result" and event["payload"]["name"] == "plane_prepare_research_operation"
+    )
+    assert prepared["ok"] is True
+    assistant = next(event for event in events if event["type"] == "assistant/message")
+    assert assistant["payload"]["content"] == replay.PLANE_PROPOSAL_OUTPUT
+    # 提案不单独审批：会话要求危险操作审批，但 run 直接到终态
+    assert (await automation._read_run_row(v1_run_id))["status"] == "completed"
+
+    operations = [event["payload"] for event in events if event["type"] == "research/operation"]
+    assert len(operations) == 1
+    operation = operations[0]
+    assert (
+        operation["operation_id"],
+        operation["action"],
+        operation["status"],
+        operation["workspace_slug"],
+    ) == (
+        replay.PLANE_PROPOSAL_OPERATION_ID,
+        "create_task",
+        "PROPOSED",
+        replay.PLANE_PROPOSAL_SLUG,
+    )
+    assert operation["payload"]["title"] == replay.PLANE_PROPOSAL_PAYLOAD["title"]
+    assert "execute_research_operation" in operation["allowed_actions"]
+
+    # 执行只由提案卡触发：Agent 工具面没有执行工具，Plane 没有收到任何执行 / 取消调用
+    response = await _replay_request(e2e_client, "GET", "/plane-data-mcp/calls")
+    executed = [
+        call
+        for call in response.json()["calls"]
+        if call["method"] == "tools/call"
+        and call["params"].get("name") in {"plane_execute_research_operation", "plane_cancel_research_operation"}
+    ]
+    assert executed == []

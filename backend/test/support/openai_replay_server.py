@@ -85,6 +85,68 @@ PLANE_DATA_OUTPUT = "已基于 1 个数据资产完成分析。"
 PLANE_DATA_MCP_CALLS: list[dict] = []
 PLANE_DATA_MCP_LOCK = Lock()
 PLANE_DATA_FAIL_WRITES = False
+# Plane 提案 E2E：Agent 提交提案后停下，执行只由提案卡触发
+PLANE_PROPOSAL_MARKER = "PLANE_PROPOSAL_E2E"
+PLANE_PROPOSAL_TOOL_ID = "call-plane-proposal"
+PLANE_PROPOSAL_OUTPUT = "已提交提案，等待你确认后执行。"
+PLANE_PROPOSAL_SLUG = "ci-data-proposal"
+PLANE_PROPOSAL_CONTEXT_PATH = f"/api/research/workspaces/{PLANE_PROPOSAL_SLUG}"
+PLANE_PROPOSAL_CONTEXT_TOKEN = "ci-proposal-context-token"
+PLANE_PROPOSAL_OPERATION_ID = "7c1d5f6a-6f6a-4f6a-9f6a-6f6a6f6a6f6a"
+PLANE_PROPOSAL_NODE_ID = "8c1d5f6a-6f6a-4f6a-9f6a-6f6a6f6a6f6a"
+PLANE_PROPOSAL_PAYLOAD = {"title": "补传阶段 07 原始数据", "instruction": "上传两份原始数据并关联实验"}
+PLANE_PROPOSAL_TOOLS = ("plane_prepare_research_operation", "plane_execute_research_operation")
+PLANE_PROPOSAL_CONTEXT = {
+    "schema_version": "plane-agent-context.v3",
+    "issuer": PLANE_FIXTURE_ORIGIN,
+    "context_id": "ci-proposal-context",
+    "context_hash": "ci-proposal-context-hash",
+    "target": {
+        "type": "WORKSPACE",
+        "workspace_id": PLANE_DATA_WORKSPACE_ID,
+        "workspace_slug": PLANE_PROPOSAL_SLUG,
+    },
+    "subject": {
+        "scope_kind": "DELEGATED",
+        "plane_user_id": "c5e3c848-aae9-4b58-ad84-5a673fac41e2",
+        "delegated_subject": "",
+    },
+    "policy": {"allowed_tools": [*PLANE_DATA_READ_TOOLS, *PLANE_PROPOSAL_TOOLS]},
+}
+PLANE_PROPOSAL_OPERATION = {
+    "schema_version": "unified-mcp.v1",
+    "operation_id": PLANE_PROPOSAL_OPERATION_ID,
+    "node_id": PLANE_PROPOSAL_NODE_ID,
+    "stage_id": None,
+    "stage_code": None,
+    "chain_id": PLANE_DATA_CHAIN_ID,
+    "action": "create_task",
+    "payload": PLANE_PROPOSAL_PAYLOAD,
+    "source_refs": [],
+    "preconditions": {"chain": "digest"},
+    "target": {},
+    "proposal_hash": "ci-proposal-hash",
+    "agent_label": "ci-proposal-agent",
+    "status": "PROPOSED",
+    "expires_at": "2099-12-12T13:00:00+00:00",
+    "result": None,
+    "effects": "Changes one target; records Agent provenance and audit.",
+    "confirmation_mode": "agent_client",
+    "review_path": "/ci-data-proposal/research/chains/x/",
+    "domain": "research",
+    "object_type": "ResearchAgentOperation",
+    "id": PLANE_PROPOSAL_OPERATION_ID,
+    "parent": {
+        "domain": "research",
+        "object_type": "ResearchChainNode",
+        "workspace_slug": PLANE_PROPOSAL_SLUG,
+        "id": PLANE_PROPOSAL_NODE_ID,
+    },
+    "name": "create_task",
+    "url": f"{PLANE_FIXTURE_ORIGIN}/ci-data-proposal/research/chains/x/",
+    "allowed_actions": ["get_research_operation", "execute_research_operation"],
+    "execution_mode": "proposal",
+}
 # Plane 科研自动化 E2E：JUDGE 智能体按任务 schema 返回的固定判定
 PLANE_JUDGE_OUTPUT = json.dumps(
     {
@@ -149,6 +211,18 @@ def validate_request(authorization: str | None, request: dict) -> str | None:
             return "plane_data_tool_missing"
         if exposed & set(PLANE_DATA_WRITE_TOOLS):
             return "plane_data_write_tool_leaked"
+        return None
+    if PLANE_PROPOSAL_MARKER in serialized_messages:
+        # 提案卡：Agent 能提交提案，但拿不到执行工具
+        exposed = {
+            item.get("function", {}).get("name")
+            for item in request.get("tools") or []
+            if isinstance(item, dict) and isinstance(item.get("function"), dict)
+        }
+        if "plane_prepare_research_operation" not in exposed:
+            return "plane_proposal_tool_missing"
+        if "plane_execute_research_operation" in exposed:
+            return "plane_proposal_execute_leaked"
         return None
     if PLANE_AUTOMATION_MARKER in serialized_messages or PLANE_INTERRUPT_MARKER in serialized_messages:
         # Plane 自动化 E2E 不经 Skill 装配：JUDGE 智能体不得带提问/子智能体工具，
@@ -262,6 +336,51 @@ def _stream_payloads(model: str, messages: list[dict]) -> list[dict]:
         return [
             {**common, "choices": [{"index": 0, "delta": delta, "finish_reason": None}]},
             {**common, "choices": [{"index": 0, "delta": {}, "finish_reason": reason}]},
+        ]
+    if PLANE_PROPOSAL_MARKER in serialized_messages:
+        last_user = max(index for index, item in enumerate(messages) if item.get("role") == "user")
+        proposed = any(
+            item.get("role") == "tool" and item.get("tool_call_id") == PLANE_PROPOSAL_TOOL_ID
+            for item in messages[last_user + 1 :]
+        )
+        if proposed:
+            delta = {"role": "assistant", "content": PLANE_PROPOSAL_OUTPUT}
+            reason = "stop"
+        else:
+            delta = {
+                "role": "assistant",
+                "tool_calls": [
+                    {
+                        "index": 0,
+                        "id": PLANE_PROPOSAL_TOOL_ID,
+                        "type": "function",
+                        "function": {
+                            "name": "plane_prepare_research_operation",
+                            "arguments": json.dumps(
+                                {
+                                    "node": {
+                                        "domain": "research",
+                                        "object_type": "ResearchChainNode",
+                                        "workspace_slug": PLANE_PROPOSAL_SLUG,
+                                        "id": PLANE_PROPOSAL_NODE_ID,
+                                    },
+                                    "request_id": "ci-proposal-request",
+                                    "action": "create_task",
+                                    "payload": PLANE_PROPOSAL_PAYLOAD,
+                                }
+                            ),
+                        },
+                    }
+                ],
+            }
+            reason = "tool_calls"
+        return [
+            {**common, "choices": [{"index": 0, "delta": delta, "finish_reason": None}]},
+            {
+                **common,
+                "choices": [{"index": 0, "delta": {}, "finish_reason": reason}],
+                "usage": {"prompt_tokens": 8, "completion_tokens": 4, "total_tokens": 12},
+            },
         ]
     if PLANE_DATA_MARKER in serialized_messages:
         # 只看当前这一轮：同一会话的后续 run 会带着上一轮的工具结果
@@ -476,6 +595,15 @@ class ReplayHandler(BaseHTTPRequestHandler):
             else:
                 self._write_json(401, {"error": "invalid_context_credentials"})
             return
+        if parsed.path == f"{PLANE_PROPOSAL_CONTEXT_PATH}/context/":
+            if (
+                self.headers.get("X-Research-Context-Token") == PLANE_PROPOSAL_CONTEXT_TOKEN
+                and self.headers.get("X-Research-Context-Hash") == PLANE_PROPOSAL_CONTEXT["context_hash"]
+            ):
+                self._write_json(200, {"context": PLANE_PROPOSAL_CONTEXT})
+            else:
+                self._write_json(401, {"error": "invalid_context_credentials"})
+            return
         if parsed.path == "/plane-data-mcp/calls":
             with PLANE_DATA_MCP_LOCK:
                 calls = [dict(item) for item in PLANE_DATA_MCP_CALLS]
@@ -671,6 +799,34 @@ class ReplayHandler(BaseHTTPRequestHandler):
                 "properties": {"workspace_slug": text_prop, "chain_id": uuid_prop, "title": text_prop},
                 "required": ["workspace_slug", "chain_id", "title"],
             },
+            "plane_prepare_research_operation": {
+                "type": "object",
+                "properties": {
+                    "node": {
+                        "type": "object",
+                        "properties": {
+                            "domain": {"type": "string"},
+                            "object_type": {"type": "string"},
+                            "workspace_slug": text_prop,
+                            "id": uuid_prop,
+                        },
+                        "required": ["domain", "object_type", "workspace_slug", "id"],
+                    },
+                    "request_id": text_prop,
+                    "action": {"type": "string", "enum": ["create_task"]},
+                    "payload": {
+                        "type": "object",
+                        "properties": {"title": text_prop, "instruction": text_prop},
+                        "required": ["title"],
+                    },
+                },
+                "required": ["node", "request_id", "action", "payload"],
+            },
+            "plane_execute_research_operation": {
+                "type": "object",
+                "properties": {"workspace_slug": text_prop, "operation_id": uuid_prop},
+                "required": ["workspace_slug", "operation_id"],
+            },
         }
         schema = catalog.get(name) or {
             "type": "object",
@@ -767,6 +923,12 @@ class ReplayHandler(BaseHTTPRequestHandler):
             )
         if name in PLANE_DATA_WRITE_TOOLS:
             return self._plane_data_text({"ok": True, "data": {"id": f"{name}-receipt"}})
+        if name == "plane_prepare_research_operation":
+            # 与 Plane 一致：工具结果就是提案投影本身
+            return self._plane_data_text(PLANE_PROPOSAL_OPERATION)
+        if name in {"plane_execute_research_operation", "plane_cancel_research_operation"}:
+            status = "COMMITTED" if name == "plane_execute_research_operation" else "CANCELLED"
+            return self._plane_data_text({**PLANE_PROPOSAL_OPERATION, "status": status})
         return self._plane_data_text({"code": "unsupported_tool", "message": name}, is_error=True)
 
     def _plane_data_mcp(self) -> None:
@@ -798,7 +960,10 @@ class ReplayHandler(BaseHTTPRequestHandler):
         method = request.get("method")
         if method == "tools/list":
             envelope["result"] = {
-                "tools": [self._plane_data_tool_def(name) for name in (*PLANE_DATA_READ_TOOLS, *PLANE_DATA_WRITE_TOOLS)]
+                "tools": [
+                    self._plane_data_tool_def(name)
+                    for name in (*PLANE_DATA_READ_TOOLS, *PLANE_DATA_WRITE_TOOLS, *PLANE_PROPOSAL_TOOLS)
+                ]
             }
         elif method == "tools/call":
             envelope["result"] = self._plane_data_tool_result(params)

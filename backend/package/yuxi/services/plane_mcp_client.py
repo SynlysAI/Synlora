@@ -15,9 +15,8 @@ import httpx
 from langchain_core.tools import StructuredTool
 from pydantic import create_model
 from pydantic.fields import FieldInfo
-
+from yuxi.services.plane_context_service import DATA_PROPOSAL_TOOL, SYSTEM_READ_TOOLS
 from yuxi.services.run_queue_service import get_redis_client
-from yuxi.services.plane_context_service import SYSTEM_READ_TOOLS
 from yuxi.utils.logging_config import logger
 
 MCP_PROTOCOL_VERSION = "2025-03-26"
@@ -30,6 +29,8 @@ PLANE_READ_ONLY_PREFIXES = (
     "plane_read_",
     "plane_search_",
 )
+# 提案执行只由用户在提案卡上确认后触发；Data Agent 开启时不进 Agent 工具面。
+PLANE_PROPOSAL_EXECUTE_TOOL = "plane_execute_research_operation"
 # 显式允许装配的 Plane 写工具。只有 PLANE_WRITE_TOOLS_ENABLED 开启、且会话
 # allowed_tools 明确包含时才会进入工具面；执行前由审批中间件拦截确认。
 PLANE_WRITE_TOOL_NAMES = frozenset(
@@ -205,7 +206,27 @@ def _is_assemblable(name: str, allowed: set[str]) -> bool:
         return False
     if name.startswith(PLANE_READ_ONLY_PREFIXES):
         return True
+    if name == PLANE_PROPOSAL_EXECUTE_TOOL and _data_agent_enabled():
+        return False
     return _write_tools_enabled() and name in PLANE_WRITE_TOOL_NAMES
+
+
+def _data_agent_enabled() -> bool:
+    """Return whether the Data Agent proposal surface is enabled for this deployment."""
+    from yuxi.services.plane_auth_service import plane_config
+
+    return bool(getattr(plane_config, "plane_data_agent_enabled", False))
+
+
+def _requires_approval(name: str) -> bool:
+    """写工具默认需要审批。
+
+    Data Agent 开启时提案本身不再单独审批：它只创建不可变提案、不修改业务数据，
+    确认动作发生在提案卡上。
+    """
+    if name not in PLANE_WRITE_TOOL_NAMES:
+        return False
+    return not (_data_agent_enabled() and name == DATA_PROPOSAL_TOOL)
 
 
 def _uuid_hint(prop: dict[str, Any]) -> str:
@@ -337,8 +358,11 @@ async def build_plane_runtime_tools(
 def _make_tool(client: PlaneUnifiedMcpClient, tool_def: dict[str, Any], *, strict: bool = False) -> StructuredTool:
     name = str(tool_def.get("name") or "")
     description = str(tool_def.get("description") or "")[:1000]
-    if name in PLANE_WRITE_TOOL_NAMES:
+    needs_approval = _requires_approval(name)
+    if needs_approval:
         description = f"{description} 该工具会写入 Plane，执行前需要用户确认。"
+    elif name == DATA_PROPOSAL_TOOL:
+        description = f"{description} 该工具只创建提案，不修改业务数据；执行需用户在提案卡上确认。"
 
     async def _call(**kwargs: Any) -> str:
         # 模型省略的可选参数会以 None 传入，剔除；嵌套参数经 pydantic 校验后
@@ -361,5 +385,5 @@ def _make_tool(client: PlaneUnifiedMcpClient, tool_def: dict[str, Any], *, stric
         description=description,
         args_schema=_build_args_schema(tool_def),
         infer_schema=True,
-        metadata={"requires_approval": name in PLANE_WRITE_TOOL_NAMES},
+        metadata={"requires_approval": needs_approval},
     )

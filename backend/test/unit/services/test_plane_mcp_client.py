@@ -203,6 +203,64 @@ def test_approval_middleware_includes_plane_write_tools(monkeypatch):
     }
 
 
+def test_approval_middleware_exempts_proposal_when_data_agent_on(monkeypatch):
+    """Data Agent 开启：提案不再单独审批，确认在提案卡上完成；其余写工具照常。"""
+    from yuxi.agents import tool_approval
+    from yuxi.services import plane_auth_service
+
+    monkeypatch.setattr(
+        plane_auth_service,
+        "plane_config",
+        SimpleNamespace(plane_write_tools_enabled=True, plane_data_agent_enabled=True),
+    )
+    middleware = tool_approval.create_tool_approval_middleware("default", plane_bound=True)
+    assert "plane_prepare_research_operation" not in middleware.interrupt_on
+    assert "plane_link_data" in middleware.interrupt_on
+    assert "plane_request_index" in middleware.interrupt_on
+
+
+@pytest.mark.asyncio
+async def test_data_agent_surface_moves_confirmation_to_proposal_card(monkeypatch):
+    """Data Agent 开启：执行工具移出 Agent 工具面，提案免审批；关闭时与原行为一致。"""
+    tool_defs = [
+        {"name": "plane_get_data_asset", "description": "读资产", "inputSchema": {}},
+        {"name": "plane_prepare_research_operation", "description": "提交提案", "inputSchema": {}},
+        {"name": "plane_execute_research_operation", "description": "执行提案", "inputSchema": {}},
+        {"name": "plane_get_research_operation", "description": "读取提案", "inputSchema": {}},
+        {"name": "plane_link_data", "description": "绑定数据", "inputSchema": {}},
+    ]
+
+    class FakeClient:
+        def __init__(self, url, token, timeout=30.0):
+            pass
+
+        async def list_tools(self):
+            return tool_defs
+
+    monkeypatch.setattr(client_mod, "load_plane_mcp_token", lambda _t: _async("pum_token"))
+    monkeypatch.setattr(client_mod, "PlaneUnifiedMcpClient", FakeClient)
+    monkeypatch.setattr(client_mod, "_write_tools_enabled", lambda: True)
+    plane_mcp = {"url": "http://plane.test/api/mcp/", "allowed_tools": [tool["name"] for tool in tool_defs]}
+
+    default_tools = await client_mod.build_plane_runtime_tools("t1", plane_mcp)
+    assert [tool.name for tool in default_tools] == [tool["name"] for tool in tool_defs]
+    assert all(tool.metadata["requires_approval"] for tool in default_tools[1:])
+
+    monkeypatch.setattr(client_mod, "_data_agent_enabled", lambda: True)
+    by_name = {tool.name: tool for tool in await client_mod.build_plane_runtime_tools("t1", plane_mcp)}
+    # 执行只由提案卡触发：Agent 拿不到执行工具
+    assert "plane_execute_research_operation" not in by_name
+    proposal = by_name["plane_prepare_research_operation"]
+    assert proposal.metadata["requires_approval"] is False
+    assert "提案卡" in proposal.description
+    # 其余写工具（含读回提案/写结果的既有审批口径）保持不变
+    assert by_name["plane_link_data"].metadata["requires_approval"] is True
+    assert (
+        by_name["plane_get_research_operation"].metadata["requires_approval"]
+        is (default_tools[3].metadata["requires_approval"])
+    )
+
+
 @pytest.mark.asyncio
 async def test_build_tools_keeps_uuid_constraint_hint(monkeypatch):
     """Plane 用 format=uuid 声明的 ID 类参数，转换后仍向模型声明必须是 UUID。"""

@@ -37,10 +37,16 @@ def create_tool_approval_middleware(
     }
     if plane_bound:
         from yuxi.services.plane_auth_service import plane_config
+        from yuxi.services.plane_context_service import DATA_PROPOSAL_TOOL
         from yuxi.services.plane_mcp_client import PLANE_WRITE_TOOL_NAMES
 
         if getattr(plane_config, "plane_write_tools_enabled", False):
+            # Data Agent 的提案只创建不可变提案、不改业务数据：确认在提案卡上完成，
+            # 不再为同一次修改弹两遍确认。
+            proposal_on_card = getattr(plane_config, "plane_data_agent_enabled", False)
             for name in sorted(PLANE_WRITE_TOOL_NAMES):
+                if proposal_on_card and name == DATA_PROPOSAL_TOOL:
+                    continue
                 interrupt_on[name] = {"allowed_decisions": _ALLOWED_DECISIONS}
         if getattr(plane_config, "plane_artifact_delivery_enabled", False):
             interrupt_on["present_artifacts"] = {"allowed_decisions": _ALLOWED_DECISIONS}
