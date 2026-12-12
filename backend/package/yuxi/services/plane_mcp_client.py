@@ -28,6 +28,7 @@ PLANE_READ_ONLY_PREFIXES = (
     "plane_list_",
     "plane_get_",
     "plane_read_",
+    "plane_search_",
 )
 # 显式允许装配的 Plane 写工具。只有 PLANE_WRITE_TOOLS_ENABLED 开启、且会话
 # allowed_tools 明确包含时才会进入工具面；执行前由审批中间件拦截确认。
@@ -47,7 +48,11 @@ PLANE_WRITE_TOOL_NAMES = frozenset(
 
 
 class PlaneMcpError(Exception):
-    """Plane MCP 调用失败。"""
+    """Plane MCP 调用失败；``error`` 保留服务端错误对象供调用方分类。"""
+
+    def __init__(self, message: str, error: dict[str, Any] | None = None):
+        super().__init__(message)
+        self.error = error
 
 
 def _token_key(thread_id: str) -> str:
@@ -101,15 +106,22 @@ class PlaneUnifiedMcpClient:
         )
 
     async def _rpc(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
-        async with httpx.AsyncClient(timeout=self.timeout) as client:
-            response = await client.send(self._post(method, params))
+        try:
+            async with httpx.AsyncClient(timeout=self.timeout) as client:
+                response = await client.send(self._post(method, params))
+        except (httpx.HTTPError, httpx.InvalidURL, httpx.StreamError) as exc:
+            raise PlaneMcpError(f"Plane MCP 服务不可达: {exc.__class__.__name__}") from exc
         if response.status_code == 401:
-            raise PlaneMcpError("Plane MCP 凭证无效或已过期")
+            raise PlaneMcpError("Plane MCP 凭证无效或已过期", error={"code": "plane_token_invalid"})
         if response.status_code >= 400:
             raise PlaneMcpError(f"Plane MCP 服务异常: HTTP {response.status_code}")
         body = _decode_mcp_body(response)
         if body.get("error"):
-            raise PlaneMcpError(f"Plane MCP 调用失败: {body['error']}")
+            error = body["error"]
+            raise PlaneMcpError(
+                f"Plane MCP 调用失败: {error}",
+                error=error if isinstance(error, dict) else {"message": str(error)},
+            )
         return body.get("result") or {}
 
     async def list_tools(self) -> list[dict[str, Any]]:
@@ -131,7 +143,15 @@ class PlaneUnifiedMcpClient:
         """调用工具并返回文本结果（isError 时抛错）。"""
         result = await self._rpc("tools/call", {"name": name, "arguments": arguments or {}})
         if result.get("isError"):
-            raise PlaneMcpError(f"Plane MCP 工具 {name} 执行失败: {_result_text(result)}")
+            text = _result_text(result)
+            error = {"message": text}
+            try:
+                parsed = json.loads(text)
+            except (TypeError, ValueError):
+                parsed = None
+            if isinstance(parsed, dict):
+                error = {**parsed, "message": str(parsed.get("message") or text)}
+            raise PlaneMcpError(f"Plane MCP 工具 {name} 执行失败: {text}", error=error)
         return _result_text(result)
 
 

@@ -203,6 +203,7 @@ class PlaneSessionCompatService:
                 )
             },
         }
+        metadata["plane"]["workspace_tree_enabled"] = bool(getattr(plane_config, "plane_workspace_tree_enabled", False))
         # Plane 创建会话不带助手标识：请求体 → 部署配置 → 默认智能助手
         agent_slug = body.get("assistant_id") or plane_config.plane_agent_slug or DEFAULT_PLANE_AGENT_SLUG
         result = await create_thread_view(

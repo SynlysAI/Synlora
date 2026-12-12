@@ -75,6 +75,8 @@ class PlaneConfig:
     plane_write_tools_enabled: bool = False
     # 是否把 present_artifacts 的交付文件自动投递到 Plane 课题 Workspace。
     plane_artifact_delivery_enabled: bool = False
+    # 是否启用 Plane 科研空间树镜像（会话内只读树入口）。
+    plane_workspace_tree_enabled: bool = False
 
     @classmethod
     def from_env(cls) -> PlaneConfig:
@@ -103,6 +105,7 @@ class PlaneConfig:
             plane_agent_slug=_env("PLANE_AGENT_SLUG"),
             plane_write_tools_enabled=_env_bool("PLANE_WRITE_TOOLS_ENABLED", False),
             plane_artifact_delivery_enabled=_env_bool("PLANE_ARTIFACT_DELIVERY_ENABLED", False),
+            plane_workspace_tree_enabled=_env_bool("PLANE_WORKSPACE_TREE_ENABLED", False),
         )
 
 

@@ -302,7 +302,7 @@ const messageSources = computed(() => {
   if (props.message.type === 'ai') {
     return MessageProcessor.extractSourcesFromMessage(props.message, availableKnowledgeBases.value)
   }
-  return { knowledgeChunks: [], webSources: [] }
+  return { knowledgeChunks: [], webSources: [], dataCitations: [] }
 })
 
 const validToolCalls = computed(() => enrichTaskToolCalls(props.message.tool_calls))

@@ -1,6 +1,6 @@
 # 生产部署
 
-本页说明如何用 Docker Compose 部署 Yuxi、验证服务状态、日常更新代码，以及从 v0.7.1 或 v0.7.2 升级到 `v0.7.3`。重要数据上线前请先在备份环境演练恢复。
+本页说明如何用 Docker Compose 部署 Yuxi、验证服务状态、日常更新代码，以及从旧版本升级到 `v0.11.0`；v0.7.3 的 Schema 迁移说明保留为历史参考。重要数据上线前请先在备份环境演练恢复。
 
 ## 前置条件
 
@@ -77,7 +77,7 @@ docker compose --env-file .env.prod -f docker-compose.prod.yml --profile all up 
 
 `storage-migrator` 是启动依赖的一部分。迁移器成功后会退出，退出码为 0 是正常结果；API、worker 和 provisioner 会等待它成功。
 
-## 3. 升级到 v0.7.3
+## 3. 历史升级：v0.7.3
 
 ### 从 v0.7.2 升级的变化
 
@@ -104,7 +104,7 @@ docker compose --env-file .env.prod -f docker-compose.prod.yml --profile all up 
 目标 tag 发布后检出该版本，再运行仓库提供的迁移入口；脚本会停止 API、worker 和 provisioner：
 
 ```bash
-git checkout v0.7.3
+git checkout v0.11.0
 docker compose --env-file .env.prod -f docker-compose.prod.yml build storage-migrator
 bash scripts/migrate-storage.sh \
   --env-file .env.prod \
@@ -223,7 +223,7 @@ curl --fail http://localhost/api/system/ready
 目标版本改动了 schema 版本常量（`backend/package/yuxi/storage/postgres/manager.py` 中的 `BUSINESS_SCHEMA_VERSION`、`KNOWLEDGE_SCHEMA_VERSION`）或 `backend/package/yuxi/storage_migrations/` 时，新旧代码要求的数据结构不同，不能在旧进程运行期间迁移。
 
 - 开发环境：先停止 `api` 和 `worker` 再拉取代码，否则热重载会让新代码在未迁移的数据库上启动。拉取后执行 `docker compose up -d api worker`，它会先运行 `storage-migrator`，迁移成功后再启动两个服务。
-- 生产环境：按上文「升级到 v0.7.3」中的「停机、备份与迁移」执行停机、备份和 `scripts/migrate-storage.sh`，不使用上面的直接重建步骤；迁移成功后再执行上面的 `build` 和 `up -d`。
+- 生产环境：按上文「历史升级：v0.7.3」中的「停机、备份与迁移」执行停机、备份和 `scripts/migrate-storage.sh`，不使用上面的直接重建步骤；迁移成功后再执行上面的 `build` 和 `up -d`。
 
 ## 开发环境端口与入口
 

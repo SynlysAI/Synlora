@@ -276,32 +276,107 @@ export class MessageProcessor {
   }
 
   /**
+   * 提取一轮对话中的 Plane 数据引用。
+   * @param {Object} conv - 单轮对话
+   * @returns {Array} 归一化后的数据引用
+   */
+  static extractDataCitationsFromConversation(conv) {
+    if (!conv || !Array.isArray(conv.messages)) return []
+    const citations = []
+    const seen = new Set()
+    const append = (citation) => {
+      if (!citation?.asset_id) return
+      const key = `${citation.asset_id}::${citation.asset_version ?? ''}::${citation.revision_id || ''}`
+      if (seen.has(key)) return
+      seen.add(key)
+      citations.push(citation)
+    }
+
+    for (const message of conv.messages) {
+      if (!message || message.type !== 'ai' || !Array.isArray(message.tool_calls)) continue
+      for (const toolCall of message.tool_calls) {
+        const toolName = String(toolCall?.name || toolCall?.function?.name || '').toLowerCase()
+        if (!['plane_read_instrument_data', 'plane_get_data_asset'].includes(toolName)) continue
+        if (toolCall?.status === 'error' || toolCall?.tool_call_result?.status === 'error') continue
+        let content = toolCall?.tool_call_result?.content
+        if (Array.isArray(content)) {
+          content = content
+            .filter((item) => item?.type === 'text' && typeof item.text === 'string')
+            .map((item) => item.text)
+            .join('\n')
+        }
+        const parsed = parseToolResultContent(content)
+        if (!parsed || parsed.ok === false) continue
+        const data = parsed.data
+        if (!data || typeof data !== 'object') continue
+
+        if (toolName === 'plane_read_instrument_data') {
+          const incomingCitations = Array.isArray(data.citations)
+            ? data.citations
+            : data.citation
+              ? [data.citation]
+              : []
+          for (const citation of incomingCitations) {
+            if (!citation || typeof citation !== 'object') continue
+            append({
+              asset_id: String(citation.reference_id || citation.experiment_record_id || ''),
+              asset_version: null,
+              title: citation.title || '实验数据',
+              excerpt: citation.excerpt || '',
+              source: 'instrument_data',
+              content_hash: citation.content_hash || ''
+            })
+          }
+        } else if (toolName === 'plane_get_data_asset') {
+          const assets = Array.isArray(data.assets) ? data.assets : data.asset ? [data.asset] : []
+          for (const asset of assets) {
+            if (!asset || typeof asset !== 'object') continue
+            append({
+              asset_id: String(asset.logical_asset_id || asset.revision_id || ''),
+              asset_version: asset.revision_number ?? null,
+              title: asset.file_name || String(asset.logical_path || '').split('/').pop() || '数据资产',
+              excerpt: '',
+              source: 'data_asset',
+              revision_id: asset.revision_id || ''
+            })
+          }
+        }
+      }
+    }
+    return citations
+  }
+
+  /**
    * 提取单个消息中的来源
    * @param {Object} message - 消息对象
    * @param {Array} databases - 知识库列表
-   * @returns {{knowledgeChunks: Array, webSources: Array}}
+   * @returns {{knowledgeChunks: Array, webSources: Array, dataCitations: Array}}
    */
   static extractSourcesFromMessage(message, databases = []) {
-    if (!message || message.type !== 'ai') return { knowledgeChunks: [], webSources: [] }
+    if (!message || message.type !== 'ai') {
+      return { knowledgeChunks: [], webSources: [], dataCitations: [] }
+    }
 
     // 复用提取逻辑，通过构建临时对话对象
     const mockConv = { messages: [message] }
     return {
       knowledgeChunks: MessageProcessor.extractKnowledgeChunksFromConversation(mockConv, databases),
-      webSources: MessageProcessor.extractWebSourcesFromConversation(mockConv)
+      webSources: MessageProcessor.extractWebSourcesFromConversation(mockConv),
+      dataCitations: MessageProcessor.extractDataCitationsFromConversation(mockConv)
     }
   }
 
   /**
-   * 提取一轮对话中的全部来源（知识库+网络搜索）
+   * 提取一轮对话中的全部来源（知识库+网络搜索+Plane 数据引用）
    * @param {Object} conv - 单轮对话
    * @param {Array} databases - 知识库列表
-   * @returns {{knowledgeChunks: Array, webSources: Array}}
+   * @returns {{knowledgeChunks: Array, webSources: Array, dataCitations: Array}}
    */
   static extractSourcesFromConversation(conv, databases = []) {
     return {
       knowledgeChunks: MessageProcessor.extractKnowledgeChunksFromConversation(conv, databases),
-      webSources: MessageProcessor.extractWebSourcesFromConversation(conv)
+      webSources: MessageProcessor.extractWebSourcesFromConversation(conv),
+      dataCitations: MessageProcessor.extractDataCitationsFromConversation(conv)
     }
   }
 
