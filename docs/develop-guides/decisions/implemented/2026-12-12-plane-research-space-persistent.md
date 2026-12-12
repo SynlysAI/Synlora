@@ -59,5 +59,6 @@ Owner：backend/package/yuxi/services/plane_research_space_service.py
   返回 200（66 个课题、925 个节点），`plane_workspace_tree_enabled=true`，Web 5173/4173 均 200。
 - 浏览器验收：`/workspace` 默认进入科研空间，展开后显示 66 个课题；「个人文件」仍可浏览
   agents/projects；普通对话右侧栏为「对话目录 / 科研空间」，切换后树正常加载。
-- 未覆盖：当前「公共工作区」在树深度内没有数据资产，复制引用/去对话引用未在真实数据上
-  点击验证；`formatPlaneDataMention` 由既有单测覆盖，预填链路由 AgentView 消费 `prefill` query。
+- 预填链路：浏览器访问 `/agent?prefill=[数据: ...]` 后输入框只写入一次 mention，query 随后清理。
+- 未覆盖：当前「公共工作区」在树深度内没有数据资产，复制引用/去对话引用按钮未在真实数据上
+  点击验证；`formatPlaneDataMention` 由既有单测覆盖。
