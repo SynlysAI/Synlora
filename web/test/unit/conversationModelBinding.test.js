@@ -31,6 +31,20 @@ test('发送当前展示模型并在请求被接受后同步 Conversation metada
   assert.match(sendBlock, /model_spec: modelSpec/)
   assert.match(sendBlock, /status !== 'rejected' && modelSpec/)
   assert.match(sendBlock, /thread\.metadata = \{ \.\.\.\(thread\.metadata \|\| \{\}\), model_spec: modelSpec \}/)
+  assert.ok(
+    sendBlock.indexOf('const modelSpec = currentModelSpec.value || null') <
+      sendBlock.indexOf('threadId = await ensureActiveThread')
+  )
+})
+
+test('新建线程把当前展示模型写入 metadata', () => {
+  const createThreadBlock = source.slice(
+    source.indexOf('const createThread = async'),
+    source.indexOf('// 获取线程消息')
+  )
+
+  assert.match(createThreadBlock, /buildThreadMetadata\(\{/)
+  assert.match(createThreadBlock, /modelSpec: currentModelSpec\.value/)
 })
 
 test('新建对话从本地偏好恢复上次成功使用的模型', () => {
