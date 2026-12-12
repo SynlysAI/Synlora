@@ -90,6 +90,11 @@ async def test_create_scheduled_job_rejects_inaccessible_model(monkeypatch):
         assert uid == "user-a"
         raise HTTPException(status_code=422, detail={"code": "model_not_accessible", "message": "无权使用该模型"})
 
+    class Repository:
+        async def get_job_by_creation_request(self, uid, request_id):
+            return None
+
+    monkeypatch.setattr(service, "ScheduledAgentRepository", lambda _db: Repository())
     monkeypatch.setattr(service, "require_accessible_chat_model", deny)
 
     with pytest.raises(HTTPException) as exc_info:
@@ -156,6 +161,41 @@ async def test_update_scheduled_job_rejects_inaccessible_model(monkeypatch):
         )
 
     assert exc_info.value.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_create_scheduled_job_replay_does_not_revalidate_model(monkeypatch):
+    """幂等重放已有创建请求时不再重新校验模型，避免模型下线后重放变成 422。"""
+    existing = SimpleNamespace(creation_intent_hash="hash-1", to_dict=lambda: {"id": "job-1"})
+
+    class Repository:
+        async def get_job_by_creation_request(self, uid, request_id):
+            assert (uid, request_id) == ("user-a", "request-12345678")
+            return existing
+
+    def unexpected_validate(spec, uid):
+        raise AssertionError("replay should not revalidate model")
+
+    monkeypatch.setattr(service, "ScheduledAgentRepository", lambda _db: Repository())
+    monkeypatch.setattr(service, "_intent_hash", lambda _data: "hash-1")
+    monkeypatch.setattr(service, "require_accessible_chat_model", unexpected_validate)
+
+    result = await service.create_scheduled_job(
+        user=SimpleNamespace(uid="user-a"),
+        db=object(),
+        data={
+            "request_id": "request-12345678",
+            "project_id": "project-1",
+            "agent_slug": "agent-1",
+            "name": "job",
+            "prompt": "hello",
+            "cron_expression": "0 9 * * *",
+            "timezone": "UTC",
+            "model_spec": "u-user-b:chat",
+        },
+    )
+
+    assert result == {"id": "job-1"}
 
 
 def test_scheduled_run_model_uses_unique_thread_per_execution_and_preserves_history():

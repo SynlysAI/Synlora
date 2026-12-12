@@ -684,6 +684,32 @@ async def test_global_model_call_error_keeps_url_diagnostic():
 
 
 @pytest.mark.asyncio
+async def test_private_model_stream_error_only_reports_status_and_code():
+    """私有模型流式调用失败时同样不回显 URL 或响应体。"""
+
+    class FakeStreamModel:
+        async def astream(self, messages):
+            raise _FakeStatusError(429, {"error": {"code": "1308", "message": "secret"}})
+            yield  # pragma: no cover - 使函数成为异步生成器
+
+    adapter = LangChainChatAdapter(
+        FakeStreamModel(),
+        model_name="private-model",
+        base_url="https://private.example/v1",
+        info={"owner_uid": "user-a"},
+    )
+
+    stream = await adapter.call([{"role": "user", "content": "hi"}], stream=True)
+    with pytest.raises(Exception) as exc_info:
+        async for _chunk in stream:
+            pass
+
+    assert str(exc_info.value) == "Error calling private model (HTTP 429, code 1308)"
+    assert "private.example" not in str(exc_info.value)
+    assert "secret" not in str(exc_info.value)
+
+
+@pytest.mark.asyncio
 async def test_embedding_connection_checks_configured_dimension(monkeypatch):
     model = OtherEmbedding(
         model="namespace/embedding-model",

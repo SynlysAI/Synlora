@@ -207,8 +207,6 @@ async def create_scheduled_job(*, user: User, db: AsyncSession, data: dict) -> d
     model_spec = str(data.get("model_spec") or "").strip() or None
     if model_spec and len(model_spec) > 512:
         raise HTTPException(status_code=422, detail="model_spec 不能超过 512 个字符")
-    if model_spec:
-        require_accessible_chat_model(model_spec, str(user.uid))
     try:
         tool_approval_mode = normalize_tool_approval_mode(data.get("tool_approval_mode", "default"))
     except ValueError as exc:
@@ -232,6 +230,8 @@ async def create_scheduled_job(*, user: User, db: AsyncSession, data: dict) -> d
             raise HTTPException(status_code=409, detail="request_id 已用于其他定时任务创建意图")
         return existing.to_dict()
 
+    if model_spec:
+        require_accessible_chat_model(model_spec, str(user.uid))
     await _validate_project(project_id, user, db)
     await _validate_agent(agent_slug, user, db)
     now = utc_now_naive()
