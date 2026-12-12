@@ -74,3 +74,12 @@ export const resolveChatModelSpec = ({
   if (threadId) return threadModelSpec || agentDefaultModel
   return lastUsedModelSpec || agentDefaultModel
 }
+
+/**
+ * 新建线程时把输入框当前展示的模型写入 metadata，避免线程创建后解析回退到智能体默认。
+ */
+export const buildThreadMetadata = ({ toolApprovalMode, modelSpec }) => {
+  const metadata = { tool_approval_mode: toolApprovalMode }
+  if (modelSpec) metadata.model_spec = modelSpec
+  return metadata
+}

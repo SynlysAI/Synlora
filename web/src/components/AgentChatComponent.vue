@@ -950,6 +950,7 @@ import {
 } from '@/utils/toolApproval'
 import {
   DRAFT_MODEL_KEY,
+  buildThreadMetadata,
   clearLastModelPreference,
   isModelUnavailableError,
   readLastModelPreference,
@@ -2870,7 +2871,10 @@ const createThread = async (agentId, title = '新的对话', projectId = '', req
     const thread = await chatThreadsStore.createThread(
       agentId,
       title,
-      { tool_approval_mode: currentToolApprovalMode.value },
+      buildThreadMetadata({
+        toolApprovalMode: currentToolApprovalMode.value,
+        modelSpec: currentModelSpec.value
+      }),
       {
         requestId,
         projectId: projectId || undefined
@@ -3332,6 +3336,10 @@ const handleSendMessage = async ({ images = [], queuePolicy = 'enqueue' } = {}) 
   // 发送后进入短暂冷却，防止连续触发停止
   startSendCooldown()
 
+  // 在创建线程前捕获输入框展示的模型，避免线程创建后解析回退到智能体默认。
+  const modelSpec = currentModelSpec.value || null
+  const toolApprovalMode = currentToolApprovalMode.value
+
   let threadId = currentChatId.value
   if (!threadId) {
     try {
@@ -3345,9 +3353,6 @@ const handleSendMessage = async ({ images = [], queuePolicy = 'enqueue' } = {}) 
     // 该线程由草稿发送创建，清理新建对话草稿，避免已发送文本再次还原
     threadDraftSession.clearDraftThread()
   }
-  // 每次请求都下发输入框展示的模型，后端在同一事务内绑定到 Conversation。
-  const modelSpec = currentModelSpec.value || null
-  const toolApprovalMode = currentToolApprovalMode.value
 
   userInput.value = ''
 

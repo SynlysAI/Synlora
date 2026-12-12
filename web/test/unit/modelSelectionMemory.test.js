@@ -3,6 +3,7 @@ import test from 'node:test'
 
 import {
   DRAFT_MODEL_KEY,
+  buildThreadMetadata,
   clearLastModelPreference,
   isModelUnavailableError,
   readLastModelPreference,
@@ -178,4 +179,14 @@ test('上次使用的模型更新后，新草稿立即使用最新模型', () =>
     }),
     'new:model'
   )
+})
+
+test('新建线程 metadata 携带当前展示模型', () => {
+  assert.deepEqual(buildThreadMetadata({ toolApprovalMode: 'default', modelSpec: 'last:model' }), {
+    tool_approval_mode: 'default',
+    model_spec: 'last:model'
+  })
+  assert.deepEqual(buildThreadMetadata({ toolApprovalMode: 'default', modelSpec: '' }), {
+    tool_approval_mode: 'default'
+  })
 })
