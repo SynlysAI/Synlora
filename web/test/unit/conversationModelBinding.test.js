@@ -41,6 +41,38 @@ test('发送当前展示模型并在请求被接受后同步 Conversation metada
   assert.match(sendBlock, /thread\.metadata = \{ \.\.\.\(thread\.metadata \|\| \{\}\), model_spec: modelSpec \}/)
 })
 
+test('新建对话从本地偏好恢复上次成功使用的模型', () => {
+  const modelBlock = source.slice(
+    source.indexOf('const currentModelSpec = computed'),
+    source.indexOf('const handleModelSelect')
+  )
+
+  assert.match(modelBlock, /readLastModelPreference\(userStore\.uid\)/)
+  assert.match(modelBlock, /lastUsedModelSpec/)
+  assert.match(modelBlock, /selectedModelByThread\[DRAFT_MODEL_KEY\]/)
+  assert.match(modelBlock, /if \(threadId\) return/)
+})
+
+test('发送被接受后记录本次模型', () => {
+  const sendBlock = source.slice(
+    source.indexOf('const handleSendMessage'),
+    source.indexOf('const handleDirectSteer')
+  )
+
+  assert.match(sendBlock, /writeLastModelPreference\(userStore\.uid, modelSpec\)/)
+})
+
+test('模型不可用时清除本地偏好并提示重新选择', () => {
+  const sendBlock = source.slice(
+    source.indexOf('const handleSendMessage'),
+    source.indexOf('const handleDirectSteer')
+  )
+
+  assert.match(sendBlock, /isModelUnavailableError\(error\)/)
+  assert.match(sendBlock, /clearLastModelPreference\(userStore\.uid\)/)
+  assert.match(sendBlock, /上次使用的模型已不可用/)
+})
+
 test('路由选择即使已预写当前线程也会加载消息', () => {
   const routeSelectionBlock = source.slice(
     source.indexOf('const selectThreadFromRoute'),
