@@ -226,10 +226,11 @@ def _private_model_error(exc: Exception) -> str:
     if isinstance(body, dict):
         error = body.get("error")
         code = error.get("code") if isinstance(error, dict) else body.get("code")
-    if isinstance(code, (int, str)) and not isinstance(code, bool):
+    if isinstance(code, int | str) and not isinstance(code, bool):
         try:
             code_text = str(code).strip()
         except ValueError:
+            # 超长整数的字符串转换会触发 Python 的整数位数限制。
             code_text = ""
         if _PRIVATE_ERROR_CODE_RE.fullmatch(code_text):
             details.append(f"code {code_text}")
@@ -269,9 +270,17 @@ class LangChainChatAdapter:
         return convert_to_messages(message)
 
     async def _stream_response(self, messages):
-        async for chunk in self.model.astream(messages):
-            if chunk.text:
-                yield GeneralResponse(chunk.text)
+        try:
+            async for chunk in self.model.astream(messages):
+                if chunk.text:
+                    yield GeneralResponse(chunk.text)
+        except Exception as e:
+            if isinstance(self.info, dict) and self.info.get("owner_uid") is not None:
+                err = _private_model_error(e)
+            else:
+                err = f"Error calling model: {e}, URL: {self.base_url}, Model: {self.model_name}"
+            logger.error(err)
+            raise Exception(err) from None
 
 
 def select_model(model_spec: str, **kwargs) -> LangChainChatAdapter:

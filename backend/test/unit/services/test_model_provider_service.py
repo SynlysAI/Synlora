@@ -1175,7 +1175,7 @@ async def test_model_status_keeps_global_diagnostics_for_admin(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_model_status_keeps_private_diagnostics_for_owner(monkeypatch):
-    """私有模型所有者仍能看到脱敏后的状态码与错误码。"""
+    """私有模型所有者仍能看到诊断；适配器脱敏由 test_model_selectors 覆盖。"""
     info = SimpleNamespace(model_type="chat", owner_uid="user-a")
     monkeypatch.setattr(
         "yuxi.models.providers.cache.model_cache",
@@ -1190,3 +1190,51 @@ async def test_model_status_keeps_private_diagnostics_for_owner(monkeypatch):
 
     assert result["status"] == "error"
     assert "HTTP 429" in result["message"]
+
+
+class _FailingConnectionModel:
+    """模拟 embedding/rerank 连接测试失败。"""
+
+    async def test_connection(self):
+        return False, "failed: URL https://internal.example/v1"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model_type", ["embedding", "rerank"])
+async def test_model_status_hides_non_chat_global_diagnostics_for_non_admin(monkeypatch, model_type):
+    """普通用户检查全局 embedding/rerank 模型时不回显内部 Base URL。"""
+    info = SimpleNamespace(model_type=model_type, owner_uid=None)
+    monkeypatch.setattr(
+        "yuxi.models.providers.cache.model_cache",
+        SimpleNamespace(get_model_info=lambda _spec: info),
+    )
+    if model_type == "embedding":
+        monkeypatch.setattr("yuxi.models.embed.select_embedding_model", lambda _spec: _FailingConnectionModel())
+    else:
+        monkeypatch.setattr("yuxi.models.rerank.get_reranker", lambda _spec: _FailingConnectionModel())
+
+    result = await model_status_by_spec(f"global:{model_type}", uid="user-a", include_diagnostics=False)
+
+    assert result["status"] == "unavailable"
+    assert result["message"] == "模型连接失败"
+    assert "internal.example" not in result["message"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model_type", ["embedding", "rerank"])
+async def test_model_status_keeps_non_chat_global_diagnostics_for_admin(monkeypatch, model_type):
+    """管理员仍保留全局 embedding/rerank 模型的失败诊断。"""
+    info = SimpleNamespace(model_type=model_type, owner_uid=None)
+    monkeypatch.setattr(
+        "yuxi.models.providers.cache.model_cache",
+        SimpleNamespace(get_model_info=lambda _spec: info),
+    )
+    if model_type == "embedding":
+        monkeypatch.setattr("yuxi.models.embed.select_embedding_model", lambda _spec: _FailingConnectionModel())
+    else:
+        monkeypatch.setattr("yuxi.models.rerank.get_reranker", lambda _spec: _FailingConnectionModel())
+
+    result = await model_status_by_spec(f"global:{model_type}", uid="admin", include_diagnostics=True)
+
+    assert result["status"] == "unavailable"
+    assert "internal.example" in result["message"]

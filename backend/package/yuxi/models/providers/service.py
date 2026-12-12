@@ -633,6 +633,7 @@ async def test_model_status_by_spec(
     if info.owner_uid is not None and info.owner_uid != uid:
         return {"spec": spec, "status": "error", "message": "无权测试该模型"}
 
+    diagnostics = include_diagnostics or info.owner_uid is not None
     try:
         if info.model_type == "embedding":
             from yuxi.models.embed import select_embedding_model
@@ -642,7 +643,7 @@ async def test_model_status_by_spec(
             return {
                 "spec": spec,
                 "status": "available" if success else "unavailable",
-                "message": "连接正常" if success else message,
+                "message": "连接正常" if success else (message if diagnostics else "模型连接失败"),
                 "model_type": "embedding",
             }
         if info.model_type == "rerank":
@@ -653,7 +654,7 @@ async def test_model_status_by_spec(
             return {
                 "spec": spec,
                 "status": "available" if success else "unavailable",
-                "message": "连接正常" if success else message,
+                "message": "连接正常" if success else (message if diagnostics else "模型连接失败"),
                 "model_type": "rerank",
             }
 
@@ -668,7 +669,6 @@ async def test_model_status_by_spec(
     except Exception as e:
         # 全局模型可能包含内部 Base URL，只向管理员回显；私有模型错误已由适配器脱敏，
         # 所有者仍需要状态码与错误码判断额度、鉴权等可操作原因。
-        diagnostics = include_diagnostics or info.owner_uid is not None
         return {
             "spec": spec,
             "status": "error",
