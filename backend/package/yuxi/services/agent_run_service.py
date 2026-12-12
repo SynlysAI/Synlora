@@ -93,6 +93,15 @@ def load_agent_run_context(agent_item, agent_backend):
 
 def require_accessible_chat_model(model_spec: str, uid: str | None) -> ModelInfo:
     """校验聊天模型存在、类型正确且当前用户有权使用。"""
+    if not isinstance(model_spec, str) or not model_spec.strip():
+        # HTTP meta 可能携带非字符串值；在缓存查找前拒绝，避免不可哈希类型导致 500。
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "chat_model_not_found",
+                "message": "未找到可用聊天模型",
+            },
+        )
     info = model_cache.get_model_info(model_spec)
     if not info or info.model_type != "chat":
         # dict detail 带 code/message 属于用户可见业务错误契约，前端按形态透传 message；message 不得包含敏感信息。

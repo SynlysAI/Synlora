@@ -320,6 +320,60 @@ async def test_standard_user_cannot_create_global_or_unsafe_private_provider(
         assert embedding_attempt.status_code == 400, embedding_attempt.text
 
 
+async def test_chat_call_rejects_non_string_model_spec(private_model_env):
+    """meta.model_spec 不是字符串时返回 422，而不是缓存查找抛 500。"""
+    env = private_model_env
+    env.current_user["user"] = env.user_a
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(
+            "/api/chat/call",
+            json={
+                "query": "hello",
+                "meta": {"model_spec": ["not", "a", "string"], "request_id": "bad-model-spec"},
+            },
+        )
+
+    assert response.status_code == 422, response.text
+    assert response.json()["detail"]["code"] == "chat_model_not_found"
+
+
+async def test_model_status_hides_global_diagnostics_for_non_admin(private_model_env, monkeypatch):
+    """普通用户检查全局模型状态时不回显内部 Base URL，管理员仍可诊断。"""
+    env = private_model_env
+    env.fake_cache.infos = [
+        ModelInfo(
+            provider_id="global-provider",
+            model_id="global-chat",
+            model_type="chat",
+            display_name="Global chat",
+            api_key="sk-global-test",
+            base_url="https://8.8.8.8/v1",
+            provider_type="openai",
+        )
+    ]
+
+    class FailingModel:
+        async def call(self, messages, stream=False):
+            raise Exception("Error calling model: boom, URL: https://internal.example/v1")
+
+    monkeypatch.setattr("yuxi.models.chat.select_model", lambda **_kwargs: FailingModel())
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        env.current_user["user"] = env.user_a
+        user_response = await client.get("/api/system/model-providers/models/status?spec=global-provider:global-chat")
+        assert user_response.status_code == 200, user_response.text
+        user_message = user_response.json()["data"]["message"]
+        assert user_message == "模型连接失败"
+        assert "internal.example" not in user_message
+
+        env.current_user["user"] = env.admin
+        admin_response = await client.get("/api/system/model-providers/models/status?spec=global-provider:global-chat")
+        assert admin_response.status_code == 200, admin_response.text
+        admin_message = admin_response.json()["data"]["message"]
+        assert "internal.example" in admin_message
+
+
 async def test_admin_can_create_own_private_provider(private_model_env):
     """管理员可以创建仅自己可见的私有模型，且它出现在管理员列表中。"""
     env = private_model_env

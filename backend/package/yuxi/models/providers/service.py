@@ -618,7 +618,12 @@ async def fetch_remote_models(provider: ModelProvider) -> list[dict[str, Any]]:
     return models
 
 
-async def test_model_status_by_spec(spec: str, *, uid: str | None = None) -> dict:
+async def test_model_status_by_spec(
+    spec: str,
+    *,
+    uid: str | None = None,
+    include_diagnostics: bool = True,
+) -> dict:
     """根据 spec 测试模型连接状态；私有模型仅所有者可测试。"""
     from yuxi.models.providers.cache import model_cache
 
@@ -661,4 +666,12 @@ async def test_model_status_by_spec(spec: str, *, uid: str | None = None) -> dic
             return {"spec": spec, "status": "available", "message": "连接正常", "model_type": "chat"}
         return {"spec": spec, "status": "unavailable", "message": "响应无效", "model_type": "chat"}
     except Exception as e:
-        return {"spec": spec, "status": "error", "message": str(e), "model_type": info.model_type}
+        # 全局模型可能包含内部 Base URL，只向管理员回显；私有模型错误已由适配器脱敏，
+        # 所有者仍需要状态码与错误码判断额度、鉴权等可操作原因。
+        diagnostics = include_diagnostics or info.owner_uid is not None
+        return {
+            "spec": spec,
+            "status": "error",
+            "message": str(e) if diagnostics else "模型连接失败",
+            "model_type": info.model_type,
+        }

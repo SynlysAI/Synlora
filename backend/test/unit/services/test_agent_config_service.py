@@ -128,6 +128,42 @@ async def test_prepare_agent_config_write_rejects_unknown_model(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_prepare_agent_config_write_rejects_non_chat_model(monkeypatch):
+    """智能体 llm 字段只接受 chat 模型，避免保存后运行时才失败。"""
+    monkeypatch.setattr(
+        agent_config_service.model_cache,
+        "get_model_info",
+        lambda _spec: SimpleNamespace(model_type="embedding", owner_uid=None),
+    )
+
+    with pytest.raises(ValueError, match="必须是聊天模型"):
+        await agent_config_service.prepare_agent_config_write(
+            {"context": {"model": "global:embedding"}},
+            context_schema=BaseContext,
+            db=object(),
+            user=SimpleNamespace(role="admin", uid="user-a"),
+        )
+
+
+@pytest.mark.asyncio
+async def test_prepare_agent_config_write_rejects_private_model_without_uid(monkeypatch):
+    """缺少用户身份时不能确认私有模型归属，配置写入 fail-closed。"""
+    monkeypatch.setattr(
+        agent_config_service.model_cache,
+        "get_model_info",
+        lambda _spec: SimpleNamespace(model_type="chat", owner_uid="user-a"),
+    )
+
+    with pytest.raises(ValueError, match="无法确认用户身份"):
+        await agent_config_service.prepare_agent_config_write(
+            {"context": {"model": "u-user-a-model:private-chat"}},
+            context_schema=BaseContext,
+            db=object(),
+            user=SimpleNamespace(role="user"),
+        )
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("subagents", [[], ["undeclared-subagent"]])
 @pytest.mark.parametrize("selection", [[], "all"])
 async def test_prepare_agent_config_write_does_not_load_resources_for_strategy_switch(
