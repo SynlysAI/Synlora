@@ -104,7 +104,7 @@ docker compose --env-file .env.prod -f docker-compose.prod.yml --profile all up 
 目标 tag 发布后检出该版本，再运行仓库提供的迁移入口；脚本会停止 API、worker 和 provisioner：
 
 ```bash
-git checkout v0.11.0
+git checkout v0.11.1
 docker compose --env-file .env.prod -f docker-compose.prod.yml build storage-migrator
 bash scripts/migrate-storage.sh \
   --env-file .env.prod \
