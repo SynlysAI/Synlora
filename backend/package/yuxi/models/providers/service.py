@@ -585,9 +585,12 @@ async def fetch_remote_models(provider: ModelProvider) -> list[dict[str, Any]]:
         headers.setdefault("Authorization", f"Bearer {api_key}")
 
     capabilities = set(provider.capabilities or [])
-    endpoint_specs = [
-        (provider.models_endpoint, "chat"),
-    ]
+    chat_endpoint = (provider.models_endpoint or "").strip()
+    # 仅 chat 能力（含未声明能力的旧数据）默认走 /models；embedding/rerank-only
+    # 供应商不该因为 chat 端点不存在而整体拉取失败。
+    if not chat_endpoint and (not capabilities or "chat" in capabilities):
+        chat_endpoint = "/models"
+    endpoint_specs = [(chat_endpoint, "chat")] if chat_endpoint else []
     if "embedding" in capabilities:
         endpoint_specs.append((provider.embedding_models_endpoint, "embedding"))
     if "rerank" in capabilities and provider.rerank_models_endpoint:

@@ -836,6 +836,100 @@ async def test_fetch_remote_models_loads_embedding_only_when_capability_enabled(
     assert [model["type"] for model in models] == ["chat", "embedding"]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("models_endpoint", ["", None, "   "])
+async def test_fetch_remote_models_defaults_chat_endpoint_to_base_models(monkeypatch, models_endpoint):
+    """models_endpoint 留空时回退到 base_url + /models，而不是静默返回空列表。"""
+    calls = []
+
+    async def fake_fetch(client, provider, headers, endpoint, model_type):
+        calls.append((provider.base_url, endpoint, model_type))
+        return [{"id": "chat-model", "type": "chat"}]
+
+    monkeypatch.setattr("yuxi.models.providers.service._fetch_models_from_endpoint", fake_fetch)
+
+    provider = SimpleNamespace(
+        base_url="https://example.com/v1",
+        api_key=None,
+        api_key_env=None,
+        headers_json={},
+        capabilities=["chat"],
+        models_endpoint=models_endpoint,
+        embedding_models_endpoint=None,
+        rerank_models_endpoint=None,
+    )
+
+    models = await fetch_remote_models(provider)
+
+    assert calls == [("https://example.com/v1", "/models", "chat")]
+    assert [model["id"] for model in models] == ["chat-model"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("capabilities", "expected_calls"),
+    [
+        (["embedding"], [("/embeddings/models", "embedding")]),
+        (["rerank"], [("/rerank/models", "rerank")]),
+        ([], [("/models", "chat")]),
+    ],
+)
+async def test_fetch_remote_models_only_defaults_chat_endpoint_for_chat_capable_providers(
+    monkeypatch, capabilities, expected_calls
+):
+    """embedding/rerank-only 供应商不因 chat 端点默认值而多拉一次 /models；空能力旧数据仍回退。"""
+    calls = []
+
+    async def fake_fetch(client, provider, headers, endpoint, model_type):
+        calls.append((endpoint, model_type))
+        return [{"id": f"{model_type}-model", "type": model_type}]
+
+    monkeypatch.setattr("yuxi.models.providers.service._fetch_models_from_endpoint", fake_fetch)
+
+    provider = SimpleNamespace(
+        base_url="https://example.com/v1",
+        api_key=None,
+        api_key_env=None,
+        headers_json={},
+        capabilities=capabilities,
+        models_endpoint="",
+        embedding_models_endpoint="/embeddings/models",
+        rerank_models_endpoint="/rerank/models",
+    )
+
+    models = await fetch_remote_models(provider)
+
+    assert calls == expected_calls
+    assert len(models) == len(expected_calls)
+
+
+@pytest.mark.asyncio
+async def test_fetch_remote_models_keeps_explicit_absolute_models_endpoint(monkeypatch):
+    """显式配置的绝对 models_endpoint 保持原样，不被默认值替换。"""
+    calls = []
+
+    async def fake_fetch(client, provider, headers, endpoint, model_type):
+        calls.append((endpoint, model_type))
+        return [{"id": "chat-model", "type": "chat"}]
+
+    monkeypatch.setattr("yuxi.models.providers.service._fetch_models_from_endpoint", fake_fetch)
+
+    provider = SimpleNamespace(
+        base_url="https://example.com/v1",
+        api_key=None,
+        api_key_env=None,
+        headers_json={},
+        capabilities=["chat"],
+        models_endpoint="https://models.example/v1/models",
+        embedding_models_endpoint=None,
+        rerank_models_endpoint=None,
+    )
+
+    await fetch_remote_models(provider)
+
+    assert calls == [("https://models.example/v1/models", "chat")]
+
+
 def _private_remote_provider() -> SimpleNamespace:
     return SimpleNamespace(
         owner_uid="user-a",
