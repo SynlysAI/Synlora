@@ -948,6 +948,12 @@ import {
   resolveToolApprovalMode,
   writeToolApprovalModePreference
 } from '@/utils/toolApproval'
+import {
+  clearLastModelPreference,
+  isModelUnavailableError,
+  readLastModelPreference,
+  writeLastModelPreference
+} from '@/utils/modelSelectionMemory'
 
 // ==================== PROPS & EMITS ====================
 const props = defineProps({
@@ -1412,6 +1418,27 @@ const currentModelSpec = computed(
     currentThread.value?.metadata?.model_spec ||
     agentDefaultModel.value
 )
+
+// 当前用户最后一次成功发送使用的模型；只用于新建对话的草稿默认值。
+const lastUsedModelSpec = ref(readLastModelPreference(userStore.uid))
+watch(
+  () => userStore.uid,
+  (uid) => {
+    lastUsedModelSpec.value = readLastModelPreference(uid)
+  }
+)
+watch(
+  [currentChatId, lastUsedModelSpec],
+  ([threadId]) => {
+    if (threadId) return
+    if (selectedModelByThread[DRAFT_MODEL_KEY] !== undefined) return
+    if (lastUsedModelSpec.value) {
+      selectedModelByThread[DRAFT_MODEL_KEY] = lastUsedModelSpec.value
+    }
+  },
+  { immediate: true }
+)
+
 const handleModelSelect = (spec) => {
   if (typeof spec === 'string') {
     if (spec) {
@@ -3418,6 +3445,8 @@ const handleSendMessage = async ({ images = [], queuePolicy = 'enqueue' } = {}) 
         thread.metadata = { ...(thread.metadata || {}), model_spec: modelSpec }
         delete selectedModelByThread[threadId]
       }
+      lastUsedModelSpec.value = modelSpec
+      writeLastModelPreference(userStore.uid, modelSpec)
     }
     if (status === 'queued' || (!runId && status !== 'rejected')) {
       inputMessage.delivery_status = 'queued'
@@ -3471,7 +3500,14 @@ const handleSendMessage = async ({ images = [], queuePolicy = 'enqueue' } = {}) 
     if (queuePolicy === 'steer' && currentChatId.value === threadId && !userInput.value) {
       userInput.value = text
     }
-    handleChatError(error, 'send')
+    if (isModelUnavailableError(error)) {
+      clearLastModelPreference(userStore.uid)
+      lastUsedModelSpec.value = ''
+      delete selectedModelByThread[threadId]
+      message.error('上次使用的模型已不可用，已清除记忆，请重新选择模型后再发送')
+    } else {
+      handleChatError(error, 'send')
+    }
   }
 }
 
