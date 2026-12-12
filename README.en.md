@@ -41,7 +41,7 @@ Install [Docker Engine](https://docs.docker.com/get-docker/) and Docker Compose,
 ### 1. Get the Code and Initialize
 
 ```bash
-git clone --branch v0.12.0 --depth 1 https://github.com/xerrors/Yuxi.git
+git clone --branch v0.13.0 --depth 1 https://github.com/xerrors/Yuxi.git
 cd Yuxi
 
 # Linux/macOS
