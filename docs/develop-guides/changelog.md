@@ -4,6 +4,24 @@
 
 同一版本的多次更新按功能归并。后续修复某项功能引入的问题时，直接更新原条目，避免同一问题在多个位置重复出现。当前版本的条目优先说明用户影响、操作变化和验证边界；实现细节只保留对升级、排障或贡献有帮助的部分。
 
+## v0.14.0 (2026-12-12)
+
+### 功能
+
+- 「科研空间」常驻 `/workspace`：左侧导航原「个人空间」改为「科研空间」，页面默认展示 Plane 可见研究树（我的 / 我指导的 / 全组），选中节点可查看详情，数据资产支持「复制引用」与「去对话引用」（跳到对话并预填 mention）；原个人文件管理保留为「个人文件」入口。
+- 对话右侧栏的树 scope 改为「对话目录 / 科研空间」，移除「个人空间」文件树；科研空间对所有对话常驻，未绑定 Plane 的账号显示引导空态。
+- 新增 `GET /api/v1/plane/research-space`：按当前用户的 Plane 账户绑定读取科研空间树，不依赖具体会话；结果按用户、工作区、scope、`tree_version` 与 depth 缓存，过期时重取最新快照并标记 `stale`。
+
+### 配置
+
+- 依赖 Plane 11.72.0 的只读服务端点 `GET /api/research/workspaces/<workspace_id>/synlora/workspace-tree/`，使用现有共享 `SYNLORA_SERVICE_TOKEN` / `PLANE_SERVICE_TOKEN` 与 `X-Plane-User-ID`；Plane 每次请求重算成员关系与 ACL。
+- `PLANE_WORKSPACE_TREE_ENABLED` 继续作为总开关；`GET /api/system/config` 增加只读 `plane_workspace_tree_enabled` 供前端 gating。
+
+### 边界
+
+- v1 取最近一条 Plane 账户绑定，暂不提供多工作区切换；未绑定账号不自动建绑。
+- 线程级 `GET /api/v1/plane/workspace-tree` 端点保留，兼容既有 Plane 会话与测试。
+
 ## v0.13.0 (2026-12-12)
 
 ### 功能

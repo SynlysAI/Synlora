@@ -23,5 +23,23 @@ export const planeApi = {
         depth,
         refresh: refresh ? 'true' : undefined
       }
+    }),
+  /**
+   * 读取当前用户可见的 Plane 科研空间树（常驻入口，不依赖具体会话）。
+   * @param {Object} params
+   * @param {string} [params.scope]
+   * @param {number} [params.treeVersion]
+   * @param {number} [params.depth]
+   * @param {boolean} [params.refresh]
+   * @returns {Promise<Object>} research-workspace-tree.v1 数据
+   */
+  getResearchSpaceTree: async ({ scope, treeVersion, depth, refresh }) =>
+    apiGet('/api/v1/plane/research-space', {
+      params: {
+        scope,
+        tree_version: treeVersion,
+        depth,
+        refresh: refresh ? 'true' : undefined
+      }
     })
 }

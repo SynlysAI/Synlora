@@ -11,6 +11,7 @@ from yuxi import get_version
 from yuxi.config.options import invalidate_option_cache, system_options, update_option_value
 from yuxi.models.providers.cache import model_cache
 from yuxi.services.readiness_service import get_readiness
+from yuxi.services.plane_auth_service import plane_config
 from yuxi.storage.postgres.models_business import User
 from yuxi.utils.logging_config import LOG_FILE, logger
 
@@ -106,7 +107,11 @@ def _serialize_system_config(values: dict) -> dict:
         }
         for field in system_options.fields
     }
-    return {**values, "_config_items": fields}
+    return {
+        **values,
+        "plane_workspace_tree_enabled": bool(getattr(plane_config, "plane_workspace_tree_enabled", False)),
+        "_config_items": fields,
+    }
 
 
 @system.get("/config")
