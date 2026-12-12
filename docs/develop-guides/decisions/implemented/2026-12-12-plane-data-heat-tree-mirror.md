@@ -47,7 +47,7 @@ Plane 的科研数据热区提供可见研究树、数据资产和实验引用�
 
 - 线程 MCP 凭证有效期短，用户打开树前若长时间未发消息会收到过期提示；需要发送一条消息后
   重试。
-- Plane 的 `plane_meta.actor` 角色字段在 11.64.0 才提供；旧版本回落 `mine`，导师/PI 需要
+- Plane 的 `plane_meta.actor` 角色字段在 11.65.0 才提供；旧版本回落 `mine`，导师/PI 需要
   手动切换 scope。
 - 树按 Plane 返回的深度整树渲染，未做懒加载。
 - 引用 chip 只覆盖 `plane_read_instrument_data` 与 `plane_get_data_asset`；其他工具结果不产生
