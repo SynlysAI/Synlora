@@ -212,7 +212,9 @@ const consumeRoutePrefill = async () => {
   const prefill = route.query.prefill
   if (typeof prefill !== 'string' || !prefill.trim()) return
   await nextTick()
-  chatComponentRef.value?.applyPrefill?.(prefill)
+  const chat = chatComponentRef.value
+  if (!chat?.applyPrefill) return
+  chat.applyPrefill(prefill)
   const nextQuery = { ...route.query }
   delete nextQuery.prefill
   await router.replace({ query: nextQuery })
