@@ -172,6 +172,8 @@ watch([configReady, enabled], ([ready, isEnabled]) => {
 <style scoped lang="less">
 .research-space {
   display: flex;
+  flex: 1;
+  min-width: 0;
   flex-direction: column;
   min-height: 0;
   height: 100%;
