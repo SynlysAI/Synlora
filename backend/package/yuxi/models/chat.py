@@ -4,6 +4,7 @@ import base64
 import hashlib
 import hmac
 import os
+import re
 import time
 from uuid import uuid4
 
@@ -208,6 +209,36 @@ class GeneralResponse:
         self.is_full = False
 
 
+_PRIVATE_ERROR_CODE_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def _private_model_error(exc: Exception) -> str:
+    """私有模型错误只保留 HTTP 状态码与错误码，不回显 URL 或响应体。"""
+    status = getattr(exc, "status_code", None)
+    if status is None:
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+    details: list[str] = []
+    if isinstance(status, int) and not isinstance(status, bool) and 100 <= status <= 599:
+        details.append(f"HTTP {status}")
+
+    body = getattr(exc, "body", None)
+    code: object = None
+    if isinstance(body, dict):
+        error = body.get("error")
+        code = error.get("code") if isinstance(error, dict) else body.get("code")
+    if isinstance(code, (int, str)) and not isinstance(code, bool):
+        try:
+            code_text = str(code).strip()
+        except ValueError:
+            code_text = ""
+        if _PRIVATE_ERROR_CODE_RE.fullmatch(code_text):
+            details.append(f"code {code_text}")
+
+    if details:
+        return f"Error calling private model ({', '.join(details)})"
+    return "Error calling private model"
+
+
 class LangChainChatAdapter:
     def __init__(self, model, *, model_name: str, base_url: str | None = None, info: dict | None = None):
         self.model = model
@@ -224,9 +255,10 @@ class LangChainChatAdapter:
             return GeneralResponse(response.text)
         except Exception as e:
             if isinstance(self.info, dict) and self.info.get("owner_uid") is not None:
-                err = "Error calling private model"
-            else:
-                err = f"Error calling model: {e}, URL: {self.base_url}, Model: {self.model_name}"
+                err = _private_model_error(e)
+                logger.error(err)
+                raise Exception(err) from None
+            err = f"Error calling model: {e}, URL: {self.base_url}, Model: {self.model_name}"
             logger.error(err)
             raise Exception(err)
 

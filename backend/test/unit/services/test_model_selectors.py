@@ -600,6 +600,89 @@ async def test_langchain_chat_adapter_preserves_call_response_contract():
     assert type(captured["messages"][0]).__name__ == "HumanMessage"
 
 
+class _FakeStatusError(Exception):
+    def __init__(self, status_code, body):
+        super().__init__("Error code: 429 - private upstream body")
+        self.status_code = status_code
+        self.body = body
+
+
+_HTTPX_429 = httpx.HTTPStatusError(
+    "upstream",
+    request=httpx.Request("GET", "https://private.example/v1"),
+    response=httpx.Response(429, request=httpx.Request("GET", "https://private.example/v1")),
+)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (
+            _FakeStatusError(429, {"error": {"code": "1308", "message": "secret quota detail"}}),
+            "Error calling private model (HTTP 429, code 1308)",
+        ),
+        (_FakeStatusError(401, {"error": {"message": "Invalid API key"}}), "Error calling private model (HTTP 401)"),
+        (_FakeStatusError(500, {"error": "raw upstream text"}), "Error calling private model (HTTP 500)"),
+        (
+            _FakeStatusError(502, {"error": {"code": "https://private.example/secret"}}),
+            "Error calling private model (HTTP 502)",
+        ),
+        (_FakeStatusError(502, {"error": {"code": "private.example"}}), "Error calling private model (HTTP 502)"),
+        (_FakeStatusError(400, {"error": {"code": "1308\nsecret"}}), "Error calling private model (HTTP 400)"),
+        (_FakeStatusError(400, {"code": "1308"}), "Error calling private model (HTTP 400, code 1308)"),
+        (_FakeStatusError(400, {"error": {"code": 1308}}), "Error calling private model (HTTP 400, code 1308)"),
+        (_FakeStatusError(400, {"error": {"code": 10**5000}}), "Error calling private model (HTTP 400)"),
+        (_FakeStatusError(99, {"error": {"code": "https://private.example/secret"}}), "Error calling private model"),
+        (_FakeStatusError(1308, {"error": {"code": "private.example"}}), "Error calling private model"),
+        (_HTTPX_429, "Error calling private model (HTTP 429)"),
+        (RuntimeError("private upstream body"), "Error calling private model"),
+        (_FakeStatusError(None, None), "Error calling private model"),
+    ],
+)
+async def test_private_model_call_error_only_reports_status_and_code(error, expected):
+    """私有模型错误只暴露状态码与错误码，不回显 URL、响应体或伪造成 code 的文本。"""
+
+    class FakeLangChainModel:
+        async def ainvoke(self, messages):
+            raise error
+
+    adapter = LangChainChatAdapter(
+        FakeLangChainModel(),
+        model_name="private-model",
+        base_url="https://private.example/v1",
+        info={"owner_uid": "user-a"},
+    )
+
+    with pytest.raises(Exception) as exc_info:
+        await adapter.call([{"role": "user", "content": "hi"}])
+
+    assert str(exc_info.value) == expected
+    assert exc_info.value.__suppress_context__ is True
+    assert "private.example" not in str(exc_info.value)
+    assert "secret" not in str(exc_info.value)
+
+
+@pytest.mark.asyncio
+async def test_global_model_call_error_keeps_url_diagnostic():
+    """全局模型错误仍保留 URL 诊断信息，确认脱敏只作用于私有模型。"""
+
+    class FakeLangChainModel:
+        async def ainvoke(self, messages):
+            raise RuntimeError("boom")
+
+    adapter = LangChainChatAdapter(
+        FakeLangChainModel(),
+        model_name="test-model",
+        base_url="https://global.example/v1",
+    )
+
+    with pytest.raises(Exception) as exc_info:
+        await adapter.call("hi")
+
+    assert "URL: https://global.example/v1" in str(exc_info.value)
+
+
 @pytest.mark.asyncio
 async def test_embedding_connection_checks_configured_dimension(monkeypatch):
     model = OtherEmbedding(
