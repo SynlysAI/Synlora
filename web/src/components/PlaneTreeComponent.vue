@@ -47,8 +47,8 @@
         :use-file-icons="false"
         @select="handleSelect"
       >
-        <template #icon="{ data }">
-          <component :is="nodeIcon(data.planeNode)" :size="15" class="plane-node-icon" />
+        <template #icon="{ node }">
+          <component :is="nodeIcon(node.planeNode)" :size="15" class="plane-node-icon" />
         </template>
         <template #title="{ node }">
           <div class="plane-node-title">
