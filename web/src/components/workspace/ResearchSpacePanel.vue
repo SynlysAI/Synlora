@@ -57,7 +57,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'
 import { Copy, Database, MessageSquare } from '@lucide/vue'
@@ -160,6 +160,12 @@ const goToChat = () => {
 onMounted(() => {
   if (!configReady.value) void configStore.refreshConfig()
   void loadTree({ force: true })
+})
+
+watch([configReady, enabled], ([ready, isEnabled]) => {
+  if (ready && isEnabled && !treeData.value.length && !loading.value) {
+    void loadTree({ force: true })
+  }
 })
 </script>
 
