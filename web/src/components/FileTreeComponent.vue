@@ -1,5 +1,5 @@
 <template>
-  <div class="file-tree-wrapper" :class="treeClass">
+  <div class="file-tree-wrapper" :class="[treeClass, { 'show-switcher': showSwitcher }]">
     <a-tree
       :selected-keys="selectedKeys"
       :expanded-keys="expandedKeys"
@@ -74,6 +74,10 @@ const props = defineProps({
   showIcon: {
     type: Boolean,
     default: true
+  },
+  showSwitcher: {
+    type: Boolean,
+    default: false
   },
   blockNode: {
     type: Boolean,
@@ -302,5 +306,13 @@ const handleNodeClick = (data) => {
 
 :deep(.ant-tree-treenode:hover) .node-actions {
   display: flex;
+}
+
+.file-tree-wrapper.show-switcher {
+  :deep(.ant-tree-treenode) {
+    .ant-tree-switcher {
+      display: inline-flex;
+    }
+  }
 }
 </style>

@@ -44,6 +44,7 @@
         v-model:expandedKeys="expandedKeys"
         :tree-data="treeData"
         :show-icon="true"
+        :show-switcher="true"
         :use-file-icons="false"
         @select="handleSelect"
       >
