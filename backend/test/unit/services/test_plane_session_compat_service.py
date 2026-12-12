@@ -1206,3 +1206,64 @@ async def test_projection_waits_for_running_tool_before_its_result(monkeypatch):
         ("tc-2", "快工具输出"),
     ]
     assert redis.store["plane:proj:tools:run-internal"] == 52
+
+
+def _data_tool_message():
+    return SimpleNamespace(
+        id=91,
+        content=json.dumps(
+            {"data": {"citation": {"asset_revision_id": "11111111-1111-4111-8111-111111111111", "asset_version": 1}}}
+        ),
+        execution_status="completed",
+        extra_metadata={"tool_name": "plane_read_instrument_data", "tool_call_id": "tc-data"},
+    )
+
+
+def _plane_conversation():
+    return SimpleNamespace(
+        extra_metadata={
+            "plane": {
+                "plane_mcp": {"url": "http://plane/api/mcp/"},
+                "plane_meta": {"workspace": {"slug": "ws"}},
+            }
+        }
+    )
+
+
+@pytest.mark.asyncio
+async def test_projection_backflows_data_citations_when_enabled(monkeypatch):
+    message = _data_tool_message()
+    db = FakeDb(results=[[message], _plane_conversation()])
+    svc = _make_service(db, [_mapping()])
+    monkeypatch.setattr(service, "plane_config", SimpleNamespace(plane_data_backflow_enabled=True))
+    captured = {}
+
+    async def fake_record(thread_id, run_id, messages, *, plane_mcp, workspace_slug):
+        captured.update(
+            thread_id=thread_id, run_id=run_id, messages=messages, plane_mcp=plane_mcp, workspace_slug=workspace_slug
+        )
+        return 1
+
+    monkeypatch.setattr(service, "record_data_citations", fake_record)
+    await svc._project_tool_results("t1", "v1-run", "run-internal", "end")
+    assert captured["thread_id"] == "t1" and captured["run_id"] == "v1-run"
+    assert captured["messages"] == [message]
+    assert captured["workspace_slug"] == "ws"
+    assert captured["plane_mcp"] == {"url": "http://plane/api/mcp/"}
+
+
+@pytest.mark.asyncio
+async def test_projection_skips_data_backflow_when_disabled(monkeypatch):
+    db = FakeDb(results=[[_data_tool_message()]])
+    svc = _make_service(db, [_mapping()])
+    monkeypatch.setattr(service, "plane_config", SimpleNamespace(plane_data_backflow_enabled=False))
+    called = False
+
+    async def fake_record(*args, **kwargs):
+        nonlocal called
+        called = True
+        return 0
+
+    monkeypatch.setattr(service, "record_data_citations", fake_record)
+    await svc._project_tool_results("t1", "v1-run", "run-internal", "end")
+    assert called is False

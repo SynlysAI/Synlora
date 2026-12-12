@@ -43,6 +43,17 @@ PLANE_WRITE_TOOL_NAMES = frozenset(
         "plane_execute_research_operation",
         "plane_get_write_result",
         "plane_edit_repository_file",
+        "plane_link_data",
+        "plane_request_index",
+    }
+)
+# 服务端回流专用写工具：由后端用线程 MCP 凭证直接调用，不进入 Agent 工具面，
+# 因此不需要（也不应该）走人工审批。
+PLANE_SERVER_WRITE_TOOL_NAMES = frozenset(
+    {
+        "plane_record_data_access",
+        "plane_record_data_citation",
+        "plane_create_data_product",
     }
 )
 
