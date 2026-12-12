@@ -54,5 +54,10 @@ Owner：backend/package/yuxi/services/plane_research_space_service.py
 - Synlora 后端：`pytest test/unit/services/test_plane_research_space_service.py` 5 passed；
   `pytest test/integration/api/test_plane_research_space_api.py` 2 passed；`ruff check` 通过。
 - 前端：`pnpm run test:unit` 418 passed；`pnpm run lint:check` 通过；`pnpm run build` 通过。
-- 真实环境联调：待部署 Plane 11.72.0 与 Synlora 0.14.0 后，在 cpu72 验证绑定用户 200、
-  未绑定 404、开关关闭 404，以及 `/workspace` 与对话侧栏的树、详情、复制和预填链路。
+- 真实环境联调（cpu72，2026-12-12）：Plane 11.73.0 部署后，服务端点用有效 token 返回 200、
+  错误 token 返回 401；Synlora 0.14.0 部署后，admin JWT 请求 `GET /api/v1/plane/research-space`
+  返回 200（66 个课题、925 个节点），`plane_workspace_tree_enabled=true`，Web 5173/4173 均 200。
+- 浏览器验收：`/workspace` 默认进入科研空间，展开后显示 66 个课题；「个人文件」仍可浏览
+  agents/projects；普通对话右侧栏为「对话目录 / 科研空间」，切换后树正常加载。
+- 未覆盖：当前「公共工作区」在树深度内没有数据资产，复制引用/去对话引用未在真实数据上
+  点击验证；`formatPlaneDataMention` 由既有单测覆盖，预填链路由 AgentView 消费 `prefill` query。
