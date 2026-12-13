@@ -314,9 +314,11 @@ const knowledgeFileBrowser = reactive({
 
 const useInlinePreview = computed(() => workspaceMainWidth.value >= INLINE_PREVIEW_MIN_WIDTH)
 const isKnowledgeSource = computed(() => activeSourceKey.value.startsWith('database:'))
-const workspaceTitle = computed(() =>
-  activeSourceKey.value === 'research' ? '科研空间' : '个人文件'
-)
+const workspaceTitle = computed(() => {
+  if (activeSourceKey.value === 'research') return '科研空间'
+  if (isKnowledgeSource.value) return selectedDatabase.value?.name || '知识库'
+  return '个人空间'
+})
 const workspaceLoading = computed(
   () => activeSourceKey.value !== 'research' && (loadingTree.value || loadingPreview.value)
 )

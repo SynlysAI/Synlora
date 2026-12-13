@@ -47,13 +47,13 @@
             v-if="showFileEntry && !isFilePanelOpen"
             type="button"
             class="agent-nav-btn agent-state-btn file-entry-btn"
-            title="查看文件"
+            title="科研空间"
             :aria-expanded="isFilePanelOpen"
             aria-controls="agent-file-panel"
             @click.stop="toggleAgentPanel"
           >
-            <Folders size="16" class="nav-btn-icon" />
-            <span class="hide-text">文件</span>
+            <FlaskConical size="16" class="nav-btn-icon" />
+            <span class="hide-text">科研空间</span>
           </button>
           <slot
             name="header-right"
@@ -247,6 +247,11 @@
                   @cancel="handleQuestionCancel"
                 />
 
+                <PlaneReferenceTray
+                  v-if="pendingPlaneReferences.length"
+                  :references="pendingPlaneReferences"
+                  @remove="removePlaneReferenceText"
+                />
                 <div
                   class="message-input-surface"
                   :inert="currentToolApprovalVisible"
@@ -853,10 +858,10 @@ import {
 } from 'vue'
 import { message } from 'ant-design-vue'
 import {
+  FlaskConical,
   Bug,
   ChevronDown,
   CornerDownRight,
-  Folders,
   ListCollapse,
   Play,
   RefreshCw,
@@ -904,7 +909,8 @@ import {
   bindMessageRequestRun
 } from '@/utils/messageDebug'
 import { MessageProcessor } from '@/utils/messageProcessor'
-import { formatPlaneDataMention, isPlaneAssetNode } from '@/utils/planeTree'
+import { parsePlaneReferences, planeNodeMention, removePlaneReference } from '@/utils/planeTree'
+import PlaneReferenceTray from '@/components/PlaneReferenceTray.vue'
 import dayjs, { parseToShanghai } from '@/utils/time'
 import { agentApi, threadApi } from '@/apis'
 import HumanApprovalModal from '@/components/HumanApprovalModal.vue'
@@ -988,9 +994,16 @@ const userInput = ref(threadDraftStore.read(currentThreadId.value || DRAFT_THREA
 watch(userInput, (text) => threadDraftSession.saveInput(text))
 const agentInputAreaRef = ref(null)
 const handleSelectPlaneNode = (node) => {
-  if (!node || !isPlaneAssetNode(node)) return
-  const mention = formatPlaneDataMention(node)
+  // 数据文件带入数据引用；课题与阶段带入范围引用，让 Agent 把分析限定在该范围内。
+  const mention = planeNodeMention(node)
+  if (!mention) return
   userInput.value = `${userInput.value}${userInput.value ? ' ' : ''}${mention}`.trim()
+  nextTick(() => agentInputAreaRef.value?.focus?.())
+}
+// 引用栏是输入框里引用文本的视图：删除 chip 即从文本里移除对应引用。
+const pendingPlaneReferences = computed(() => parsePlaneReferences(userInput.value))
+const removePlaneReferenceText = (raw) => {
+  userInput.value = removePlaneReference(userInput.value, raw)
   nextTick(() => agentInputAreaRef.value?.focus?.())
 }
 const applyPrefill = (text) => {
@@ -1971,7 +1984,10 @@ const completedTodoCount = computed(
   () => currentTodos.value.filter((todo) => todo?.status === 'completed').length
 )
 const showStateEntry = computed(() => Boolean(currentChatId.value))
-const showFileEntry = computed(() => Boolean(currentChatId.value))
+// 科研空间不依赖对话：空会话也要能打开右侧面板，未开始聊天就能浏览和引用。
+const showFileEntry = computed(
+  () => Boolean(currentChatId.value) || Boolean(configStore.config?.plane_workspace_tree_enabled)
+)
 const hasVisibleStateSections = computed(
   () =>
     Boolean(currentTokenUsage.value) ||

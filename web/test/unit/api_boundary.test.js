@@ -434,3 +434,30 @@ test('工具元数据 API 使用普通用户认证且普通用户可正常请求
     assert.equal(result.data[0].slug, 'web_search')
   })
 })
+
+test('科研空间树把范围、版本与刷新编进查询串', async () => {
+  await withServer(async (server) => {
+    storageValues.set('user_token', 'test-token')
+    const requests = []
+    globalThis.fetch = async (url, options = {}) => {
+      requests.push({ url, options })
+      return new Response(JSON.stringify({ nodes: [] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' }
+      })
+    }
+
+    setActivePinia(createPinia())
+    const { planeApi } = await server.ssrLoadModule('/src/apis/plane_api.js')
+
+    await planeApi.getResearchSpaceTree({ scope: 'group', refresh: true })
+    await planeApi.getResearchSpaceTree({ scope: 'mine', treeVersion: 7, depth: 3 })
+    await planeApi.getWorkspaceTree({ threadId: 't1', scope: 'mentoring' })
+
+    // `fetch` 没有 params 选项：参数若只放在 options.params 里会被静默丢弃，范围切换随之失效。
+    assert.equal(requests[0].url, '/api/v1/plane/research-space?scope=group&refresh=true')
+    assert.equal(requests[1].url, '/api/v1/plane/research-space?scope=mine&tree_version=7&depth=3')
+    assert.equal(requests[2].url, '/api/v1/plane/workspace-tree?thread_id=t1&scope=mentoring')
+    assert.equal(requests.every((request) => !('params' in request.options)), true)
+  })
+})

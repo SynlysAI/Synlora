@@ -1,7 +1,7 @@
 <template>
   <div class="agent-panel" :class="{ resizing: isResizing, maximized }">
     <div v-if="!maximized" class="resize-handle" @pointerdown="startResize"></div>
-    <div class="panel-header side-panel__header">
+    <div v-if="hasExtraSections" class="panel-header side-panel__header">
       <div ref="sectionTabsRef" class="section-tabs" role="tablist" aria-label="侧边栏内容">
         <div
           v-for="section in normalizedSections"
@@ -17,7 +17,7 @@
             :title="section.title"
             @click="emit('activate-section', section.key)"
           >
-            <Folders v-if="section.type === 'file-tree'" :size="15" />
+            <FlaskConical v-if="section.type === 'file-tree'" :size="15" />
             <FileTypeIcon v-else-if="section.type === 'file'" :name="section.path" :size="15" />
             <Bug v-else-if="section.type === 'message-debug'" :size="15" />
             <FallbackAvatar
@@ -67,7 +67,7 @@
 
     <div class="tab-content">
       <div v-show="activeSectionKey === 'file-tree'" class="tree-pane">
-        <div class="tree-toolbar">
+        <div class="tree-toolbar" :class="{ 'tree-toolbar--header': !hasExtraSections }">
           <div class="tree-scope-tabs" role="tablist" aria-label="文件树目录">
             <template v-for="(scope, index) in treeScopes" :key="scope.key">
               <span v-if="index > 0" class="tree-scope-separator" aria-hidden="true"></span>
@@ -77,6 +77,8 @@
                 :class="{ active: activeTreeScope === scope.key }"
                 role="tab"
                 :aria-selected="activeTreeScope === scope.key"
+                :disabled="scope.key === 'thread' && !threadId"
+                :title="scope.key === 'thread' && !threadId ? '创建对话后可用' : ''"
                 @click="setTreeScope(scope.key)"
               >
                 {{ scope.label }}
@@ -84,39 +86,45 @@
             </template>
           </div>
           <div class="tree-toolbar-actions">
-            <button
-              class="header-action-btn"
-              :title="
-                activeTreeScope === 'plane'
-                  ? '科研空间暂不支持搜索'
-                  : '搜索对话目录'
-              "
-              :aria-label="
-                activeTreeScope === 'plane'
-                  ? '科研空间暂不支持搜索'
-                  : '搜索对话目录'
-              "
-              :disabled="activeTreeScope === 'plane' || !threadId"
-              @click="fileSearchOpen = true"
-            >
-              <Search :size="15" />
-            </button>
-            <button
-              class="header-action-btn"
-              :title="
-                activeTreeScope === 'plane'
-                  ? '刷新科研空间'
-                  : '刷新文件'
-              "
-              :aria-label="
-                activeTreeScope === 'plane'
-                  ? '刷新科研空间'
-                  : '刷新文件'
-              "
-              @click="emitRefresh"
-            >
-              <RefreshCw :size="15" />
-            </button>
+            <template v-if="activeTreeScope === 'thread'">
+              <button
+                class="header-action-btn"
+                title="搜索对话目录"
+                aria-label="搜索对话目录"
+                :disabled="!threadId"
+                @click="fileSearchOpen = true"
+              >
+                <Search :size="15" />
+              </button>
+              <button
+                class="header-action-btn"
+                title="刷新文件"
+                aria-label="刷新文件"
+                @click="emitRefresh"
+              >
+                <RefreshCw :size="15" />
+              </button>
+            </template>
+            <template v-if="!hasExtraSections">
+              <button
+                class="header-action-btn"
+                :title="maximized ? '还原面板' : '最大化面板'"
+                :aria-label="maximized ? '还原面板' : '最大化面板'"
+                :disabled="isResizing"
+                @click="emit('toggle-maximize')"
+              >
+                <Minimize2 v-if="maximized" :size="15" />
+                <Maximize2 v-else :size="15" />
+              </button>
+              <button
+                class="header-action-btn"
+                title="隐藏侧边栏"
+                aria-label="隐藏侧边栏"
+                @click="emitClose"
+              >
+                <PanelRight :size="15" />
+              </button>
+            </template>
           </div>
         </div>
         <div v-show="activeTreeScope === 'thread'" class="tree-scope-pane">
@@ -168,17 +176,9 @@
         </div>
         <div v-show="activeTreeScope === 'plane'" class="tree-scope-pane">
           <PlaneTreeComponent
-            :tree-data="planeTreeData"
-            :loading="planeTreeLoading"
-            :error="planeTreeError"
-            :version="planeTreeRaw?.tree_version"
-            :generated-at="planeTreeRaw?.generated_at"
-            :stale="planeTreeStale"
-            :scope="planeTreeScope"
-            :reset-key="threadId"
-            @refresh="refreshPlaneTree"
-            @update:scope="setPlaneTreeScope"
-            @select-node="(node) => emit('select-plane-node', node)"
+            :uid="userStore.uid"
+            compact
+            @quote-node="(node) => emit('select-plane-node', node)"
           />
         </div>
       </div>
@@ -252,7 +252,7 @@ import {
 import {
   Bug,
   Download,
-  Folders,
+  FlaskConical,
   Maximize2,
   Minimize2,
   PanelRight,
@@ -293,10 +293,10 @@ import {
 } from '@/apis/workspace_api'
 import { normalizePreviewResponse } from '@/utils/file_preview'
 import { parseDownloadFilename } from '@/utils/file_utils'
-import { buildPlaneTree } from '@/utils/planeTree'
 import { threadApi } from '@/apis/agent_api'
-import { planeApi } from '@/apis/plane_api'
 import { useConfigStore } from '@/stores/config'
+import { useResearchSpaceStore } from '@/stores/researchSpace'
+import { useUserStore } from '@/stores/user'
 
 const props = defineProps({
   runs: { type: Array, default: () => [] },
@@ -344,7 +344,7 @@ const props = defineProps({
   maximized: { type: Boolean, default: false },
   sections: {
     type: Array,
-    default: () => [{ key: 'file-tree', type: 'file-tree', title: '文件' }]
+    default: () => [{ key: 'file-tree', type: 'file-tree', title: '科研空间' }]
   },
   activeSectionKey: { type: String, default: 'file-tree' },
   filesystemVisible: { type: Boolean, default: false },
@@ -379,25 +379,22 @@ const expandedKeys = ref([])
 const deletingPaths = ref(new Set())
 
 const configStore = useConfigStore()
+const userStore = useUserStore()
+const researchSpaceStore = useResearchSpaceStore()
 const researchSpaceEnabled = computed(() =>
   Boolean(configStore.config?.plane_workspace_tree_enabled)
 )
 // 科研空间树与对话目录相互独立、切换保活；不依赖当前线程的 Plane 上下文。
-const baseTreeScopes = [
-  { key: 'thread', label: '对话目录' }
-]
+const baseTreeScopes = [{ key: 'thread', label: '对话目录' }]
 const treeScopes = computed(() => {
   if (!researchSpaceEnabled.value) return baseTreeScopes
   return [...baseTreeScopes, { key: 'plane', label: '科研空间' }]
 })
-const activeTreeScope = ref('thread')
-const planeTreeData = ref([])
-const planeTreeRaw = ref(null)
-const planeTreeLoading = ref(false)
-const planeTreeError = ref('')
-const planeTreeStale = ref(false)
-const planeTreeScope = ref('mine')
-let planeTreeGeneration = 0
+// 没有对话时直接落在科研空间；用户手动切换后不再自动改回。
+const activeTreeScope = ref(!props.threadId && researchSpaceEnabled.value ? 'plane' : 'thread')
+const scopeChosenByUser = ref(false)
+const planeTreeAvailable = computed(() => researchSpaceEnabled.value)
+const hasExtraSections = computed(() => normalizedSections.value.length > 1)
 const isResizing = ref(false)
 const fileSearchOpen = ref(false)
 const sectionTabsRef = ref(null)
@@ -412,8 +409,6 @@ const hasMessageDebugSection = computed(() =>
     (section) => section.type === 'message-debug' || section.key === 'message-debug'
   )
 )
-const planeTreeAvailable = computed(() => researchSpaceEnabled.value)
-const defaultPlaneScope = 'mine'
 const activeSection = computed(
   () => normalizedSections.value.find((section) => section.key === props.activeSectionKey) || null
 )
@@ -670,54 +665,12 @@ const loadData = async (treeNode) => {
   }
 }
 
-const resetPlaneTree = () => {
-  planeTreeGeneration += 1
-  planeTreeLoading.value = false
-  planeTreeData.value = []
-  planeTreeRaw.value = null
-  planeTreeError.value = ''
-  planeTreeStale.value = false
-  planeTreeScope.value = defaultPlaneScope
-}
-
-const loadPlaneTree = async ({ force = false } = {}) => {
-  if (!planeTreeAvailable.value) return
-  const generation = ++planeTreeGeneration
-  planeTreeLoading.value = true
-  planeTreeError.value = ''
-  try {
-    const payload = await planeApi.getResearchSpaceTree({
-      scope: planeTreeScope.value,
-      treeVersion: force ? null : planeTreeRaw.value?.tree_version || null,
-      refresh: force
-    })
-    if (generation !== planeTreeGeneration) return
-    planeTreeRaw.value = payload
-    planeTreeData.value = buildPlaneTree(payload?.nodes || [])
-    planeTreeStale.value = Boolean(payload?.stale)
-  } catch (error) {
-    if (generation !== planeTreeGeneration) return
-    planeTreeError.value = error?.detail?.message || error?.message || '科研空间加载失败'
-  } finally {
-    if (generation === planeTreeGeneration) {
-      planeTreeLoading.value = false
-    }
-  }
-}
-
-const setPlaneTreeScope = (scope) => {
-  if (!['mine', 'mentoring', 'group'].includes(scope) || scope === planeTreeScope.value) return
-  planeTreeScope.value = scope
-  planeTreeData.value = []
-  planeTreeRaw.value = null
-  planeTreeStale.value = false
-  planeTreeError.value = ''
-  void loadPlaneTree({ force: true })
-}
-
-const refreshPlaneTree = () => loadPlaneTree({ force: true })
+// 科研空间树由共享 store 持有：与 /workspace 复用同一份快照，切换线程不重拉。
+const loadPlaneTree = ({ force = false } = {}) =>
+  researchSpaceStore.ensureLoaded({ uid: userStore.uid, force })
 
 const setTreeScope = (scope) => {
+  scopeChosenByUser.value = true
   if (activeTreeScope.value === scope) return
   activeTreeScope.value = scope
   syncFilesystemRefreshPolling()
@@ -1027,10 +980,6 @@ const downloadFile = async (fileItem) => {
 }
 
 const emitRefresh = async () => {
-  if (activeTreeScope.value === 'plane') {
-    await loadPlaneTree({ force: true })
-    return
-  }
   for (const [key, entry] of props.previewCache) {
     if (key.startsWith(`${props.threadId}:`) && entry.file?.previewUrl) {
       window.URL.revokeObjectURL(entry.file.previewUrl)
@@ -1116,7 +1065,7 @@ onActivated(() => {
   const wasInactive = !componentActive.value
   componentActive.value = true
   if (wasInactive && activeTreeScope.value === 'plane') {
-    void loadPlaneTree({ force: true })
+    void loadPlaneTree()
   } else if (wasInactive && props.filesystemVisible) {
     void refreshFileSystem({ silent: true })
   }
@@ -1156,12 +1105,11 @@ watch(
     expandedKeys.value = []
     selectedKeys.value = []
     filesystemError.value = ''
-    resetPlaneTree()
     if (threadId && props.filesystemVisible) {
       refreshFileSystem({ ensure: true })
     }
     if (activeTreeScope.value === 'plane' && planeTreeAvailable.value) {
-      void loadPlaneTree({ force: true })
+      void loadPlaneTree()
     }
   }
 )
@@ -1182,17 +1130,13 @@ watch(
   (visible) => {
     if (!visible || !componentActive.value) return
     if (activeTreeScope.value === 'plane') {
-      void loadPlaneTree({ force: true })
+      void loadPlaneTree()
     } else void refreshFileSystem({ silent: true })
   }
 )
 
 watch(activeTreeScope, (scope) => {
-  if (
-    scope === 'plane' &&
-    planeTreeAvailable.value &&
-    (!planeTreeData.value.length || planeTreeError.value)
-  ) {
+  if (scope === 'plane' && planeTreeAvailable.value && (!researchSpaceStore.hasData || researchSpaceStore.error)) {
     void loadPlaneTree()
   }
 })
@@ -1202,10 +1146,15 @@ watch(
   (available) => {
     if (!available) {
       if (activeTreeScope.value === 'plane') activeTreeScope.value = 'thread'
-      resetPlaneTree()
+      // 轮询同步函数在下方定义：首次 immediate 执行时它尚未初始化，推到下一个 tick。
+      void nextTick(() => syncFilesystemRefreshPolling())
       return
     }
-    planeTreeScope.value = defaultPlaneScope
+    // 空会话首次拿到配置：入口默认落在科研空间。
+    if (!props.threadId && !scopeChosenByUser.value && activeTreeScope.value === 'thread') {
+      activeTreeScope.value = 'plane'
+      return
+    }
     if (activeTreeScope.value === 'plane') void loadPlaneTree()
   },
   { immediate: true }
@@ -1217,11 +1166,7 @@ watch(
   () => props.filesystemRefreshVersion,
   () => {
     if (!props.filesystemVisible || !componentActive.value) return
-    if (activeTreeScope.value === 'plane') {
-      void loadPlaneTree()
-    } else {
-      void refreshFileSystem({ silent: true, ensure: true })
-    }
+    void refreshFileSystem({ silent: true, ensure: true })
   }
 )
 
@@ -1494,6 +1439,17 @@ watch(
 .tree-scope-tabs {
   display: flex;
   align-items: center;
+}
+
+/* 只有一个分区时不显示重复的「文件」标题行：工具栏本身就是面板头部。 */
+.tree-toolbar--header {
+  flex-basis: 40px;
+  padding: 6px 8px 4px;
+}
+
+.tree-scope-tab:disabled {
+  color: var(--gray-300);
+  cursor: not-allowed;
 }
 
 .tree-scope-separator {

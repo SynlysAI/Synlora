@@ -1,7 +1,20 @@
 <template>
   <span class="mention-text-renderer">
-    <template v-for="segment in segments" :key="`${segment.kind}-${segment.start}-${segment.end}`">
+    <template v-for="(segment, index) in segments" :key="`${segment.kind}-${index}`">
       <span v-if="segment.kind === 'text'" class="mention-text-segment">{{ segment.text }}</span>
+      <span
+        v-else-if="segment.kind === 'plane'"
+        class="mention-ref-token plane-ref-token"
+        :class="`plane-ref-${segment.reference.kind}`"
+        :title="segment.raw"
+      >
+        <component
+          :is="PLANE_REFERENCE_ICONS[segment.reference.kind]"
+          class="mention-ref-icon"
+          :size="MENTION_ICON_SIZE"
+        />
+        <span class="mention-ref-label">{{ segment.reference.label }}</span>
+      </span>
       <span
         v-else
         class="mention-ref-token"
@@ -35,6 +48,7 @@
 
 <script setup>
 import { computed } from 'vue'
+import { Database, GitBranch, ListChecks } from '@lucide/vue'
 import {
   getMentionIconComponent,
   getMentionIconStyle,
@@ -42,6 +56,7 @@ import {
   MENTION_ICON_STROKE_WIDTH
 } from '@/utils/mention_icon_utils'
 import { getMentionDisplayLabel, parseMentionText } from '@/utils/mention_utils'
+import { splitPlaneReferenceSegments } from '@/utils/planeTree'
 import FileTypeIcon from '@/components/common/FileTypeIcon.vue'
 
 const props = defineProps({
@@ -59,7 +74,14 @@ const props = defineProps({
   }
 })
 
-const segments = computed(() => parseMentionText(props.content))
+// 科研空间引用（`[数据: …]` / `[课题: …]` / `[阶段: …]`）渲染为 chip；其余文本仍按 @ 提及解析。
+const PLANE_REFERENCE_ICONS = { data: Database, chain: GitBranch, stage: ListChecks }
+
+const segments = computed(() =>
+  splitPlaneReferenceSegments(props.content).flatMap((segment) =>
+    segment.kind === 'plane' ? [segment] : parseMentionText(segment.text)
+  )
+)
 
 const getTokenLabel = (segment) =>
   getMentionDisplayLabel(segment.type, segment.value, props.displayLabels)
