@@ -827,6 +827,7 @@
           @close="closeFilePanel"
           @refresh="handleAgentStateRefresh"
           @select-plane-node="handleSelectPlaneNode"
+          @select-plane-nodes="handleSelectPlaneNodes"
           @resize="handlePanelResize"
           @resizing="handleResizingChange"
           @open-preview="openPanelPreview"
@@ -900,6 +901,7 @@ import { useChatThreadsStore } from '@/stores/chatThreads'
 import { useChatUIStore } from '@/stores/chatUI'
 import { useConfigStore } from '@/stores/config'
 import { useInfoStore } from '@/stores/info'
+import { useResearchSpaceStore } from '@/stores/researchSpace'
 import { useUserStore } from '@/stores/user'
 import { storeToRefs } from 'pinia'
 import {
@@ -909,7 +911,12 @@ import {
   bindMessageRequestRun
 } from '@/utils/messageDebug'
 import { MessageProcessor } from '@/utils/messageProcessor'
-import { parsePlaneReferences, planeNodeMention, removePlaneReference } from '@/utils/planeTree'
+import {
+  buildPlaneMentionItems,
+  parsePlaneReferences,
+  planeNodeMention,
+  removePlaneReference
+} from '@/utils/planeTree'
 import PlaneReferenceTray from '@/components/PlaneReferenceTray.vue'
 import dayjs, { parseToShanghai } from '@/utils/time'
 import { agentApi, threadApi } from '@/apis'
@@ -980,6 +987,7 @@ const chatUIStore = useChatUIStore()
 const configStore = useConfigStore()
 const infoStore = useInfoStore()
 const userStore = useUserStore()
+const researchSpaceStore = useResearchSpaceStore()
 const messageDebugEnabled = computed(() => infoStore.debugMode && userStore.isSuperAdmin)
 const { agents, selectedAgentId, agentConfig, configurableItems, availableKnowledgeBases } =
   storeToRefs(agentStore)
@@ -993,13 +1001,38 @@ const threadDraftSession = createThreadDraftSession(threadDraftStore, currentThr
 const userInput = ref(threadDraftStore.read(currentThreadId.value || DRAFT_THREAD_ID))
 watch(userInput, (text) => threadDraftSession.saveInput(text))
 const agentInputAreaRef = ref(null)
-const handleSelectPlaneNode = (node) => {
-  // 数据文件带入数据引用；课题与阶段带入范围引用，让 Agent 把分析限定在该范围内。
-  const mention = planeNodeMention(node)
-  if (!mention) return
-  userInput.value = `${userInput.value}${userInput.value ? ' ' : ''}${mention}`.trim()
+const planeReferenceEnabled = computed(() =>
+  Boolean(configStore.config?.plane_workspace_tree_enabled && configStore.config?.plane_data_reference_enabled)
+)
+const planeMentionNodes = computed(() => buildPlaneMentionItems(researchSpaceStore.nodes))
+const planeMentionStatus = computed(() =>
+  researchSpaceStore.loading ? 'loading' : researchSpaceStore.error ? 'error' : 'ready'
+)
+watch(
+  [planeReferenceEnabled, () => userStore.uid],
+  ([enabled, uid]) => {
+    if (enabled && uid) void researchSpaceStore.ensureLoaded({ uid })
+  },
+  { immediate: true }
+)
+const appendPlaneReferenceTexts = (raws) => {
+  const text = (Array.isArray(raws) ? raws : []).filter(Boolean).join(' ')
+  if (!text) return
+  userInput.value = `${userInput.value}${userInput.value ? ' ' : ''}${text}`.trim()
   nextTick(() => agentInputAreaRef.value?.focus?.())
 }
+const handleSelectPlaneNode = (node) => appendPlaneReferenceTexts([planeNodeMention(node)])
+const handleSelectPlaneNodes = (nodes) =>
+  appendPlaneReferenceTexts((Array.isArray(nodes) ? nodes : []).map(planeNodeMention))
+watch(
+  () => researchSpaceStore.pendingReferences,
+  (raws) => {
+    if (!raws?.length) return
+    appendPlaneReferenceTexts(raws)
+    researchSpaceStore.clearPendingReferences()
+  },
+  { immediate: true }
+)
 // 引用栏是输入框里引用文本的视图：删除 chip 即从文本里移除对应引用。
 const pendingPlaneReferences = computed(() => parsePlaneReferences(userInput.value))
 const removePlaneReferenceText = (raw) => {
@@ -2001,7 +2034,10 @@ const { mentionConfig } = useAgentMentionConfig({
   currentAgentState,
   currentThreadAttachments,
   configurableItems,
-  agentConfig
+  agentConfig,
+  planeNodes: planeMentionNodes,
+  planeNodesStatus: planeMentionStatus,
+  planeReferenceEnabled
 })
 
 const currentThreadMessages = computed(() => threadMessages.value[currentChatId.value] || [])

@@ -20,6 +20,18 @@
         <span v-if="chainCount" class="plane-tree-heading-count">{{ chainCount }}</span>
       </div>
       <div class="plane-tree-actions">
+        <button
+          v-if="referenceEnabled && hasReferenceableNodes"
+          type="button"
+          class="plane-tree-action"
+          :class="{ 'is-active': batchMode }"
+          :title="batchMode ? '退出批量引用' : '批量引用'"
+          :aria-label="batchMode ? '退出批量引用' : '批量引用'"
+          :aria-pressed="batchMode"
+          @click="toggleBatchMode"
+        >
+          <ListChecks :size="14" />
+        </button>
         <input
           v-if="searchable && searchOpen"
           ref="searchInputRef"
@@ -91,6 +103,15 @@
         </template>
         <template #title="{ node }">
           <div class="plane-node" :class="`plane-node--${node.kind || 'node'}`">
+            <input
+              v-if="batchMode && referenceEnabled && planeNodeMention(node.planeNode)"
+              type="checkbox"
+              class="plane-node-check"
+              :checked="isChecked(node.key)"
+              :aria-label="`选择 ${node.title}`"
+              @click.stop
+              @change.stop="toggleChecked(node)"
+            />
             <span class="plane-node-name" :title="node.title">{{ node.title }}</span>
             <span
               v-if="nodeMeta(node)"
@@ -102,7 +123,7 @@
               <span v-if="nodeMeta(node).label">{{ nodeMeta(node).label }}</span>
             </span>
             <button
-              v-if="planeNodeMention(node.planeNode)"
+              v-if="referenceEnabled && !batchMode && planeNodeMention(node.planeNode)"
               type="button"
               class="plane-node-quote"
               title="带入对话"
@@ -111,9 +132,24 @@
             >
               <Quote :size="13" />
             </button>
+            <button
+              v-if="referenceEnabled && isPlanePreviewableNode(node.planeNode)"
+              type="button"
+              class="plane-node-preview-action"
+              title="预览"
+              :aria-label="`预览 ${node.title}`"
+              @click.stop="emit('preview-node', node.planeNode)"
+            >
+              <Eye :size="13" />
+            </button>
           </div>
         </template>
       </FileTreeComponent>
+    </div>
+    <div v-if="batchMode" class="plane-tree-batch-bar" role="toolbar" aria-label="批量引用操作">
+      <span class="plane-tree-batch-count">已选 {{ count }} 项</span>
+      <a-button type="primary" size="small" :disabled="count === 0" @click="quoteChecked">引用选中项</a-button>
+      <a-button size="small" @click="exitBatch">取消</a-button>
     </div>
   </div>
 </template>
@@ -124,6 +160,7 @@ import {
   Building2,
   Calendar,
   Database,
+  Eye,
   FileOutput,
   FileText,
   FlaskConical,
@@ -137,10 +174,13 @@ import {
   Upload
 } from '@lucide/vue'
 import FileTreeComponent from '@/components/FileTreeComponent.vue'
+import { useConfigStore } from '@/stores/config'
 import { useResearchSpaceStore } from '@/stores/researchSpace'
+import { usePlaneTreeBatch } from '@/composables/usePlaneTreeBatch'
 import {
   buildResearchTree,
   filterResearchTree,
+  isPlanePreviewableNode,
   planeNodeMention,
   planeReadiness,
   planeStageStatus
@@ -155,9 +195,12 @@ const props = defineProps({
 })
 
 // 选中行只用于查看详情；只有明确的「带入对话」按钮才把引用写进输入框。
-const emit = defineEmits(['select-node', 'quote-node'])
+const emit = defineEmits(['select-node', 'quote-node', 'quote-nodes', 'preview-node'])
 
 const store = useResearchSpaceStore()
+const configStore = useConfigStore()
+const referenceEnabled = computed(() => Boolean(configStore.config?.plane_data_reference_enabled))
+const { batchMode, count, isChecked, toggle, enter, exit, collect } = usePlaneTreeBatch()
 
 const query = ref('')
 const searchOpen = ref(false)
@@ -171,6 +214,7 @@ const loading = computed(() => store.loading)
 const error = computed(() => store.error)
 const stale = computed(() => store.stale)
 const hasData = computed(() => store.hasData)
+const hasReferenceableNodes = computed(() => store.nodes.some((node) => planeNodeMention(node)))
 
 const fullTree = computed(() =>
   buildResearchTree(store.nodes, { scope: scope.value, showPendingStages: store.showPendingStages })
@@ -288,7 +332,14 @@ watch(
   () => {
     selectedKeys.value = []
     expandedKeys.value = rootKeys(fullTree.value)
+    exit()
   }
+)
+
+// 刷新后原选中可能已不在可见范围：清空并退出批量模式。
+watch(
+  () => store.fetchedAt,
+  () => exit()
 )
 
 // 搜索时展开所有命中路径；清空搜索后回到只展开根节点。日常刷新不重置用户的展开状态。
@@ -329,6 +380,24 @@ const clearSearch = () => {
 const togglePendingStages = () => {
   store.showPendingStages = !store.showPendingStages
 }
+
+const toggleBatchMode = () => {
+  if (batchMode.value) exit()
+  else enter()
+}
+
+const toggleChecked = (node) => {
+  toggle(node.planeNode)
+}
+
+const quoteChecked = () => {
+  const nodes = collect()
+  if (!nodes.length) return
+  emit('quote-nodes', nodes)
+  exit()
+}
+
+const exitBatch = () => exit()
 
 const handleSelect = (_keys, info) => {
   // 分组与「未开始的阶段」是展示用的包装节点，没有详情，也不触发选中。
@@ -622,9 +691,58 @@ const handleSelect = (_keys, info) => {
   }
 }
 
+.plane-node-preview-action {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--gray-600);
+  opacity: 0;
+  cursor: pointer;
+  transition: opacity 0.12s ease;
+
+  &:hover {
+    background: var(--gray-100);
+    color: var(--color-primary-700);
+  }
+}
+
+.plane-node-check {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--color-primary-600);
+  cursor: pointer;
+}
+
 .plane-tree :deep(.ant-tree-treenode:hover) .plane-node-quote,
 .plane-tree :deep(.ant-tree-treenode-selected) .plane-node-quote,
-.plane-node-quote:focus-visible {
+.plane-tree :deep(.ant-tree-treenode:hover) .plane-node-preview-action,
+.plane-tree :deep(.ant-tree-treenode-selected) .plane-node-preview-action,
+.plane-node-quote:focus-visible,
+.plane-node-preview-action:focus-visible {
   opacity: 1;
+}
+
+.plane-tree-batch-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-top: 1px solid var(--gray-100);
+  background: var(--gray-50);
+}
+
+.plane-tree-batch-count {
+  flex: 1;
+  color: var(--gray-600);
+  font-size: 12px;
 }
 </style>

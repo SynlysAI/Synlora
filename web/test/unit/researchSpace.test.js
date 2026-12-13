@@ -231,7 +231,7 @@ test('对话空会话也能打开科研空间：入口不依赖线程，文件�
   assert.match(source, /title="科研空间"/)
   assert.doesNotMatch(source, /title="查看文件"/)
   assert.match(source, /<PlaneReferenceTray/)
-  assert.match(source, /const mention = planeNodeMention\(node\)/)
+  assert.match(source, /appendPlaneReferenceTexts\(\[planeNodeMention\(node\)\]\)/)
 })
 
 test('树内「带入对话」按钮在两个入口都有监听：对话里写入输入框，工作区带着引用跳到对话', () => {
@@ -380,10 +380,19 @@ test('科研空间 store 复用快照、按 viewer 回退范围并记住手动�
     assert.equal(await research.ensureLoaded({ uid: 'someone-else' }), true)
     assert.equal(research.ownerUid, 'someone-else')
     assert.equal(calls.length, 2)
+
+    // /workspace 批量引用通过共享 store 传递多条引用；换号时必须清空。
+    research.setPendingReferences(['[数据: A | node=asset:1]', '', '[课题: B | chain=c1]'])
+    assert.deepEqual(research.pendingReferences, ['[数据: A | node=asset:1]', '[课题: B | chain=c1]'])
+    research.clearPendingReferences()
+    assert.deepEqual(research.pendingReferences, [])
+    research.setPendingReferences(['[阶段: C | chain=c1 | stage=OPENING]'])
+
     research.reset()
     assert.equal(research.hasData, false)
     assert.deepEqual(research.scopes, [])
     assert.equal(research.scope, '')
+    assert.deepEqual(research.pendingReferences, [])
 
     // 请求失败：错误留在 store 里，下一次加载可重试。
     globalThis.__planeTreeStub = async () => {

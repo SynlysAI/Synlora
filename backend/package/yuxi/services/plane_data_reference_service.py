@@ -7,10 +7,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
+from pathlib import PurePosixPath
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 import httpx
 from langchain_core.tools import StructuredTool
@@ -24,6 +26,8 @@ from yuxi.services.plane_research_space_service import (
     resolve_research_space_binding,
 )
 from yuxi.services.plane_workspace_tree_service import PlaneWorkspaceTreeError
+from yuxi.services.file_preview import render_file_preview
+from yuxi.utils.filepreview import OfficePreviewConversionError
 from yuxi.utils.logging_config import logger
 
 READ_DATA_TOOL = "plane_read_data_node"
@@ -32,6 +36,8 @@ DEFAULT_MAX_CHARS = 8000
 MAX_CHARS = 16000
 CATALOG_LIMIT = 200
 REQUEST_TIMEOUT_SECONDS = 20.0
+PREVIEW_TIMEOUT_SECONDS = 60.0
+PREVIEW_MAX_BYTES = 20 * 1024 * 1024
 REFERENCE_TYPES = frozenset(
     {"ASSET", "DATA_PRODUCT", "STAGE_MATERIAL", "CHAIN_UPLOAD", "EXPERIMENT_ATTACHMENT", "EXTERNAL_ASSET"}
 )
@@ -49,6 +55,8 @@ REFERENCE_RULES = "\n".join(
         "作为 node_id，并把 version 一起传给 plane_read_data_node。",
         "- `[课题: 名称 | chain=<课题ID>]` 或 `[阶段: 名称 | chain=<课题ID> | stage=<阶段代码>]`："
         "先调用 plane_list_chain_data 获取该范围的数据目录，再按需读取其中的数据。",
+        "- 一条消息里出现多个引用时，逐个读取每一个引用：每个 `[数据:]` 引用分别调用一次 "
+        "plane_read_data_node，课题/阶段引用分别调用 plane_list_chain_data，不要只处理第一个引用。",
         "- 引用里的名称只是展示原文。读取失败或 content_state 不是 readable 时，如实说明读不到及原因，"
         "不要编造文件内容。",
     ]
@@ -264,6 +272,82 @@ async def _get(binding: PlaneResearchSpaceBinding, path: str, params: dict) -> h
         raise PlaneDataReferenceError(502, "plane_data_unavailable", "Plane 数据服务暂不可用。") from exc
 
 
+async def _get_bytes(binding: PlaneResearchSpaceBinding, path: str, params: dict) -> tuple[bytes, httpx.Headers]:
+    """读取一个预览原件；超时和大小上限独立于正文读取。"""
+    url = f"{(plane_config.plane_base_url or '').rstrip('/')}{path}"
+    headers = {
+        "Authorization": f"Bearer {plane_config.plane_service_token}",
+        "X-Plane-User-ID": binding.plane_user_id,
+    }
+    try:
+        async with httpx.AsyncClient(timeout=PREVIEW_TIMEOUT_SECONDS, follow_redirects=False) as client:
+            response = await client.get(url, params=params, headers=headers)
+    except httpx.HTTPError as exc:
+        raise PlaneDataReferenceError(502, "plane_data_unavailable", "Plane 数据服务暂不可用。") from exc
+    if response.status_code != 200:
+        raise _preview_error(response)
+    if len(response.content) > PREVIEW_MAX_BYTES:
+        raise PlaneDataReferenceError(413, "plane_data_node_too_large", "文件超过在线预览上限。")
+    return response.content, response.headers
+
+
+def _preview_error(response: httpx.Response) -> PlaneDataReferenceError:
+    """区分节点不可见与 Plane 版本过旧（内容端点尚未发布）。"""
+    if response.status_code == 404:
+        try:
+            payload = response.json()
+        except ValueError:
+            payload = {}
+        if not (isinstance(payload, dict) and payload.get("error_code")):
+            return PlaneDataReferenceError(
+                503, "plane_preview_unavailable", "当前 Plane 版本不支持在线预览，请升级 Plane。"
+            )
+    return _plane_error(response)
+
+
+def _preview_filename(headers: httpx.Headers, fallback: str) -> str:
+    raw = str(headers.get("x-plane-node-label") or "").strip()
+    try:
+        name = unquote(raw)
+    except Exception:
+        name = raw
+    return PurePosixPath(name).name or fallback
+
+
+async def read_data_node_preview(db, user, *, node_id, version=None):
+    """读取一个数据节点的原件，并渲染为浏览器可用的预览响应。"""
+    node = str(node_id or "").strip()
+    if not _NODE_ID.fullmatch(node):
+        raise PlaneDataReferenceError(422, "plane_reference_invalid", "node_id 必须是科研空间树里的节点 ID。")
+    if not getattr(plane_config, "plane_data_reference_enabled", False) or not getattr(
+        plane_config, "plane_workspace_tree_enabled", False
+    ):
+        raise PlaneDataReferenceError(404, "plane_reference_disabled", "科研空间引用未启用。")
+    binding = await _binding(db, user)
+    params: dict[str, Any] = {}
+    if version not in (None, ""):
+        params["version"] = str(version)
+    content, headers = await _get_bytes(
+        binding,
+        f"/api/research/workspaces/{binding.workspace_id}/synlora/data-nodes/{quote(node, safe=':')}/content/",
+        params,
+    )
+    filename = _preview_filename(headers, node)
+    content_hash = str(headers.get("x-plane-content-sha256") or "").strip() or hashlib.sha256(content).hexdigest()
+    try:
+        result = await render_file_preview(filename, content, office_cache_key=f"plane:{node}:{content_hash}")
+    except OfficePreviewConversionError as exc:
+        raise PlaneDataReferenceError(422, "plane_preview_unsupported", str(exc)) from exc
+    except Exception as exc:
+        logger.exception("plane preview render failed: node=%s", node)
+        raise PlaneDataReferenceError(503, "plane_preview_failed", "预览渲染失败，请稍后重试。") from exc
+    if isinstance(result, dict):
+        return {**result, "filename": filename}
+    result.headers["Cache-Control"] = "private, no-store"
+    result.headers["X-Content-Type-Options"] = "nosniff"
+    return result
+
+
 def _plane_error(response: httpx.Response) -> PlaneDataReferenceError:
     try:
         payload = response.json()
@@ -282,6 +366,10 @@ def _plane_error(response: httpx.Response) -> PlaneDataReferenceError:
         return PlaneDataReferenceError(404, "plane_data_node_not_found", "数据节点不存在或不在可见范围。")
     if response.status_code == 400:
         return PlaneDataReferenceError(422, "plane_reference_invalid", "数据引用参数不合法。")
+    if response.status_code == 413:
+        return PlaneDataReferenceError(413, "plane_data_node_too_large", "文件超过在线预览上限。")
+    if response.status_code == 415:
+        return PlaneDataReferenceError(422, "plane_data_node_unreadable", "该文件格式不支持在线预览。")
     reason = str(details.get("reason_code") or "")
     message = str(payload.get("message") or "")
     if reason:

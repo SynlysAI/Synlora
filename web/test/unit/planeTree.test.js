@@ -77,3 +77,71 @@ test('Plane 扁平节点转换成树并识别资产节点', async () => {
     await server.close()
   }
 })
+
+test('@ 引用项按课题、阶段、文件排序；外部链接不提供预览', async () => {
+  const server = await createServer({
+    server: { middlewareMode: true, hmr: false },
+    appType: 'custom'
+  })
+  try {
+    const { buildPlaneMentionItems, isPlanePreviewableNode } = await server.ssrLoadModule(
+      '/src/utils/planeTree.js'
+    )
+    const chain = {
+      node_id: 'chain:c1',
+      type: 'CHAIN',
+      label: '课题 A',
+      plane_object: { id: 'c1' },
+      parent_id: 'workspace:w',
+      data: { owner_name: '王同学' }
+    }
+    const stage = {
+      node_id: 'stage:s1',
+      type: 'STAGE',
+      label: '选题',
+      parent_id: 'chain:c1',
+      plane_object: { id: 's1' },
+      data: { stage_code: 'TOPIC_SELECTION' }
+    }
+    const asset = {
+      node_id: 'asset:a1',
+      type: 'ASSET',
+      label: 'XRD.csv',
+      parent_id: 'chain:c1',
+      data: { asset_id: 'a1', version: 3 }
+    }
+    const material = {
+      node_id: 'stage_material:m1',
+      type: 'STAGE_MATERIAL',
+      label: 'paper.pdf',
+      parent_id: 'chain:c1',
+      data: { stage_id: 's1' }
+    }
+    const external = {
+      node_id: 'external_asset:x1',
+      type: 'EXTERNAL_ASSET',
+      label: '外链',
+      parent_id: 'chain:c1',
+      data: { access: { kind: 'EXTERNAL_REFERENCE' } }
+    }
+
+    const items = buildPlaneMentionItems([asset, external, material, stage, chain])
+    assert.deepEqual(items.map((item) => item.kind), ['chain', 'stage', 'data', 'data', 'data'])
+    assert.equal(items[0].label, '课题 A')
+    assert.equal(items[0].description, '课题 · 王同学')
+    assert.equal(items[1].description, '阶段 · 课题 A')
+    const dataItems = items.filter((item) => item.kind === 'data')
+    assert.deepEqual(
+      dataItems.map((item) => item.label).sort(),
+      ['XRD.csv', 'paper.pdf', '外链'].sort()
+    )
+    assert.equal(dataItems.find((item) => item.label === 'paper.pdf').description, '阶段材料 · 选题')
+
+    assert.equal(isPlanePreviewableNode(asset), true)
+    assert.equal(isPlanePreviewableNode(material), true)
+    assert.equal(isPlanePreviewableNode(external), false)
+    assert.equal(isPlanePreviewableNode(chain), false)
+  } finally {
+    await server.close()
+  }
+})
