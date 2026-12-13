@@ -11,6 +11,7 @@ from server.utils.auth_middleware import get_db, get_required_user, get_superadm
 from yuxi.config.options import system_options
 from yuxi.agents.tool_approval import ToolApprovalMode
 from yuxi.models import select_model
+from yuxi.services.agent_run_service import require_accessible_chat_model
 from yuxi.services.attachment_service import (
     confirm_tmp_thread_attachments_view,
     delete_thread_attachment_view,
@@ -73,7 +74,11 @@ async def call(
         meta["request_id"] = str(uuid.uuid4())
 
     options = await system_options.get(db)
-    model = select_model(model_spec=meta.get("model_spec") or meta.get("model") or options["default_model"])
+    raw_model_spec = meta.get("model_spec") or meta.get("model") or options["default_model"]
+    # meta 是未类型化的外部输入；先规范化为去空白字符串，避免不可哈希值进入缓存查找。
+    model_spec = raw_model_spec.strip() if isinstance(raw_model_spec, str) else ""
+    require_accessible_chat_model(model_spec, str(current_user.uid))
+    model = select_model(model_spec=model_spec)
 
     response = await model.call(query)
     logger.debug({"query": query, "response": response.content})

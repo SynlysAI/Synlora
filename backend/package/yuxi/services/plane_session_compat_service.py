@@ -44,8 +44,20 @@ from yuxi.services.plane_artifact_delivery import (
     upload_via_chunks,
     upload_via_http,
 )
+from yuxi.services.plane_data_backflow_service import (
+    DATA_TOOL_NAMES,
+    create_data_product,
+    extract_data_citations,
+    record_data_citations,
+)
 from yuxi.services.plane_mcp_client import PlaneUnifiedMcpClient, load_plane_mcp_token, store_plane_mcp_token
+from yuxi.services.plane_proposal_service import (
+    OPERATION_EVENT,
+    parse_research_operation,
+    research_operation_payload,
+)
 from yuxi.services.plane_context_service import (
+    DATA_PROPOSAL_TOOL,
     PlaneMcpRuntime,
     ResearchContextError,
     ResearchContextMetadata,
@@ -203,6 +215,7 @@ class PlaneSessionCompatService:
                 )
             },
         }
+        metadata["plane"]["workspace_tree_enabled"] = bool(getattr(plane_config, "plane_workspace_tree_enabled", False))
         # Plane 创建会话不带助手标识：请求体 → 部署配置 → 默认智能助手
         agent_slug = body.get("assistant_id") or plane_config.plane_agent_slug or DEFAULT_PLANE_AGENT_SLUG
         result = await create_thread_view(
@@ -928,8 +941,39 @@ class PlaneSessionCompatService:
             )
             if (message.extra_metadata or {}).get("tool_name") == "present_artifacts":
                 await self._enqueue_artifact_deliveries(thread_id, v1_run_id, message)
+            if (message.extra_metadata or {}).get("tool_name") in DATA_TOOL_NAMES:
+                await self._backflow_data_citations(thread_id, v1_run_id, message)
+            if (message.extra_metadata or {}).get("tool_name") == DATA_PROPOSAL_TOOL:
+                await self._emit_research_operation(
+                    thread_id, v1_run_id, message, f"{current_run_id}:terminal:operation:{message.id}"
+                )
             marker = message.id
         await redis.set(marker_key, marker, ex=7 * 24 * 3600)
+
+    async def _backflow_data_citations(self, thread_id: str, v1_run_id: str, message: Message) -> None:
+        """把数据工具结果中的固定资产引用写回 Plane；失败只告警，不阻塞投影。"""
+        if not getattr(plane_config, "plane_data_backflow_enabled", False):
+            return
+        try:
+            conversation = (
+                await self.db.execute(select(Conversation).where(Conversation.thread_id == thread_id))
+            ).scalar_one_or_none()
+            if conversation is None:
+                return
+            plane = (conversation.extra_metadata or {}).get("plane") or {}
+            plane_mcp = plane.get("plane_mcp") or {}
+            workspace_slug = str(((plane.get("plane_meta") or {}).get("workspace") or {}).get("slug") or "")
+            if not plane_mcp.get("url") or not workspace_slug:
+                return
+            await record_data_citations(
+                thread_id,
+                v1_run_id,
+                [message],
+                plane_mcp=plane_mcp,
+                workspace_slug=workspace_slug,
+            )
+        except Exception as exc:  # noqa: BLE001 - 回流是旁路，不能影响事件投影
+            logger.warning(f"plane data citation backflow skipped thread={thread_id} error={exc}")
 
     async def _enqueue_artifact_deliveries(self, thread_id: str, v1_run_id: str, message: Message) -> None:
         """Record every ``present_artifacts`` file for asynchronous Workspace delivery."""
@@ -1084,6 +1128,51 @@ class PlaneSessionCompatService:
                 },
                 source_key=f"artifact:{thread_id}:{row.sha256 or row.id}",
             )
+            if getattr(plane_config, "plane_data_backflow_enabled", False):
+                await self._backflow_data_product(thread_id, row, plane_mcp, chain_id, workspace_slug, result)
+
+    async def _backflow_data_product(
+        self,
+        thread_id: str,
+        row: PlaneArtifactDelivery,
+        plane_mcp: dict,
+        chain_id: str,
+        workspace_slug: str,
+        result: dict,
+    ) -> None:
+        """把已交付产物登记为 DATA_PRODUCT，并用本轮引用作为输入血缘。"""
+        try:
+            input_asset_ids: list[str] = []
+            mapping = (
+                await self.db.execute(
+                    select(PlaneCompatRunModel).where(PlaneCompatRunModel.v1_run_id == row.run_id)
+                )
+            ).scalar_one_or_none()
+            if mapping is not None and mapping.current_run_id:
+                messages = (
+                    (
+                        await self.db.execute(
+                            select(Message).where(
+                                Message.run_id == mapping.current_run_id, Message.role == "tool"
+                            )
+                        )
+                    )
+                    .scalars()
+                    .all()
+                )
+                input_asset_ids = [item["asset_revision_id"] for item in extract_data_citations(messages)]
+            await create_data_product(
+                thread_id,
+                plane_mcp=plane_mcp,
+                workspace_slug=workspace_slug,
+                chain_id=chain_id,
+                title=row.file_name,
+                summary=f"由 Synlora 生成并交付到课题 Workspace：{result.get('path') or ''}",
+                input_asset_ids=input_asset_ids,
+                run_id=f"{row.run_id}:{row.id}",
+            )
+        except Exception as exc:  # noqa: BLE001 - 产物回流是旁路，不能影响交付状态
+            logger.warning(f"plane data product backflow skipped thread={thread_id} error={exc}")
 
     async def _deliver_artifact(
         self,
@@ -1174,3 +1263,37 @@ class PlaneSessionCompatService:
             )
             if (message.extra_metadata or {}).get("tool_name") == "present_artifacts":
                 await self._enqueue_artifact_deliveries(thread_id, v1_run_id, message)
+            if (message.extra_metadata or {}).get("tool_name") in DATA_TOOL_NAMES:
+                await self._backflow_data_citations(thread_id, v1_run_id, message)
+            if (message.extra_metadata or {}).get("tool_name") == DATA_PROPOSAL_TOOL:
+                await self._emit_research_operation(thread_id, v1_run_id, message, f"{source}:operation:{message.id}")
+
+    async def _emit_research_operation(
+        self, thread_id: str, v1_run_id: str, message: Message, source_key: str
+    ) -> None:
+        """把提案工具结果投影为 research/operation，供两端渲染提案卡。
+
+        提案投影是工具结果之外的旁路：解析失败或落库异常只告警。``_append_event``
+        的冲突重试耗尽仍向上抛出，由调用方保持游标、下一轮重投。
+        """
+        if not getattr(plane_config, "plane_data_agent_enabled", False):
+            return
+        try:
+            operation = parse_research_operation(message.content)
+        except (TypeError, ValueError):
+            return
+        if operation is None:
+            return
+        try:
+            await self._append_event(
+                thread_id=thread_id,
+                event_type=OPERATION_EVENT,
+                run_id=v1_run_id,
+                payload=research_operation_payload(operation),
+                source_key=source_key,
+            )
+        except RuntimeError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - 提案投影不能影响工具结果投影
+            logger.warning(f"plane research operation projection skipped thread={thread_id} error={exc}")
+

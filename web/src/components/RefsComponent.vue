@@ -82,6 +82,7 @@
 
     <!-- 来源详情面板 -->
     <div v-if="isSourcesExpanded" class="sources-panel-body">
+      <DataCitationSection v-if="dataCitations.length > 0" :citations="dataCitations" />
       <KnowledgeSourceSection v-if="knowledgeChunks.length > 0" :chunks="knowledgeChunks" />
       <WebSearchSourceSection v-if="webSources.length > 0" :sources="webSources" />
     </div>
@@ -125,6 +126,7 @@ import { agentApi } from '@/apis'
 import { formatChatTime } from '@/utils/time'
 import KnowledgeSourceSection from '@/components/KnowledgeSourceSection.vue'
 import WebSearchSourceSection from '@/components/WebSearchSourceSection.vue'
+import DataCitationSection from '@/components/DataCitationSection.vue'
 import { formatRunTimingDuration, getRunTotalLatencyMs } from '@/utils/runTiming'
 
 const emit = defineEmits(['retry', 'openRefs'])
@@ -156,10 +158,20 @@ const knowledgeChunks = computed(() =>
 const webSources = computed(() =>
   Array.isArray(props.sources?.webSources) ? props.sources.webSources : []
 )
+const dataCitations = computed(() =>
+  Array.isArray(props.sources?.dataCitations) ? props.sources.dataCitations : []
+)
 
-const hasSources = computed(() => knowledgeChunks.value.length > 0 || webSources.value.length > 0)
+const hasSources = computed(
+  () =>
+    knowledgeChunks.value.length > 0 ||
+    webSources.value.length > 0 ||
+    dataCitations.value.length > 0
+)
 
-const sourceCount = computed(() => knowledgeChunks.value.length + webSources.value.length)
+const sourceCount = computed(
+  () => knowledgeChunks.value.length + webSources.value.length + dataCitations.value.length
+)
 
 const toggleSources = () => {
   isSourcesExpanded.value = !isSourcesExpanded.value

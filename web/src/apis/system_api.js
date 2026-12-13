@@ -1,4 +1,12 @@
-import { apiGet, apiAdminGet, apiAdminPost, apiAdminPut, apiAdminDelete } from './base'
+import {
+  apiGet,
+  apiPost,
+  apiPut,
+  apiDelete,
+  apiAdminGet,
+  apiAdminPost,
+  apiAdminPut
+} from './base'
 
 /**
  * 系统管理API模块
@@ -90,11 +98,13 @@ export const ocrApi = {
 
 export const modelProviderApi = {
   getProviders: async () => {
-    return apiAdminGet('/api/system/model-providers')
+    return apiGet('/api/system/model-providers')
   },
 
-  getV2Models: async (modelType = 'chat') => {
-    return apiGet(`/api/system/model-providers/models/v2?model_type=${modelType}`)
+  getV2Models: async (modelType = 'chat', { includePrivate = false } = {}) => {
+    const params = new URLSearchParams({ model_type: modelType })
+    if (includePrivate) params.set('include_private', 'true')
+    return apiGet(`/api/system/model-providers/models/v2?${params.toString()}`)
   },
 
   refreshModelCache: async () => {
@@ -102,23 +112,23 @@ export const modelProviderApi = {
   },
 
   getModelStatusBySpec: async (spec) => {
-    return apiAdminGet(`/api/system/model-providers/models/status?spec=${encodeURIComponent(spec)}`)
+    return apiGet(`/api/system/model-providers/models/status?spec=${encodeURIComponent(spec)}`)
   },
 
   createProvider: async (payload) => {
-    return apiAdminPost('/api/system/model-providers', payload)
+    return apiPost('/api/system/model-providers', payload)
   },
 
   updateProvider: async (providerId, payload) => {
-    return apiAdminPut(`/api/system/model-providers/${encodeURIComponent(providerId)}`, payload)
+    return apiPut(`/api/system/model-providers/${encodeURIComponent(providerId)}`, payload)
   },
 
   deleteProvider: async (providerId) => {
-    return apiAdminDelete(`/api/system/model-providers/${encodeURIComponent(providerId)}`)
+    return apiDelete(`/api/system/model-providers/${encodeURIComponent(providerId)}`)
   },
 
   fetchRemoteModels: async (providerId) => {
-    return apiAdminGet(
+    return apiGet(
       `/api/system/model-providers/${encodeURIComponent(providerId)}/remote-models`
     )
   }

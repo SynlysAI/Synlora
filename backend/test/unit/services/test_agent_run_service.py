@@ -1938,6 +1938,19 @@ async def test_resolve_agent_run_model_spec_rejects_unknown_explicit_model(monke
     }
 
 
+@pytest.mark.parametrize("model_spec", [[], {}, 123, "", "   "])
+def test_require_accessible_chat_model_rejects_non_string_or_blank_spec(model_spec):
+    """HTTP meta 中的 model_spec 可能不是字符串；在缓存查找前显式拒绝，避免 500。"""
+    with pytest.raises(agent_run_service.HTTPException) as exc:
+        agent_run_service.require_accessible_chat_model(model_spec, "user-a")
+
+    assert exc.value.status_code == 422
+    assert exc.value.detail == {
+        "code": "chat_model_not_found",
+        "message": "未找到可用聊天模型",
+    }
+
+
 @pytest.mark.asyncio
 async def test_resolve_agent_run_model_spec_rejects_non_chat_explicit_model(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(
@@ -1991,6 +2004,33 @@ async def test_resolve_agent_run_model_spec_validates_configured_model(monkeypat
 
     assert exc.value.status_code == 422
     assert exc.value.detail["code"] == "chat_model_not_found"
+
+
+@pytest.mark.asyncio
+async def test_resolve_agent_run_model_spec_rejects_other_users_private_model(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """私有模型只能被所有者解析；其他用户得到稳定的业务错误码。"""
+    monkeypatch.setattr(
+        agent_run_service.model_cache,
+        "get_model_info",
+        lambda _spec: SimpleNamespace(model_type="chat", owner_uid="user-a"),
+    )
+
+    with pytest.raises(agent_run_service.HTTPException) as exc:
+        await agent_run_service.resolve_agent_run_model_spec(
+            "u-user-a-model:private-chat", None, uid="user-b"
+        )
+
+    assert exc.value.status_code == 422
+    assert exc.value.detail["code"] == "model_not_accessible"
+
+    assert (
+        await agent_run_service.resolve_agent_run_model_spec(
+            "u-user-a-model:private-chat", None, uid="user-a"
+        )
+        == "u-user-a-model:private-chat"
+    )
 
 
 def _patch_agent_run_creation(

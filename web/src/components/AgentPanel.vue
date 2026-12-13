@@ -1,7 +1,7 @@
 <template>
   <div class="agent-panel" :class="{ resizing: isResizing, maximized }">
     <div v-if="!maximized" class="resize-handle" @pointerdown="startResize"></div>
-    <div class="panel-header side-panel__header">
+    <div v-if="hasExtraSections" class="panel-header side-panel__header">
       <div ref="sectionTabsRef" class="section-tabs" role="tablist" aria-label="侧边栏内容">
         <div
           v-for="section in normalizedSections"
@@ -17,7 +17,7 @@
             :title="section.title"
             @click="emit('activate-section', section.key)"
           >
-            <Folders v-if="section.type === 'file-tree'" :size="15" />
+            <FlaskConical v-if="section.type === 'file-tree'" :size="15" />
             <FileTypeIcon v-else-if="section.type === 'file'" :name="section.path" :size="15" />
             <Bug v-else-if="section.type === 'message-debug'" :size="15" />
             <FallbackAvatar
@@ -67,7 +67,7 @@
 
     <div class="tab-content">
       <div v-show="activeSectionKey === 'file-tree'" class="tree-pane">
-        <div class="tree-toolbar">
+        <div class="tree-toolbar" :class="{ 'tree-toolbar--header': !hasExtraSections }">
           <div class="tree-scope-tabs" role="tablist" aria-label="文件树目录">
             <template v-for="(scope, index) in treeScopes" :key="scope.key">
               <span v-if="index > 0" class="tree-scope-separator" aria-hidden="true"></span>
@@ -77,6 +77,8 @@
                 :class="{ active: activeTreeScope === scope.key }"
                 role="tab"
                 :aria-selected="activeTreeScope === scope.key"
+                :disabled="scope.key === 'thread' && !threadId"
+                :title="scope.key === 'thread' && !threadId ? '创建对话后可用' : ''"
                 @click="setTreeScope(scope.key)"
               >
                 {{ scope.label }}
@@ -84,23 +86,45 @@
             </template>
           </div>
           <div class="tree-toolbar-actions">
-            <button
-              class="header-action-btn"
-              :title="activeTreeScope === 'workspace' ? '搜索个人空间' : '搜索对话目录'"
-              :aria-label="activeTreeScope === 'workspace' ? '搜索个人空间' : '搜索对话目录'"
-              :disabled="activeTreeScope === 'thread' && !threadId"
-              @click="fileSearchOpen = true"
-            >
-              <Search :size="15" />
-            </button>
-            <button
-              class="header-action-btn"
-              :title="activeTreeScope === 'workspace' ? '刷新个人空间' : '刷新文件'"
-              :aria-label="activeTreeScope === 'workspace' ? '刷新个人空间' : '刷新文件'"
-              @click="emitRefresh"
-            >
-              <RefreshCw :size="15" />
-            </button>
+            <template v-if="activeTreeScope === 'thread'">
+              <button
+                class="header-action-btn"
+                title="搜索对话目录"
+                aria-label="搜索对话目录"
+                :disabled="!threadId"
+                @click="fileSearchOpen = true"
+              >
+                <Search :size="15" />
+              </button>
+              <button
+                class="header-action-btn"
+                title="刷新文件"
+                aria-label="刷新文件"
+                @click="emitRefresh"
+              >
+                <RefreshCw :size="15" />
+              </button>
+            </template>
+            <template v-if="!hasExtraSections">
+              <button
+                class="header-action-btn"
+                :title="maximized ? '还原面板' : '最大化面板'"
+                :aria-label="maximized ? '还原面板' : '最大化面板'"
+                :disabled="isResizing"
+                @click="emit('toggle-maximize')"
+              >
+                <Minimize2 v-if="maximized" :size="15" />
+                <Maximize2 v-else :size="15" />
+              </button>
+              <button
+                class="header-action-btn"
+                title="隐藏侧边栏"
+                aria-label="隐藏侧边栏"
+                @click="emitClose"
+              >
+                <PanelRight :size="15" />
+              </button>
+            </template>
           </div>
         </div>
         <div v-show="activeTreeScope === 'thread'" class="tree-scope-pane">
@@ -150,44 +174,14 @@
             </FileTreeComponent>
           </div>
         </div>
-        <div v-show="activeTreeScope === 'workspace'" class="tree-scope-pane">
-          <div v-if="workspaceLoading" class="empty">正在加载个人空间...</div>
-          <div v-else-if="workspaceError" class="empty error-state">
-            <div>{{ workspaceError }}</div>
-            <a-button type="link" size="small" @click="refreshWorkspaceTree({ force: true })">
-              重试
-            </a-button>
-          </div>
-          <div v-else-if="!workspaceTreeData.length" class="empty">个人空间为空</div>
-          <div v-else class="file-tree-container">
-            <FileTreeComponent
-              v-model:selectedKeys="workspaceSelectedKeys"
-              v-model:expandedKeys="workspaceExpandedKeys"
-              :tree-data="workspaceTreeData"
-              :load-data="loadWorkspaceData"
-              @select="onWorkspaceFileSelect"
-            >
-              <template #title="{ node }">
-                <div class="tree-node-name" :title="node.title">
-                  <span class="name-start">{{ node.nameStart || node.title }}</span>
-                  <span class="name-end" v-if="node.nameEnd">{{ node.nameEnd }}</span>
-                </div>
-              </template>
-              <template #actions="{ node }">
-                <div class="node-actions-container">
-                  <button
-                    v-if="node.isLeaf"
-                    class="tree-action-btn tree-download-btn"
-                    @click.stop="downloadFile(node.fileData)"
-                    title="下载文件"
-                    aria-label="下载文件"
-                  >
-                    <Download :size="14" />
-                  </button>
-                </div>
-              </template>
-            </FileTreeComponent>
-          </div>
+        <div v-show="activeTreeScope === 'plane'" class="tree-scope-pane">
+          <PlaneTreeComponent
+            :uid="userStore.uid"
+            compact
+            @quote-node="(node) => emit('select-plane-node', node)"
+            @quote-nodes="(nodes) => emit('select-plane-nodes', nodes)"
+            @preview-node="openPlanePreview"
+          />
         </div>
       </div>
       <div v-show="activeSection?.type === 'file'" class="preview-pane">
@@ -243,6 +237,11 @@
       :file-placeholder="fileSearchPlaceholder"
       @select-file="handleSearchSelect"
     />
+    <PlaneNodePreviewModal
+      :open="Boolean(planePreviewNode)"
+      :node="planePreviewNode"
+      @close="planePreviewNode = null"
+    />
   </div>
 </template>
 
@@ -260,7 +259,7 @@ import {
 import {
   Bug,
   Download,
-  Folders,
+  FlaskConical,
   Maximize2,
   Minimize2,
   PanelRight,
@@ -273,6 +272,8 @@ import { Modal, message } from 'ant-design-vue'
 import FileTreeComponent from '@/components/FileTreeComponent.vue'
 import AgentFilePreview from '@/components/AgentFilePreview.vue'
 import GlobalSearchModal from '@/components/GlobalSearchModal.vue'
+import PlaneTreeComponent from '@/components/PlaneTreeComponent.vue'
+import PlaneNodePreviewModal from '@/components/workspace/PlaneNodePreviewModal.vue'
 import FileTypeIcon from '@/components/common/FileTypeIcon.vue'
 import FallbackAvatar from '@/components/common/FallbackAvatar.vue'
 import SubagentThreadView from '@/components/SubagentThreadView.vue'
@@ -296,13 +297,14 @@ import {
 } from '@/apis/viewer_filesystem'
 import {
   downloadWorkspaceFile,
-  getWorkspaceFileContent,
-  getWorkspaceTree,
-  searchWorkspaceFiles
+  getWorkspaceFileContent
 } from '@/apis/workspace_api'
 import { normalizePreviewResponse } from '@/utils/file_preview'
 import { parseDownloadFilename } from '@/utils/file_utils'
 import { threadApi } from '@/apis/agent_api'
+import { useConfigStore } from '@/stores/config'
+import { useResearchSpaceStore } from '@/stores/researchSpace'
+import { useUserStore } from '@/stores/user'
 
 const props = defineProps({
   runs: { type: Array, default: () => [] },
@@ -350,7 +352,7 @@ const props = defineProps({
   maximized: { type: Boolean, default: false },
   sections: {
     type: Array,
-    default: () => [{ key: 'file-tree', type: 'file-tree', title: '文件' }]
+    default: () => [{ key: 'file-tree', type: 'file-tree', title: '科研空间' }]
   },
   activeSectionKey: { type: String, default: 'file-tree' },
   filesystemVisible: { type: Boolean, default: false },
@@ -371,30 +373,42 @@ const emit = defineEmits([
   'view-mode-change',
   'toggle-maximize',
   'activate-section',
-  'close-section'
+  'close-section',
+  'select-plane-node',
+  'select-plane-nodes'
 ])
 const currentFile = ref(null)
 const currentFilePath = ref('')
 const loadingFiles = ref(false)
 const filesystemError = ref('')
+const planePreviewNode = ref(null)
+
+const openPlanePreview = (node) => {
+  if (node) planePreviewNode.value = node
+}
 
 const dynamicTreeData = ref([])
 const selectedKeys = ref([])
 const expandedKeys = ref([])
 const deletingPaths = ref(new Set())
 
-// 个人空间（个人 workspace）树：与对话目录相互独立、切换保活。
-const treeScopes = [
-  { key: 'thread', label: '对话目录' },
-  { key: 'workspace', label: '个人空间' }
-]
-const activeTreeScope = ref('thread')
-const workspaceTreeData = ref([])
-const workspaceSelectedKeys = ref([])
-const workspaceExpandedKeys = ref([])
-const workspaceLoading = ref(false)
-const workspaceError = ref('')
-const workspaceLoaded = ref(false)
+const configStore = useConfigStore()
+const userStore = useUserStore()
+const researchSpaceStore = useResearchSpaceStore()
+const researchSpaceEnabled = computed(() =>
+  Boolean(configStore.config?.plane_workspace_tree_enabled)
+)
+// 科研空间树与对话目录相互独立、切换保活；不依赖当前线程的 Plane 上下文。
+const baseTreeScopes = [{ key: 'thread', label: '对话目录' }]
+const treeScopes = computed(() => {
+  if (!researchSpaceEnabled.value) return baseTreeScopes
+  return [...baseTreeScopes, { key: 'plane', label: '科研空间' }]
+})
+// 没有对话时直接落在科研空间；用户手动切换后不再自动改回。
+const activeTreeScope = ref(!props.threadId && researchSpaceEnabled.value ? 'plane' : 'thread')
+const scopeChosenByUser = ref(false)
+const planeTreeAvailable = computed(() => researchSpaceEnabled.value)
+const hasExtraSections = computed(() => normalizedSections.value.length > 1)
 const isResizing = ref(false)
 const fileSearchOpen = ref(false)
 const sectionTabsRef = ref(null)
@@ -425,22 +439,12 @@ let filesystemRefreshGeneration = 0
 const PREFETCH_DIRECTORY_NAMES = ['outputs', 'uploads']
 const HIDE_WHEN_EMPTY_NAMES = ['outputs', 'uploads']
 
-const fileSearchPlaceholder = computed(() =>
-  activeTreeScope.value === 'workspace' ? '搜索个人空间的文件...' : '搜索当前对话的文件...'
-)
+const fileSearchPlaceholder = '搜索当前对话的文件...'
 
-const searchActiveTreeFiles = (query) =>
-  activeTreeScope.value === 'workspace'
-    ? searchWorkspaceFiles(query)
-    : searchViewerFiles(props.threadId, query)
+const searchActiveTreeFiles = (query) => searchViewerFiles(props.threadId, query)
 
 const handleSearchSelect = (entry) => {
   if (!entry?.path) return
-  if (activeTreeScope.value === 'workspace') {
-    workspaceSelectedKeys.value = [entry.path]
-    emit('open-preview', { ...entry, type: 'file', workdir: false, workspace: true }, false)
-    return
-  }
   if (!props.threadId) return
   selectedKeys.value = [entry.path]
   emit('open-preview', { ...entry, type: 'file', workdir: true }, false)
@@ -512,10 +516,6 @@ const createTreeNode = (entry, extraFileData = {}) => {
     class: isLeaf ? 'file-node' : 'folder-node'
   }
 }
-
-// 用户目录树节点：预览与下载走 workspace 身份，而非当前对话。
-const createWorkspaceTreeNode = (entry) =>
-  createTreeNode(entry, { workdir: false, workspace: true })
 
 const updateTreeChildren = (nodes, targetKey, children) => {
   return nodes.map((node) => {
@@ -679,91 +679,15 @@ const loadData = async (treeNode) => {
   }
 }
 
-const loadWorkspaceChildren = async (directoryPath) => {
-  const res = await getWorkspaceTree(directoryPath)
-  return sortEntries(res?.entries || []).map((entry) => createWorkspaceTreeNode(entry))
-}
-
-let workspaceRefreshInFlight = false
-let workspaceRefreshPending = false
-let workspacePreviewRefreshPending = false
-let workspaceTreeGeneration = 0
-
-const refreshWorkspaceTree = async ({ force = false, refreshPreview = false } = {}) => {
-  if (workspaceLoaded.value && !force && !refreshPreview) return
-  if (workspaceRefreshInFlight) {
-    if (force || refreshPreview) workspaceRefreshPending = true
-    if (refreshPreview) workspacePreviewRefreshPending = true
-    return
-  }
-  workspaceRefreshInFlight = true
-  workspaceLoading.value = true
-  workspaceError.value = ''
-  workspacePreviewRefreshPending ||= refreshPreview
-
-  try {
-    do {
-      workspaceRefreshPending = false
-      const shouldRefreshPreview = workspacePreviewRefreshPending
-      workspacePreviewRefreshPending = false
-
-      workspaceTreeGeneration += 1
-      try {
-        let nodes = await loadWorkspaceChildren('/')
-        if (workspaceExpandedKeys.value.length) {
-          nodes = await refreshExpandedTree(
-            nodes,
-            workspaceExpandedKeys.value,
-            loadWorkspaceChildren
-          )
-        }
-        workspaceTreeData.value = nodes
-        workspaceLoaded.value = true
-
-        if (shouldRefreshPreview && props.activePreviewPath && activePreviewTab.value?.workspace) {
-          const cacheKey = workspacePreviewCacheKey(props.activePreviewPath)
-          const entry = props.previewCache.get(cacheKey)
-          if (entry?.file?.previewUrl) window.URL.revokeObjectURL(entry.file.previewUrl)
-          props.previewCache.delete(cacheKey)
-          await loadActivePreview()
-        }
-      } catch (error) {
-        workspaceError.value = error?.message || '加载个人空间失败'
-        console.error('Failed to load workspace tree', error)
-      }
-    } while (workspaceRefreshPending)
-  } finally {
-    workspaceRefreshInFlight = false
-    workspaceLoading.value = false
-  }
-}
-
-const loadWorkspaceData = async (treeNode) => {
-  if (treeNode.isLeaf || treeNode.children?.length) return
-  const requestedGeneration = workspaceTreeGeneration
-
-  try {
-    const children = await loadWorkspaceChildren(treeNode.key)
-    if (requestedGeneration !== workspaceTreeGeneration) return
-    workspaceTreeData.value = updateTreeChildren(workspaceTreeData.value, treeNode.key, children)
-  } catch (error) {
-    console.error('Failed to load children for', treeNode.key, error)
-  }
-}
-
-const onWorkspaceFileSelect = (nextSelectedKeys, { node }) => {
-  workspaceSelectedKeys.value = nextSelectedKeys
-  if (!node?.isLeaf) return
-  emit('open-preview', node.fileData, false)
-}
+// 科研空间树由共享 store 持有：与 /workspace 复用同一份快照，切换线程不重拉。
+const loadPlaneTree = ({ force = false } = {}) =>
+  researchSpaceStore.ensureLoaded({ uid: userStore.uid, force })
 
 const setTreeScope = (scope) => {
+  scopeChosenByUser.value = true
   if (activeTreeScope.value === scope) return
   activeTreeScope.value = scope
   syncFilesystemRefreshPolling()
-  if (scope === 'workspace') {
-    void refreshWorkspaceTree({ force: workspaceLoaded.value, refreshPreview: true })
-  }
 }
 
 let stopFilesystemPolling = null
@@ -1069,20 +993,7 @@ const downloadFile = async (fileItem) => {
   }
 }
 
-const releaseWorkspacePreviewCache = () => {
-  for (const [key, entry] of props.previewCache) {
-    if (!key.startsWith('workspace:')) continue
-    if (entry.file?.previewUrl) window.URL.revokeObjectURL(entry.file.previewUrl)
-    props.previewCache.delete(key)
-  }
-}
-
 const emitRefresh = async () => {
-  if (activeTreeScope.value === 'workspace') {
-    releaseWorkspacePreviewCache()
-    await refreshWorkspaceTree({ force: true, refreshPreview: true })
-    return
-  }
   for (const [key, entry] of props.previewCache) {
     if (key.startsWith(`${props.threadId}:`) && entry.file?.previewUrl) {
       window.URL.revokeObjectURL(entry.file.previewUrl)
@@ -1159,6 +1070,7 @@ const stopResize = (e) => {
 }
 
 onMounted(() => {
+  if (!Object.keys(configStore.config || {}).length) void configStore.refreshConfig()
   if (props.filesystemVisible) void refreshFileSystem({ silent: true })
   syncFilesystemRefreshPolling()
 })
@@ -1166,8 +1078,8 @@ onMounted(() => {
 onActivated(() => {
   const wasInactive = !componentActive.value
   componentActive.value = true
-  if (wasInactive && activeTreeScope.value === 'workspace') {
-    void refreshWorkspaceTree({ force: true, refreshPreview: true })
+  if (wasInactive && activeTreeScope.value === 'plane') {
+    void loadPlaneTree()
   } else if (wasInactive && props.filesystemVisible) {
     void refreshFileSystem({ silent: true })
   }
@@ -1210,6 +1122,9 @@ watch(
     if (threadId && props.filesystemVisible) {
       refreshFileSystem({ ensure: true })
     }
+    if (activeTreeScope.value === 'plane' && planeTreeAvailable.value) {
+      void loadPlaneTree()
+    }
   }
 )
 
@@ -1228,10 +1143,42 @@ watch(
   () => props.filesystemVisible,
   (visible) => {
     if (!visible || !componentActive.value) return
-    if (activeTreeScope.value === 'workspace') {
-      void refreshWorkspaceTree({ force: true, refreshPreview: true })
+    if (activeTreeScope.value === 'plane') {
+      void loadPlaneTree()
     } else void refreshFileSystem({ silent: true })
   }
+)
+
+watch(activeTreeScope, (scope) => {
+  if (scope === 'plane' && planeTreeAvailable.value && (!researchSpaceStore.hasData || researchSpaceStore.error)) {
+    void loadPlaneTree()
+  }
+})
+
+watch(
+  () => props.visible,
+  (visible) => {
+    if (!visible) planePreviewNode.value = null
+  }
+)
+
+watch(
+  planeTreeAvailable,
+  (available) => {
+    if (!available) {
+      if (activeTreeScope.value === 'plane') activeTreeScope.value = 'thread'
+      // 轮询同步函数在下方定义：首次 immediate 执行时它尚未初始化，推到下一个 tick。
+      void nextTick(() => syncFilesystemRefreshPolling())
+      return
+    }
+    // 空会话首次拿到配置：入口默认落在科研空间。
+    if (!props.threadId && !scopeChosenByUser.value && activeTreeScope.value === 'thread') {
+      activeTreeScope.value = 'plane'
+      return
+    }
+    if (activeTreeScope.value === 'plane') void loadPlaneTree()
+  },
+  { immediate: true }
 )
 
 watch([() => props.filesystemPollingActive, componentActive], syncFilesystemRefreshPolling)
@@ -1240,11 +1187,7 @@ watch(
   () => props.filesystemRefreshVersion,
   () => {
     if (!props.filesystemVisible || !componentActive.value) return
-    if (activeTreeScope.value === 'workspace') {
-      void refreshWorkspaceTree({ force: true, refreshPreview: true })
-    } else {
-      void refreshFileSystem({ silent: true, ensure: true })
-    }
+    void refreshFileSystem({ silent: true, ensure: true })
   }
 )
 
@@ -1252,7 +1195,6 @@ watch(
   () => props.activePreviewPath,
   (filePath) => {
     selectedKeys.value = filePath ? [filePath] : []
-    workspaceSelectedKeys.value = filePath ? [filePath] : []
   }
 )
 watch(
@@ -1265,13 +1207,6 @@ watch(
       if (entry?.file?.previewUrl) window.URL.revokeObjectURL(entry.file.previewUrl)
       props.previewCache.delete(cacheKey)
       void loadActivePreview()
-    }
-    if (
-      props.activeSectionKey === 'file-tree' &&
-      activeTreeScope.value === 'workspace' &&
-      componentActive.value
-    ) {
-      void refreshWorkspaceTree({ force: true, refreshPreview: true })
     }
     syncFilesystemRefreshPolling()
   },
@@ -1525,6 +1460,17 @@ watch(
 .tree-scope-tabs {
   display: flex;
   align-items: center;
+}
+
+/* 只有一个分区时不显示重复的「文件」标题行：工具栏本身就是面板头部。 */
+.tree-toolbar--header {
+  flex-basis: 40px;
+  padding: 6px 8px 4px;
+}
+
+.tree-scope-tab:disabled {
+  color: var(--gray-300);
+  cursor: not-allowed;
 }
 
 .tree-scope-separator {

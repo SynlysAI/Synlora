@@ -8,6 +8,7 @@ import pytest
 from yuxi.agents import buildin, presets
 from yuxi.agents.buildin.chatbot.graph import ChatbotAgent
 from yuxi.agents.buildin.subagent.graph import SubAgentBackend
+from yuxi.services.plane_context_service import DATA_AGENT_RULES
 from yuxi.services.skills import shared as skill_service
 
 
@@ -36,6 +37,7 @@ def test_preset_discovery_includes_shipping_roles():
         "sciverse",
         "academic-research",
         "plane-alert-judge",
+        "plane-data-analyst",
     }
     assert found["deep-research"].context["subagents"] == ["research-explorer", "fact-verifier"]
     assert found["general-purpose"].context == {"tools": [], "skills": []}
@@ -53,6 +55,15 @@ def test_preset_discovery_includes_shipping_roles():
     assert len(set(judge.superseded_system_prompts)) == 3
     assert "判定语言使用中文，引用保留原始标识。" in judge.superseded_system_prompts[0]
     assert all(not preset.superseded_system_prompts for slug, preset in found.items() if slug != "plane-alert-judge")
+    analyst = found["plane-data-analyst"]
+    assert analyst.backend_id == "ChatbotAgent"
+    assert analyst.context["tools"] == []
+    assert analyst.context["skills"] == []
+    assert analyst.context["subagents"] == []
+    # 数据纪律与运行时注入同源；没有提案工具时只给建议
+    assert DATA_AGENT_RULES in analyst.context["system_prompt"]
+    assert "没有该工具时只给建议" in analyst.context["system_prompt"]
+    assert "最多 10 个" in analyst.context["system_prompt"]
     assert found["web-search"].context["tools"] == ["web_search"]
     assert found["web-search"].context["skills"] == []
     assert found["fact-verifier"].context["tools"] == ["web_search"]

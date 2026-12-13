@@ -1,8 +1,12 @@
 <template>
   <div class="workspace-view layout-container">
-    <PageHeader title="个人空间" :loading="loadingTree || loadingPreview" :show-border="true">
+    <PageHeader :title="workspaceTitle" :loading="workspaceLoading" :show-border="true">
       <template #actions>
-        <a-button class="lucide-icon-btn" @click="fileSearchOpen = true">
+        <a-button
+          v-if="activeSourceKey !== 'research'"
+          class="lucide-icon-btn"
+          @click="fileSearchOpen = true"
+        >
           <template #icon><Search :size="16" /></template>
           搜索
         </a-button>
@@ -30,7 +34,7 @@
       :modes="['file']"
       default-mode="file"
       :file-search="searchWorkspace"
-      file-placeholder="搜索个人空间文件..."
+      file-placeholder="搜索个人文件..."
       @select-file="handleFileSearchSelect"
     />
 
@@ -39,7 +43,7 @@
         <button
           type="button"
           class="sidebar-collapse-action"
-          aria-label="收起个人空间侧边栏"
+          aria-label="收起侧边栏"
           @click="sidebarCollapsed = true"
         >
           <ChevronLeft :size="16" />
@@ -53,6 +57,7 @@
           :disabled="activeSourceKey !== 'personal' || isReadonlyWorkspacePath"
           :uploading="uploadingFile"
           @select-personal="selectPersonalWorkspace"
+          @select-research="selectResearchSpace"
           @select-database="selectDatabase"
           @select-path="selectWorkspacePath"
           @upload-file="openUploadFilePicker"
@@ -63,7 +68,7 @@
         v-else
         type="button"
         class="sidebar-expand-action"
-        aria-label="展开个人空间侧边栏"
+        aria-label="展开侧边栏"
         @click="sidebarCollapsed = false"
       >
         <ChevronRight :size="16" />
@@ -74,7 +79,8 @@
         class="workspace-main"
         :class="{ 'is-inline-preview': showInlinePreview }"
       >
-        <template v-if="activeSourceKey === 'personal' || selectedDatabase">
+        <ResearchSpacePanel v-if="activeSourceKey === 'research'" />
+        <template v-else-if="activeSourceKey === 'personal' || selectedDatabase">
           <WorkspaceFileList
             :entries="entries"
             :current-path="currentPath"
@@ -219,6 +225,7 @@ import AgentFilePreview from '@/components/AgentFilePreview.vue'
 import WorkspaceFileList from '@/components/workspace/WorkspaceFileList.vue'
 import WorkspacePreviewPane from '@/components/workspace/WorkspacePreviewPane.vue'
 import WorkspaceSidebar from '@/components/workspace/WorkspaceSidebar.vue'
+import ResearchSpacePanel from '@/components/workspace/ResearchSpacePanel.vue'
 import { databaseApi } from '@/apis/knowledge_api'
 import { useUserStore } from '@/stores/user'
 import {
@@ -241,7 +248,7 @@ import { parseDownloadFilename } from '@/utils/file_utils'
 const userStore = useUserStore()
 const route = useRoute()
 
-const activeSourceKey = ref('personal')
+const activeSourceKey = ref('research')
 const currentPath = ref('/')
 const fileSearchOpen = ref(false)
 
@@ -307,6 +314,14 @@ const knowledgeFileBrowser = reactive({
 
 const useInlinePreview = computed(() => workspaceMainWidth.value >= INLINE_PREVIEW_MIN_WIDTH)
 const isKnowledgeSource = computed(() => activeSourceKey.value.startsWith('database:'))
+const workspaceTitle = computed(() => {
+  if (activeSourceKey.value === 'research') return '科研空间'
+  if (isKnowledgeSource.value) return selectedDatabase.value?.name || '知识库'
+  return '个人空间'
+})
+const workspaceLoading = computed(
+  () => activeSourceKey.value !== 'research' && (loadingTree.value || loadingPreview.value)
+)
 const comparablePath = (path) => String(path || '/').replace(/\/$/, '') || '/'
 const isSameOrChildPath = (path, targetPath) => {
   const normalizedPath = comparablePath(path)
@@ -591,6 +606,14 @@ const selectPersonalWorkspace = async () => {
   if (wasKnowledgeSource || currentPath.value !== '/' || !entries.value.length) {
     await loadWorkspaceEntries('/')
   }
+}
+
+const selectResearchSpace = () => {
+  activeSourceKey.value = 'research'
+  selectedDatabase.value = null
+  knowledgeBreadcrumbItems.value = []
+  closePreview()
+  clearWorkspaceSelection()
 }
 
 const selectWorkspacePath = async (path) => {
@@ -915,7 +938,9 @@ let workspaceResizeObserver = null
 let workspaceMounted = false
 
 onMounted(async () => {
-  await Promise.all([loadWorkspaceEntries('/'), loadDatabases()])
+  workspaceMounted = true
+  if (activeSourceKey.value === 'personal') await loadWorkspaceEntries('/')
+  await loadDatabases()
 
   if (workspaceMainRef.value && typeof ResizeObserver !== 'undefined') {
     workspaceMainWidth.value = workspaceMainRef.value.clientWidth || 0
@@ -928,8 +953,9 @@ onMounted(async () => {
   }
 
   // 侧边栏全局搜索跳转后打开指定文件
-  await openFileByPath(route.query.open)
-  workspaceMounted = true
+  if (route.query.open) {
+    await openFileByPath(route.query.open)
+  }
 })
 
 onActivated(async () => {

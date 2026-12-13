@@ -29,6 +29,7 @@ globalThis.__modelProviderActionsTestDeps = {
   },
   Modal: { confirm: (options) => confirmations.push(options) },
   useConfigStore: () => configStore,
+  useUserStore: () => ({ isAdmin: true }),
   modelProviderApi: {
     getProviders: async () => ({ data: [provider] }),
     updateProvider: (id, payload) => {
@@ -51,11 +52,11 @@ const executable = compiled
   )
   .replace(
     /const __returned__ = \{[\s\S]*?\}\nObject\.defineProperty/,
-    'const __returned__ = { showProviderModal, originalProviderEnabled, providerForm, saving, openCreateProviderModal, openEditProviderModal, toggleProviderEnabled, deleteProviderFromEdit }\nObject.defineProperty'
+    'const __returned__ = { showProviderModal, originalProviderEnabled, providerForm, saving, isPrivateProvider, openCreateProviderModal, openEditProviderModal, toggleProviderEnabled, deleteProviderFromEdit, handleVisibilityChange, buildProviderPayload }\nObject.defineProperty'
   )
   .replace(
     "import { computed, onMounted, reactive, ref } from 'vue'",
-    "import { computed, onMounted, reactive, ref } from 'vue'\nconst { message, Modal, useConfigStore, modelProviderApi, TextInitial, Image, Video, AudioLines, FileText } = globalThis.__modelProviderActionsTestDeps"
+    "import { computed, onMounted, reactive, ref } from 'vue'\nconst { message, Modal, useConfigStore, useUserStore, modelProviderApi, TextInitial, Image, Video, AudioLines, FileText } = globalThis.__modelProviderActionsTestDeps"
   )
 writeFileSync(compiledPath, executable)
 let ProviderPanel
@@ -106,6 +107,29 @@ function mountPanel() {
 
 const provider = { provider_id: 'sample', display_name: 'Sample', is_enabled: true }
 const flushAsync = () => new Promise((resolve) => setImmediate(resolve))
+
+test('私有模式不提交 provider_id 与 api_key_env，能力锁定 chat', () => {
+  const { panel, unmount } = mountPanel()
+  try {
+    panel.openCreateProviderModal()
+    panel.handleVisibilityChange(true)
+    panel.providerForm.display_name = 'My Model'
+    panel.providerForm.base_url = 'https://8.8.8.8/v1'
+    panel.providerForm.api_key = 'sk-test'
+    panel.providerForm.provider_id = 'should-not-send'
+    panel.providerForm.api_key_env = 'SECRET'
+    panel.providerForm.capabilities = ['chat', 'embedding']
+
+    const payload = panel.buildProviderPayload()
+
+    assert.equal(payload.visibility, 'private')
+    assert.equal(payload.provider_id, undefined)
+    assert.equal(payload.api_key_env, null)
+    assert.deepEqual(payload.capabilities, ['chat'])
+  } finally {
+    unmount()
+  }
+})
 
 test('供应商弹窗以标题栏开关替代关闭叉号和保存并启用', () => {
   const modal = source.slice(

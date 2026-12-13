@@ -106,10 +106,35 @@ async def _serialize_agent(
             include_configurable_items=include_configurable_items,
             backend_info_cache=backend_info_cache,
         )
-        data["config_json"] = _filter_agent_config_json(item.backend_id, data.get("config_json"))
+        data["config_json"] = _redact_private_agent_model(
+            _filter_agent_config_json(item.backend_id, data.get("config_json")), user
+        )
     except AgentBackendNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     return data
+
+
+def _redact_private_agent_model(config_json: dict | None, user: User) -> dict | None:
+    """共享 Agent 的配置不向无权用户暴露私有模型 spec。"""
+    if not isinstance(config_json, dict):
+        return config_json
+    context = config_json.get("context")
+    if not isinstance(context, dict):
+        return config_json
+    model_spec = context.get("model")
+    if not isinstance(model_spec, str) or not model_spec.strip():
+        return config_json
+    from yuxi.models.providers.cache import model_cache
+
+    info = model_cache.get_model_info(model_spec.strip())
+    if info is None:
+        # u- 前缀是保留给私有模型的命名空间；缓存未命中时也按私有处理。
+        if model_spec.strip().startswith("u-"):
+            return {**config_json, "context": {**context, "model": ""}}
+        return config_json
+    if info.owner_uid is not None and info.owner_uid != str(user.uid):
+        return {**config_json, "context": {**context, "model": ""}}
+    return config_json
 
 
 @agent_router.get("/backends")

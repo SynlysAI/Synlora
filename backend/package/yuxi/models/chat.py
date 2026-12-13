@@ -4,6 +4,7 @@ import base64
 import hashlib
 import hmac
 import os
+import re
 import time
 from uuid import uuid4
 
@@ -15,7 +16,12 @@ from langchain_openai import ChatOpenAI
 from pydantic import Field, SecretStr
 
 from yuxi import get_version
-from yuxi.models.providers.cache import USER_UID_SIGNATURE_SECRET_ENV, ModelInfo, model_cache
+from yuxi.models.providers.cache import (
+    USER_UID_SIGNATURE_SECRET_ENV,
+    ModelInfo,
+    model_cache,
+    redact_model_spec_for_log,
+)
 from yuxi.utils import get_docker_safe_url, logger
 
 USER_UID_HEADER = "x-yuxi-uid"
@@ -57,7 +63,10 @@ def load_chat_model(
         "yuxi_model_spec": info.spec,
     }
 
-    logger.debug(f"Loading model {fully_specified_name} with provider_type={info.provider_type}")
+    logger.debug(
+        f"Loading model {redact_model_spec_for_log(fully_specified_name or '')} "
+        f"with provider_type={info.provider_type}"
+    )
 
     if info.provider_type == "anthropic":
         return ChatAnthropicAdapter(
@@ -200,6 +209,37 @@ class GeneralResponse:
         self.is_full = False
 
 
+_PRIVATE_ERROR_CODE_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def _private_model_error(exc: Exception) -> str:
+    """私有模型错误只保留 HTTP 状态码与错误码，不回显 URL 或响应体。"""
+    status = getattr(exc, "status_code", None)
+    if status is None:
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+    details: list[str] = []
+    if isinstance(status, int) and not isinstance(status, bool) and 100 <= status <= 599:
+        details.append(f"HTTP {status}")
+
+    body = getattr(exc, "body", None)
+    code: object = None
+    if isinstance(body, dict):
+        error = body.get("error")
+        code = error.get("code") if isinstance(error, dict) else body.get("code")
+    if isinstance(code, int | str) and not isinstance(code, bool):
+        try:
+            code_text = str(code).strip()
+        except ValueError:
+            # 超长整数的字符串转换会触发 Python 的整数位数限制。
+            code_text = ""
+        if _PRIVATE_ERROR_CODE_RE.fullmatch(code_text):
+            details.append(f"code {code_text}")
+
+    if details:
+        return f"Error calling private model ({', '.join(details)})"
+    return "Error calling private model"
+
+
 class LangChainChatAdapter:
     def __init__(self, model, *, model_name: str, base_url: str | None = None, info: dict | None = None):
         self.model = model
@@ -215,6 +255,10 @@ class LangChainChatAdapter:
             response = await self.model.ainvoke(messages)
             return GeneralResponse(response.text)
         except Exception as e:
+            if isinstance(self.info, dict) and self.info.get("owner_uid") is not None:
+                err = _private_model_error(e)
+                logger.error(err)
+                raise Exception(err) from None
             err = f"Error calling model: {e}, URL: {self.base_url}, Model: {self.model_name}"
             logger.error(err)
             raise Exception(err)
@@ -226,9 +270,17 @@ class LangChainChatAdapter:
         return convert_to_messages(message)
 
     async def _stream_response(self, messages):
-        async for chunk in self.model.astream(messages):
-            if chunk.text:
-                yield GeneralResponse(chunk.text)
+        try:
+            async for chunk in self.model.astream(messages):
+                if chunk.text:
+                    yield GeneralResponse(chunk.text)
+        except Exception as e:
+            if isinstance(self.info, dict) and self.info.get("owner_uid") is not None:
+                err = _private_model_error(e)
+            else:
+                err = f"Error calling model: {e}, URL: {self.base_url}, Model: {self.model_name}"
+            logger.error(err)
+            raise Exception(err) from None
 
 
 def select_model(model_spec: str, **kwargs) -> LangChainChatAdapter:
@@ -237,7 +289,9 @@ def select_model(model_spec: str, **kwargs) -> LangChainChatAdapter:
 
     info = _require_chat_model_info(model_spec)
 
-    logger.info(f"Selecting model: {model_spec} (provider_type={info.provider_type})")
+    logger.info(
+        f"Selecting model: {redact_model_spec_for_log(model_spec)} (provider_type={info.provider_type})"
+    )
 
     model = load_chat_model(
         model_spec,
@@ -247,7 +301,11 @@ def select_model(model_spec: str, **kwargs) -> LangChainChatAdapter:
         model,
         model_name=info.model_id,
         base_url=info.base_url,
-        info={"provider_type": info.provider_type, "provider_id": info.provider_id},
+        info={
+            "provider_type": info.provider_type,
+            "provider_id": info.provider_id,
+            "owner_uid": info.owner_uid,
+        },
     )
 
 
@@ -256,7 +314,7 @@ def _require_chat_model_info(spec: str) -> ModelInfo:
     info = model_cache.get_model_info(spec)
     if not info:
         all_specs = model_cache.get_all_specs("chat")
-        available_ids = [item.spec for item in all_specs[:10]]
+        available_ids = [item.spec for item in all_specs if item.owner_uid is None][:10]
         raise ValueError(f"未找到模型: '{spec}'。可用聊天模型 ({len(all_specs)}): {available_ids}")
     if info.model_type != "chat":
         raise ValueError(f"Model {spec} is not a chat model (type={info.model_type})")

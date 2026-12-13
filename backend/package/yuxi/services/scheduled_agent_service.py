@@ -20,6 +20,7 @@ from yuxi.repositories.agent_repository import AgentRepository
 from yuxi.repositories.project_repository import ProjectRepository
 from yuxi.repositories.scheduled_agent_repository import ScheduledAgentRepository
 from yuxi.services.agent_request_service import AgentRequestInput, RunOrigin, submit_agent_request
+from yuxi.services.agent_run_service import require_accessible_chat_model
 from yuxi.services.input_message_service import build_chat_input_message
 from yuxi.storage.postgres.manager import pg_manager
 from yuxi.storage.postgres.models_business import ScheduledAgentJob, ScheduledAgentRun, User
@@ -229,6 +230,8 @@ async def create_scheduled_job(*, user: User, db: AsyncSession, data: dict) -> d
             raise HTTPException(status_code=409, detail="request_id 已用于其他定时任务创建意图")
         return existing.to_dict()
 
+    if model_spec:
+        require_accessible_chat_model(model_spec, str(user.uid))
     await _validate_project(project_id, user, db)
     await _validate_agent(agent_slug, user, db)
     now = utc_now_naive()
@@ -291,6 +294,8 @@ async def update_scheduled_job(*, job_id: str, user: User, db: AsyncSession, dat
         model_spec = str(data["model_spec"] or "").strip() or None
         if model_spec and len(model_spec) > 512:
             raise HTTPException(status_code=422, detail="model_spec 不能超过 512 个字符")
+        if model_spec:
+            require_accessible_chat_model(model_spec, str(user.uid))
         job.model_spec = model_spec
     expression = data.get("cron_expression", job.cron_expression)
     timezone = data.get("timezone", job.timezone)

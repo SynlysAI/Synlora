@@ -4,6 +4,118 @@
 
 同一版本的多次更新按功能归并。后续修复某项功能引入的问题时，直接更新原条目，避免同一问题在多个位置重复出现。当前版本的条目优先说明用户影响、操作变化和验证边界；实现细节只保留对升级、排障或贡献有帮助的部分。
 
+## v0.16.0 (2026-12-13)
+
+### 功能
+
+- 科研空间文件预览：`/workspace` 选中数据文件后在右侧详情面板内嵌预览；对话右侧栏文件行提供预览图标并打开全屏预览。支持 PDF、图片、文本/Markdown/CSV/JSON/XML/YAML，docx/pptx/xlsx 经 LibreOffice 转 PDF；外部链接和不支持格式显示提示。
+- 新增 `GET /api/v1/plane/data-nodes/<node_id>/preview`：经 Plane 11.78.0 的原件端点读取，逐次 ACL、20 MB 上限、扩展名白名单，并写预览台账与审计。
+- 输入框 `@` 弹窗新增「科研空间」分组：可搜索课题、阶段和数据文件，选中后把引用原文插入当前光标；空查询显示前 20 项，搜索最多 50 项。仅当 `PLANE_DATA_REFERENCE_ENABLED` 与 `PLANE_WORKSPACE_TREE_ENABLED` 同时开启时显示，引用开关关闭时不暴露分组。
+- 树内新增「批量引用」：勾选多个课题/阶段/文件后一次插入全部引用；`/workspace` 跳到对话，对话右侧栏直接追加到当前输入框。
+- 一条消息里有多个引用时，提示词要求 Agent 逐个读取每个引用，不要只处理第一个。
+
+### 配置
+
+- 预览、`@` 引用和批量引用均要求 `PLANE_DATA_REFERENCE_ENABLED` 与 `PLANE_WORKSPACE_TREE_ENABLED` 同时开启；预览依赖 Plane 11.78.0 的内容端点，旧版 Plane 返回明确的升级提示。
+
+### 边界
+
+- 预览上限 20 MB；HTML/SVG/旧版 Office 不提供预览；docx/pptx/xlsx 转换失败返回 `422 plane_preview_unsupported`，其他渲染异常返回 `503 plane_preview_failed`，不再抛 500；不改消息请求模型与持久化结构，无数据库迁移。
+
+## v0.15.0 (2026-12-13)
+
+### 功能
+
+- `/workspace` 侧栏收敛为「科研空间 + 个人空间」两级：个人空间可折叠，收纳全部文件、智能体文件与保存的产物；上传与新建文件夹只在个人空间出现。
+- 科研空间范围由 Plane 的 `viewer` 块决定（Plane 11.76.0）：只显示当前用户可打开的范围，仅一个范围时不显示切换条，首次加载前不猜测范围；默认范围沿用 Plane 口径（主 PI → 全组、导师 → 我指导的、其他 → 我的），默认范围不可用时落在最后一个可用范围，并记住上次手动选择。
+- 树按阶段重新编组：阶段材料挂到所属阶段，实验外链与实验附件挂到所属实验，其余数据归入固定分组且为空不渲染；未开始且没有材料的阶段折叠成一行；阶段名中文化；行高、字号与右侧元信息对齐侧栏口径，就绪度只显示「仅存储 / AI 可检索 / AI 可读 / 可分析 / 已验证」。新增按课题、负责人、文件名的搜索；`/workspace` 与对话面板共享同一份快照，快照按用户隔离，换号或退出登录时清空。实验附件节点按实验记录的对象 ACL 过滤（Plane 11.76.0）。
+- 详情面板按节点类型展示负责人、阶段进度、大小、版本与就绪度，技术 ID 收进折叠区；课题与阶段支持「复制范围引用 / 去对话引用」，可跳转的节点提供「在 Plane 中打开」。
+- 对话右上角「文件」入口改名「科研空间」，空会话也可打开；面板只有一个分区时不再重复标题行。
+- 引用文本统一带 `node=` 解析句柄：数据节点生成 `[数据: 名称 | node=… | version=…]`，课题与阶段生成 `[课题: 名称 | chain=…]` 与 `[阶段: 名称 | chain=… | stage=…]`；输入框上方新增引用栏，用户消息里的引用渲染为 chip，删除 chip 即移除对应文本。
+- 原生对话可解析科研空间引用：已绑定 Plane 的用户在 Synlora 新建的对话里装配 `plane_read_data_node` 与 `plane_list_chain_data` 两个只读工具，经 Plane 服务端点按目标用户重算可见性后读取有界正文；只带 `asset_id + version` 的旧引用按规则拼成 `asset_id:<uuid>` 读取；子智能体与 Plane 发起的会话不装配，后者沿用 MCP 数据工具，提示词只按该会话真正授权的工具描述读法。
+
+### 修复
+
+- 科研空间树请求未把范围、版本与刷新参数编进查询串：此前切换范围后服务端始终返回默认范围的数据，线程级树入口同样受影响。
+- 首次进入科研空间时直接采用了服务端按默认参数返回的「我的」，`viewer.default_scope` 没有生效；现在没有记忆范围时会按 Plane 的默认范围重取一次。
+
+### 配置
+
+- 新增 `PLANE_DATA_REFERENCE_ENABLED`（默认关闭，需与 `PLANE_WORKSPACE_TREE_ENABLED` 同时开启）：开启后为已绑定 Plane 的原生对话装配引用工具。依赖 Plane 11.76.0 的树响应 `viewer` 块与 `GET /api/research/workspaces/<id>/synlora/data-nodes/<node_id>/`。
+- 新增 `PLANE_WEB_URL`（可选）：浏览器可达的 Plane Web 源，用于「在 Plane 中打开」，缺省回落 `PLANE_BASE_URL` 的源。`GET /api/system/config` 增加只读 `plane_data_reference_enabled` 与 `plane_web_url`。
+
+### 边界
+
+- 范围切换只是界面，越权范围由 Plane 按 ACL 过滤，不放大可见性；外部系统链接只返回元数据。
+- 阶段默认隐藏「未开始且没有材料」的阶段，可用「显示未开始阶段」展开；旧版 Plane 不返回 `viewer` 时回落为三个固定范围。
+
+## v0.14.0 (2026-12-12)
+
+### 功能
+
+- 「科研空间」常驻 `/workspace`：左侧导航原「个人空间」改为「科研空间」，页面默认展示 Plane 可见研究树（我的 / 我指导的 / 全组），选中节点可查看详情，数据资产支持「复制引用」与「去对话引用」（跳到对话并预填 mention）；原个人文件管理保留为「个人文件」入口。
+- 对话右侧栏的树 scope 改为「对话目录 / 科研空间」，移除「个人空间」文件树；科研空间对所有对话常驻，未绑定 Plane 的账号显示引导空态。
+- 新增 `GET /api/v1/plane/research-space`：按当前用户的 Plane 账户绑定读取科研空间树，不依赖具体会话；结果按用户、工作区、scope、`tree_version` 与 depth 缓存，过期时重取最新快照并标记 `stale`。
+
+### 配置
+
+- 依赖 Plane 11.73.0 的只读服务端点 `GET /api/research/workspaces/<workspace_id>/synlora/workspace-tree/`，使用现有共享 `SYNLORA_SERVICE_TOKEN` / `PLANE_SERVICE_TOKEN` 与 `X-Plane-User-ID`；Plane 每次请求重算成员关系与 ACL。
+- `PLANE_WORKSPACE_TREE_ENABLED` 继续作为总开关；`GET /api/system/config` 增加只读 `plane_workspace_tree_enabled` 供前端 gating。
+
+### 边界
+
+- v1 取最近一条 Plane 账户绑定，暂不提供多工作区切换；未绑定账号不自动建绑。
+- 线程级 `GET /api/v1/plane/workspace-tree` 端点保留，兼容既有 Plane 会话与测试。
+
+## v0.13.0 (2026-12-12)
+
+### 功能
+
+- 私有模型授权与错误诊断收尾：Agent 配置的模型字段必须是当前用户可访问的 chat 模型；定时任务保存时校验 `model_spec`；全局模型状态检查只向管理员回显内部诊断，私有模型所有者保留脱敏后的状态码与错误码。
+- 新建对话默认记住当前用户最后一次成功发送使用的模型；偏好按用户隔离保存在浏览器本地，模型不可用时清除并回退智能体默认模型。
+
+### 修复
+
+- `POST /api/chat/call` 的 `meta.model_spec` 为非字符串时返回 422，不再因缓存查找抛 500。
+- 私有模型流式调用失败时同样不回显 URL 与响应体。
+- 定时任务幂等重放不再因模型下线而重新校验失败。
+
+## v0.12.0 (2026-12-12)
+
+### 功能
+
+- Plane 数据引用从只展示升级为服务端落库：工具结果投影时调用 `plane_record_data_citation`，把回答中的固定资产版本引用写回 Plane；按 `(asset, source)` 幂等，失败只告警不阻塞对话。
+- 交付产物回流为 `DATA_PRODUCT`：`present_artifacts` 交付成功后调用 `plane_create_data_product`，用本轮引用作为 `input_asset_ids` 血缘；同一 run 的多个产物按交付 ID 区分。
+- 新增需审批的 Plane 写工具装配：`plane_link_data`（绑定数据）与 `plane_request_index`（请求索引）；仍受 `PLANE_WRITE_TOOLS_ENABLED`、会话 `allowed_tools` 与审批中间件约束。
+
+### 配置
+
+- 新增 `PLANE_DATA_BACKFLOW_ENABLED`，默认关闭。开启后服务端用线程 MCP 凭证调用引用落库与产物回流；需要 Plane 连接为动态科研 `read_write`，且 Plane 侧启用 `RESEARCH_MCP_WRITE_ENABLED` 与工作区 `research_mcp_write_enabled`（Plane 11.66.0 起提供对应写工具）。
+
+### 边界
+
+- 访问账本由 Plane 读操作自动写入，Synlora 不重复调用 `plane_record_data_access`；外部 SpecLabOS 引用没有 `asset_revision_id`，不伪造引用。
+- 引用与产物回流是旁路：MCP 凭证缺失/过期或 Plane 不可达时跳过并告警，不影响对话与交付状态。
+
+## v0.11.1 (2026-12-12)
+
+### 文档
+
+- 修正决策记录中的 Plane 版本口径：`plane_meta.actor` 角色旗标随 Plane `11.65.0` 提供（此前误写为 `11.64.0`）；旧版本仍回落 `mine`，导师/PI 需手动切换 scope。
+
+## v0.11.0 (2026-12-12)
+
+### 功能
+
+- Plane 会话新增「科研空间」树：AgentPanel 在线程绑定 Plane MCP 且 `PLANE_WORKSPACE_TREE_ENABLED` 开启时增加第三个树 scope，按 Plane 可见范围展示课题、阶段、实验和数据资产，支持「我的 / 我指导的 / 全组」三档范围、版本与过期刷新。
+- 回答新增数据引用 chip：从 `plane_read_instrument_data` 与 `plane_get_data_asset` 的工具结果提取引用，在来源面板展示并可复制资产 ID；本版本只展示，不写 Plane 引用或访问账本。
+- 选中科研空间资产节点可把 `[数据: ...]` 引用文本带入当前对话。
+- `plane_search_data` 加入只读工具前缀，Plane 会话可以装配该工具；写工具仍受 `PLANE_WRITE_TOOLS_ENABLED` 和审批中间件约束。
+
+### 配置
+
+- 新增 `PLANE_WORKSPACE_TREE_ENABLED`，默认关闭；关闭时端点返回 404，新建会话不显示「科研空间」，已有会话仍显示该入口但请求会返回 404。
+
 ## v0.7.3 (2026-09-09)
 
 以下变更以 `v0.7.2` 正式 tag 为基线。0.7.3 新增定时智能体任务和主动上下文压缩，完善推理与工具结果展示、执行审计及后台任务恢复，并优化并发与解析依赖。CLI 沿用 0.1.4，本次应用更新不发布新的 CLI 包。本版本发布前生效的全部工程决策记录已归档至[0.7.3 发布决策变更记录](./decisions/archived/0.7.3/CHANGELOG.md)。

@@ -75,6 +75,16 @@ class PlaneConfig:
     plane_write_tools_enabled: bool = False
     # 是否把 present_artifacts 的交付文件自动投递到 Plane 课题 Workspace。
     plane_artifact_delivery_enabled: bool = False
+    # 是否启用 Plane 科研空间树镜像（会话内只读树入口）。
+    plane_workspace_tree_enabled: bool = False
+    # 是否把数据引用与交付产物回流到 Plane（服务端写，不进入 Agent 工具面）。
+    plane_data_backflow_enabled: bool = False
+    # 是否启用 Data Agent：数据纪律注入、数据上下文与提案卡。
+    plane_data_agent_enabled: bool = False
+    # 是否为已绑定 Plane 的原生对话装配科研空间引用工具（只读）。
+    plane_data_reference_enabled: bool = False
+    # 浏览器可达的 Plane Web 源，用于「在 Plane 中打开」；空=取 plane_base_url 的源。
+    plane_web_url: str = ""
 
     @classmethod
     def from_env(cls) -> PlaneConfig:
@@ -103,10 +113,25 @@ class PlaneConfig:
             plane_agent_slug=_env("PLANE_AGENT_SLUG"),
             plane_write_tools_enabled=_env_bool("PLANE_WRITE_TOOLS_ENABLED", False),
             plane_artifact_delivery_enabled=_env_bool("PLANE_ARTIFACT_DELIVERY_ENABLED", False),
+            plane_workspace_tree_enabled=_env_bool("PLANE_WORKSPACE_TREE_ENABLED", False),
+            plane_data_backflow_enabled=_env_bool("PLANE_DATA_BACKFLOW_ENABLED", False),
+            plane_data_agent_enabled=_env_bool("PLANE_DATA_AGENT_ENABLED", False),
+            plane_data_reference_enabled=_env_bool("PLANE_DATA_REFERENCE_ENABLED", False),
+            plane_web_url=_env("PLANE_WEB_URL"),
         )
 
 
 plane_config = PlaneConfig.from_env()
+
+
+def plane_web_base_url(config: PlaneConfig | None = None) -> str:
+    """返回浏览器可达的 Plane Web 源：显式配置优先，否则回落 API 地址的源。"""
+    current = config or plane_config
+    for candidate in (current.plane_web_url, current.plane_base_url):
+        parts = urlsplit((candidate or "").strip())
+        if parts.scheme and parts.netloc:
+            return f"{parts.scheme}://{parts.netloc}"
+    return ""
 
 
 def plane_rws_configured(config: PlaneConfig) -> bool:

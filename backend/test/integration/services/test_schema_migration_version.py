@@ -9,6 +9,7 @@ import uuid
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from yuxi.storage.postgres.manager import BUSINESS_SCHEMA_VERSION, KNOWLEDGE_SCHEMA_VERSION, PostgresManager
@@ -600,7 +601,7 @@ async def test_resource_selection_migration_is_atomic_and_does_not_repeat(fail_v
 
 @pytest.mark.parametrize("initial_version", [None, 9, 10, 11, 12, 13])
 async def test_plane_compat_schema_upgrade_is_idempotent(initial_version: int | None) -> None:
-    """Plane 兼容层建表在未版本化与 v9~v13 存量库上幂等收敛到当前版本。"""
+    """Plane 兼容层建表在未版本化与 v9~v13 存量库上幂等收敛到 v14。"""
     schema, admin_engine, scoped_engine, manager = await _create_isolated_manager("plane_compat")
 
     try:
@@ -620,7 +621,7 @@ async def test_plane_compat_schema_upgrade_is_idempotent(initial_version: int | 
                 await connection.scalar(
                     text("SELECT version FROM yuxi_schema_migrations WHERE domain = 'business'")
                 )
-                == BUSINESS_SCHEMA_VERSION
+                == 14
             )
         async with scoped_engine.begin() as connection:
             await connection.execute(
@@ -633,6 +634,90 @@ async def test_plane_compat_schema_upgrade_is_idempotent(initial_version: int | 
         await manager.upgrade_plane_compat_schema()
         async with scoped_engine.connect() as connection:
             assert await connection.scalar(text("SELECT count(*) FROM plane_account_links")) == 1
+        assert await manager.get_schema_versions() == {"business": 14}
+    finally:
+        await _drop_isolated_schema(schema, admin_engine, scoped_engine)
+
+
+async def test_model_provider_owner_schema_upgrade_from_v14() -> None:
+    """v14 存量库补 owner_uid、索引与外键并收敛到当前 business 版本。"""
+    schema, admin_engine, scoped_engine, manager = await _create_isolated_manager("model_provider_owner")
+
+    try:
+        await manager.create_schema_version_table()
+        async with scoped_engine.begin() as connection:
+            await connection.execute(
+                text(
+                    "CREATE TABLE users (id SERIAL PRIMARY KEY, uid VARCHAR(64) NOT NULL UNIQUE)"
+                )
+            )
+            await connection.execute(text("INSERT INTO users (uid) VALUES ('owner-a')"))
+            await connection.execute(
+                text(
+                    """
+                    CREATE TABLE model_providers (
+                        id SERIAL PRIMARY KEY,
+                        provider_id VARCHAR(100) NOT NULL UNIQUE,
+                        display_name VARCHAR(100) NOT NULL,
+                        base_url VARCHAR(500) NOT NULL,
+                        is_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+                        is_builtin BOOLEAN NOT NULL DEFAULT FALSE
+                    )
+                    """
+                )
+            )
+            await connection.execute(
+                text(
+                    "INSERT INTO model_providers (provider_id, display_name, base_url) "
+                    "VALUES ('legacy-provider', 'Legacy', 'https://example.com/v1')"
+                )
+            )
+        await manager.record_schema_version("business", 14)
+
+        await manager.upgrade_model_provider_owner_schema()
+
+        async with scoped_engine.connect() as connection:
+            assert await connection.scalar(
+                text(
+                    "SELECT count(*) FROM information_schema.columns "
+                    "WHERE table_schema = current_schema() "
+                    "AND table_name = 'model_providers' AND column_name = 'owner_uid'"
+                )
+            ) == 1
+            assert await connection.scalar(
+                text("SELECT to_regclass('ix_model_providers_owner_uid') IS NOT NULL")
+            )
+            assert (
+                await connection.scalar(
+                    text("SELECT version FROM yuxi_schema_migrations WHERE domain = 'business'")
+                )
+                == BUSINESS_SCHEMA_VERSION
+            )
+            assert (
+                await connection.scalar(
+                    text("SELECT owner_uid FROM model_providers WHERE provider_id = 'legacy-provider'")
+                )
+                is None
+            )
+
+        async with scoped_engine.begin() as connection:
+            await connection.execute(
+                text(
+                    "INSERT INTO model_providers (provider_id, display_name, base_url, owner_uid) "
+                    "VALUES ('private-provider', 'Private', 'https://example.com/v1', 'owner-a')"
+                )
+            )
+        async with scoped_engine.connect() as connection:
+            with pytest.raises(IntegrityError):
+                await connection.execute(
+                    text(
+                        "INSERT INTO model_providers (provider_id, display_name, base_url, owner_uid) "
+                        "VALUES ('bad-provider', 'Bad', 'https://example.com/v1', 'missing-owner')"
+                    )
+                )
+            await connection.rollback()
+
+        await manager.upgrade_model_provider_owner_schema()
         assert await manager.get_schema_versions() == {"business": BUSINESS_SCHEMA_VERSION}
     finally:
         await _drop_isolated_schema(schema, admin_engine, scoped_engine)

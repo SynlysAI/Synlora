@@ -9,13 +9,30 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 from yuxi import get_version
 from yuxi.config.options import invalidate_option_cache, system_options, update_option_value
+from yuxi.models.providers.cache import model_cache
 from yuxi.services.readiness_service import get_readiness
+from yuxi.services.plane_auth_service import plane_config, plane_web_base_url
 from yuxi.storage.postgres.models_business import User
 from yuxi.utils.logging_config import LOG_FILE, logger
 
 from server.utils.auth_middleware import get_admin_user, get_db, get_required_user
 
 system = APIRouter(prefix="/system", tags=["system"])
+
+
+def _validate_system_model_values(items: dict) -> None:
+    """系统级配置只允许引用全局模型，避免私有模型影响其他用户。"""
+    for field in system_options.fields:
+        if field.get("type") != "model":
+            continue
+        value = items.get(field["key"])
+        if not value:
+            continue
+        info = model_cache.get_model_info(str(value).strip())
+        if info is None:
+            raise ValueError(f"系统配置 {field['key']} 只能使用已启用的全局模型")
+        if info.owner_uid is not None:
+            raise ValueError(f"系统配置 {field['key']} 只能使用全局模型")
 
 
 # =============================================================================
@@ -90,7 +107,13 @@ def _serialize_system_config(values: dict) -> dict:
         }
         for field in system_options.fields
     }
-    return {**values, "_config_items": fields}
+    return {
+        **values,
+        "plane_workspace_tree_enabled": bool(getattr(plane_config, "plane_workspace_tree_enabled", False)),
+        "plane_data_reference_enabled": bool(getattr(plane_config, "plane_data_reference_enabled", False)),
+        "plane_web_url": plane_web_base_url(),
+        "_config_items": fields,
+    }
 
 
 @system.get("/config")
@@ -113,6 +136,7 @@ async def update_config_single(
     if not isinstance(key, str) or key not in {field["key"] for field in system_options.fields}:
         raise HTTPException(status_code=400, detail=f"未知配置项: {key}")
     try:
+        _validate_system_model_values({key: value})
         await update_option_value(db, system_options.key, {key: value}, current_user.username)
         await db.commit()
         await invalidate_option_cache(system_options.key)
@@ -129,6 +153,7 @@ async def update_config_batch(
 ) -> dict:
     """批量更新配置项"""
     try:
+        _validate_system_model_values(items)
         await update_option_value(db, system_options.key, items, current_user.username)
         await db.commit()
         await invalidate_option_cache(system_options.key)
@@ -275,6 +300,8 @@ async def put_config_option(
 
     from yuxi.config.options import serialize_option, update_option_value
 
+    if key == system_options.key:
+        raise HTTPException(status_code=400, detail="system_options 请使用系统配置接口")
     try:
         record = await update_option_value(db, key, payload.value, current_user.username)
         if record is None:

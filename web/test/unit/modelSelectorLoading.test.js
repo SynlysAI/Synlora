@@ -43,9 +43,11 @@ test('模型弹层的加载、关闭和失败重试', async (t) => {
   try {
     let request
     let requestedType
+    let requestedOptions
     globalThis.__modelSelectorApi = {
-      getV2Models: (type) => {
+      getV2Models: (type, options) => {
         requestedType = type
+        requestedOptions = options
         return request.promise
       },
       refreshModelCache: async () => ({ success: true })
@@ -87,6 +89,15 @@ test('模型弹层的加载、关闭和失败重试', async (t) => {
         assert.deepEqual(component.v2Models.value, models)
       }
     )
+
+    await t.test('includePrivate 会传递到模型目录请求', async () => {
+      request = deferred()
+      const component = await setup({ includePrivate: true })
+      component.handleOpenChange(true)
+      request.resolve({ success: true, data: models })
+      await component.fetchV2Models()
+      assert.deepEqual(requestedOptions, { includePrivate: true })
+    })
 
     await t.test('目录先显示，不等待可选元数据', { timeout: 2000 }, async () => {
       request = deferred()

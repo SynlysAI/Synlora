@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from server.main import app
 from server.routers import model_provider_router
-from server.utils.auth_middleware import get_admin_user, get_db
+from server.utils.auth_middleware import get_admin_user, get_db, get_required_user
 from yuxi.storage.postgres.manager import PostgresManager
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
@@ -58,7 +58,7 @@ async def test_provider_uid_header_http_round_trip_and_rejections(monkeypatch):
             yield session
 
     async def provide_admin():
-        return SimpleNamespace(username="integration-test")
+        return SimpleNamespace(username="integration-test", uid="integration-test-uid", role="admin")
 
     async def no_cache_refresh():
         return None
@@ -67,6 +67,7 @@ async def test_provider_uid_header_http_round_trip_and_rejections(monkeypatch):
     previous_overrides = app.dependency_overrides.copy()
     app.dependency_overrides[get_db] = provide_db
     app.dependency_overrides[get_admin_user] = provide_admin
+    app.dependency_overrides[get_required_user] = provide_admin
     monkeypatch.setattr(model_provider_router, "_refresh_model_cache", no_cache_refresh)
     uid = uuid.uuid4().hex
     path = "/api/system/model-providers"

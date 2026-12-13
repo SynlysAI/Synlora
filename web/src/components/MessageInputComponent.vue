@@ -95,6 +95,47 @@
           </template>
         </div>
 
+        <!-- 科研空间引用 -->
+        <div v-if="planeGroupVisible" class="mention-group">
+          <div class="mention-group-title">科研空间</div>
+          <div
+            v-if="mention?.planeNodesStatus === 'loading' && !mentionItems.planeNodes.length"
+            class="mention-search-placeholder"
+          >
+            正在加载科研空间...
+          </div>
+          <div
+            v-else-if="mention?.planeNodesStatus === 'error' && !mentionItems.planeNodes.length"
+            class="mention-search-placeholder"
+          >
+            科研空间不可用
+          </div>
+          <div
+            v-for="(item, index) in mentionItems.planeNodes"
+            :key="'plane-' + item.nodeId"
+            :class="['mention-item', 'resource-item', 'plane-mention-item', { active: isItemSelected('plane', index) }]"
+            @click="insertMention(item)"
+          >
+            <div class="resource-name">
+              <component :is="PLANE_MENTION_ICONS[item.kind]" :size="14" class="plane-mention-icon" />
+              <span
+                v-for="(part, pIdx) in splitTextByQuery(item.label, mentionQuery)"
+                :key="pIdx"
+                :class="{ 'query-match': part.isMatch }"
+                >{{ part.text }}</span
+              >
+            </div>
+            <div v-if="item.description" class="resource-description" :title="item.description">
+              <span
+                v-for="(part, pIdx) in splitTextByQuery(item.description, mentionQuery)"
+                :key="pIdx"
+                :class="{ 'query-match': part.isMatch }"
+                >{{ part.text }}</span
+              >
+            </div>
+          </div>
+        </div>
+
         <!-- 知识库列表 -->
         <div v-if="mentionItems.knowledgeBases.length > 0" class="mention-group">
           <div class="mention-group-title">知识库</div>
@@ -283,7 +324,7 @@ import {
   render
 } from 'vue'
 import { SendOutlined, ArrowUpOutlined, PauseOutlined } from '@ant-design/icons-vue'
-import { Plus } from '@lucide/vue'
+import { Database, GitBranch, ListChecks, Plus } from '@lucide/vue'
 import { searchMentionFiles } from '@/apis/mention_api'
 import FileTypeIcon from '@/components/common/FileTypeIcon.vue'
 import ActionDropdown from '@/components/common/ActionDropdown.vue'
@@ -301,9 +342,12 @@ import {
   findActiveMentionQuery,
   formatMentionToken,
   getMentionDisplayLabel,
+  mentionInsertText,
   parseMentionText,
   replaceRawRange
 } from '@/utils/mention_utils'
+
+const PLANE_MENTION_ICONS = { chain: GitBranch, stage: ListChecks, data: Database }
 
 // 点击外部关闭下拉框
 const mentionDropdownRef = ref(null)
@@ -769,7 +813,7 @@ const updateMentionItems = (query = '') => {
   }
 
   if (!props.mention) {
-    mentionItems.value = { files: [], knowledgeBases: [], mcps: [], skills: [], subagents: [] }
+    mentionItems.value = { files: [], planeNodes: [], knowledgeBases: [], mcps: [], skills: [], subagents: [] }
     return
   }
 
@@ -819,11 +863,17 @@ const updateMentionItems = (query = '') => {
   // 初始化设置 mentionItems 状态（使用前端已有的本地过滤结果，瞬间更新，达到零卡顿）
   mentionItems.value = {
     files: filteredLocalFiles,
+    planeNodes: filterItems(planeNodeItems.value).slice(0, normalizedQuery ? 50 : 20),
     knowledgeBases: filterItems(knowledgeItems),
     mcps: filterItems(mcpItems),
     skills: filterItems(skillItems),
     subagents: filterItems(subagentItems)
   }
+  const totalItems = Object.values(mentionItems.value).reduce(
+    (total, list) => total + (Array.isArray(list) ? list.length : 0),
+    0
+  )
+  if (mentionSelectedIndex.value >= totalItems) mentionSelectedIndex.value = 0
 
   if (normalizedQuery) {
     const activeThreadId = props.threadId || ''
@@ -894,20 +944,23 @@ const isItemSelected = (type, index) => {
   if (mentionSelectedIndex.value < 0) return false
 
   const filesLen = mentionItems.value.files.length
+  const planeLen = mentionItems.value.planeNodes.length
   const kbLen = mentionItems.value.knowledgeBases.length
   const mcpLen = mentionItems.value.mcps.length
   const skillsLen = mentionItems.value.skills.length
 
   if (type === 'file') {
     return mentionSelectedIndex.value === index
-  } else if (type === 'knowledge') {
+  } else if (type === 'plane') {
     return mentionSelectedIndex.value === filesLen + index
+  } else if (type === 'knowledge') {
+    return mentionSelectedIndex.value === filesLen + planeLen + index
   } else if (type === 'mcp') {
-    return mentionSelectedIndex.value === filesLen + kbLen + index
+    return mentionSelectedIndex.value === filesLen + planeLen + kbLen + index
   } else if (type === 'skill') {
-    return mentionSelectedIndex.value === filesLen + kbLen + mcpLen + index
+    return mentionSelectedIndex.value === filesLen + planeLen + kbLen + mcpLen + index
   } else {
-    return mentionSelectedIndex.value === filesLen + kbLen + mcpLen + skillsLen + index
+    return mentionSelectedIndex.value === filesLen + planeLen + kbLen + mcpLen + skillsLen + index
   }
 }
 
@@ -921,6 +974,7 @@ const hasAnyItems = computed(() => {
   return (
     showFileSearchPrompt.value ||
     items.files.length > 0 ||
+    planeGroupVisible.value ||
     items.knowledgeBases.length > 0 ||
     items.mcps.length > 0 ||
     items.skills.length > 0 ||
@@ -933,7 +987,7 @@ const commitMention = (item, range = null) => {
   const mentionValue = item?.insertValue || item?.value
   if (!item?.type || !mentionValue) return
 
-  const mentionText = `${formatMentionToken(item.type, mentionValue)} `
+  const mentionText = mentionInsertText(item)
   mentionPopupVisible.value = false
   mentionQuery.value = ''
 
@@ -987,6 +1041,7 @@ const handleMentionNavigation = (e) => {
 
   const allItems = [
     ...mentionItems.value.files,
+    ...mentionItems.value.planeNodes,
     ...mentionItems.value.knowledgeBases,
     ...mentionItems.value.mcps,
     ...mentionItems.value.skills,
@@ -1223,12 +1278,38 @@ const handleSendOrStop = () => {
 // @ 提及功能状态
 const mentionPopupVisible = ref(false)
 const mentionQuery = ref('')
-const mentionItems = ref({ files: [], knowledgeBases: [], mcps: [], skills: [], subagents: [] })
+const mentionItems = ref({ files: [], planeNodes: [], knowledgeBases: [], mcps: [], skills: [], subagents: [] })
 const mentionSelectedIndex = ref(0)
 const searchRequestId = ref(0)
 const isComposing = ref(false)
 let activeAbortController = null
 let mentionSearchTimer = null
+
+const planeNodeItems = computed(() => {
+  const items = props.mention?.planeNodes || []
+  return items.map((item) => ({
+    value: item.raw,
+    label: item.label,
+    type: 'plane',
+    kind: item.kind,
+    insertValue: item.raw,
+    rawInsert: item.raw,
+    description: item.description,
+    nodeId: item.nodeId
+  }))
+})
+
+const planeGroupVisible = computed(() => {
+  const status = props.mention?.planeNodesStatus
+  return mentionItems.value.planeNodes.length > 0 || status === 'loading' || status === 'error'
+})
+
+watch(
+  () => props.mention?.planeNodes,
+  () => {
+    if (mentionPopupVisible.value) updateMentionItems(mentionQuery.value)
+  }
+)
 
 watch(optionsExpanded, (open) => {
   if (open) {
@@ -1620,6 +1701,18 @@ defineExpose({
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
+      }
+
+      .plane-mention-item .resource-name {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        min-width: 0;
+      }
+
+      .plane-mention-icon {
+        flex: none;
+        color: var(--main-600);
       }
     }
 

@@ -27,5 +27,5 @@ export const shouldPollAgentPanelFilesystem = ({
   return activeSection?.type === 'file' && activePreview?.workdir === true
 }
 
-export const FILE_TREE_SECTION = { key: 'file-tree', type: 'file-tree', title: '文件' }
+export const FILE_TREE_SECTION = { key: 'file-tree', type: 'file-tree', title: '科研空间' }
 export const MESSAGE_DEBUG_SECTION = { key: 'message-debug', type: 'message-debug', title: '调试' }

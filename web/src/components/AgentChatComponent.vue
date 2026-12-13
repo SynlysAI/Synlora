@@ -47,13 +47,13 @@
             v-if="showFileEntry && !isFilePanelOpen"
             type="button"
             class="agent-nav-btn agent-state-btn file-entry-btn"
-            title="查看文件"
+            title="科研空间"
             :aria-expanded="isFilePanelOpen"
             aria-controls="agent-file-panel"
             @click.stop="toggleAgentPanel"
           >
-            <Folders size="16" class="nav-btn-icon" />
-            <span class="hide-text">文件</span>
+            <FlaskConical size="16" class="nav-btn-icon" />
+            <span class="hide-text">科研空间</span>
           </button>
           <slot
             name="header-right"
@@ -247,6 +247,11 @@
                   @cancel="handleQuestionCancel"
                 />
 
+                <PlaneReferenceTray
+                  v-if="pendingPlaneReferences.length"
+                  :references="pendingPlaneReferences"
+                  @remove="removePlaneReferenceText"
+                />
                 <div
                   class="message-input-surface"
                   :inert="currentToolApprovalVisible"
@@ -308,6 +313,7 @@
                       <div class="input-model-selector">
                         <ModelSelectorComponent
                           upward
+                          include-private
                           :model_spec="currentModelSpec"
                           size="nano"
                           display-name="mini"
@@ -820,6 +826,8 @@
           :filesystem-refresh-version="agentPanelFilesystemRefreshVersion"
           @close="closeFilePanel"
           @refresh="handleAgentStateRefresh"
+          @select-plane-node="handleSelectPlaneNode"
+          @select-plane-nodes="handleSelectPlaneNodes"
           @resize="handlePanelResize"
           @resizing="handleResizingChange"
           @open-preview="openPanelPreview"
@@ -851,10 +859,10 @@ import {
 } from 'vue'
 import { message } from 'ant-design-vue'
 import {
+  FlaskConical,
   Bug,
   ChevronDown,
   CornerDownRight,
-  Folders,
   ListCollapse,
   Play,
   RefreshCw,
@@ -893,6 +901,7 @@ import { useChatThreadsStore } from '@/stores/chatThreads'
 import { useChatUIStore } from '@/stores/chatUI'
 import { useConfigStore } from '@/stores/config'
 import { useInfoStore } from '@/stores/info'
+import { useResearchSpaceStore } from '@/stores/researchSpace'
 import { useUserStore } from '@/stores/user'
 import { storeToRefs } from 'pinia'
 import {
@@ -902,6 +911,13 @@ import {
   bindMessageRequestRun
 } from '@/utils/messageDebug'
 import { MessageProcessor } from '@/utils/messageProcessor'
+import {
+  buildPlaneMentionItems,
+  parsePlaneReferences,
+  planeNodeMention,
+  removePlaneReference
+} from '@/utils/planeTree'
+import PlaneReferenceTray from '@/components/PlaneReferenceTray.vue'
 import dayjs, { parseToShanghai } from '@/utils/time'
 import { agentApi, threadApi } from '@/apis'
 import HumanApprovalModal from '@/components/HumanApprovalModal.vue'
@@ -944,6 +960,15 @@ import {
   resolveToolApprovalMode,
   writeToolApprovalModePreference
 } from '@/utils/toolApproval'
+import {
+  DRAFT_MODEL_KEY,
+  buildThreadMetadata,
+  clearLastModelPreference,
+  isModelUnavailableError,
+  readLastModelPreference,
+  resolveChatModelSpec,
+  writeLastModelPreference
+} from '@/utils/modelSelectionMemory'
 
 // ==================== PROPS & EMITS ====================
 const props = defineProps({
@@ -962,6 +987,7 @@ const chatUIStore = useChatUIStore()
 const configStore = useConfigStore()
 const infoStore = useInfoStore()
 const userStore = useUserStore()
+const researchSpaceStore = useResearchSpaceStore()
 const messageDebugEnabled = computed(() => infoStore.debugMode && userStore.isSuperAdmin)
 const { agents, selectedAgentId, agentConfig, configurableItems, availableKnowledgeBases } =
   storeToRefs(agentStore)
@@ -975,6 +1001,50 @@ const threadDraftSession = createThreadDraftSession(threadDraftStore, currentThr
 const userInput = ref(threadDraftStore.read(currentThreadId.value || DRAFT_THREAD_ID))
 watch(userInput, (text) => threadDraftSession.saveInput(text))
 const agentInputAreaRef = ref(null)
+const planeReferenceEnabled = computed(() =>
+  Boolean(configStore.config?.plane_workspace_tree_enabled && configStore.config?.plane_data_reference_enabled)
+)
+const planeMentionNodes = computed(() => buildPlaneMentionItems(researchSpaceStore.nodes))
+const planeMentionStatus = computed(() =>
+  researchSpaceStore.loading ? 'loading' : researchSpaceStore.error ? 'error' : 'ready'
+)
+watch(
+  [planeReferenceEnabled, () => userStore.uid],
+  ([enabled, uid]) => {
+    if (enabled && uid) void researchSpaceStore.ensureLoaded({ uid })
+  },
+  { immediate: true }
+)
+const appendPlaneReferenceTexts = (raws) => {
+  const text = (Array.isArray(raws) ? raws : []).filter(Boolean).join(' ')
+  if (!text) return
+  userInput.value = `${userInput.value}${userInput.value ? ' ' : ''}${text}`.trim()
+  nextTick(() => agentInputAreaRef.value?.focus?.())
+}
+const handleSelectPlaneNode = (node) => appendPlaneReferenceTexts([planeNodeMention(node)])
+const handleSelectPlaneNodes = (nodes) =>
+  appendPlaneReferenceTexts((Array.isArray(nodes) ? nodes : []).map(planeNodeMention))
+watch(
+  () => researchSpaceStore.pendingReferences,
+  (raws) => {
+    if (!raws?.length) return
+    appendPlaneReferenceTexts(raws)
+    researchSpaceStore.clearPendingReferences()
+  },
+  { immediate: true }
+)
+// 引用栏是输入框里引用文本的视图：删除 chip 即从文本里移除对应引用。
+const pendingPlaneReferences = computed(() => parsePlaneReferences(userInput.value))
+const removePlaneReferenceText = (raw) => {
+  userInput.value = removePlaneReference(userInput.value, raw)
+  nextTick(() => agentInputAreaRef.value?.focus?.())
+}
+const applyPrefill = (text) => {
+  const value = String(text || '').trim()
+  if (!value) return
+  userInput.value = `${userInput.value}${userInput.value ? ' ' : ''}${value}`.trim()
+  nextTick(() => agentInputAreaRef.value?.focus?.())
+}
 const sendCooldownActive = ref(false)
 const cancellingRequestIds = reactive(new Set())
 const steeringRequestIds = reactive(new Set())
@@ -1385,7 +1455,6 @@ watch(
 
 // ==================== 对话级模型覆盖 ====================
 // 当前选择优先；否则依次使用 Conversation、智能体和系统默认模型。
-const DRAFT_MODEL_KEY = '__draft__'
 const selectedModelByThread = reactive({})
 const savedToolApprovalMode = ref(readToolApprovalModePreference())
 const agentDefaultModel = computed(
@@ -1395,12 +1464,25 @@ const agentDefaultModel = computed(
     configStore.config?.default_model ||
     ''
 )
-const currentModelSpec = computed(
-  () =>
-    selectedModelByThread[currentChatId.value || DRAFT_MODEL_KEY] ||
-    currentThread.value?.metadata?.model_spec ||
-    agentDefaultModel.value
+// 当前用户最后一次成功发送使用的模型；只用于新建对话的草稿默认值。
+const lastUsedModelSpec = ref(readLastModelPreference(userStore.uid))
+watch(
+  () => userStore.uid,
+  (uid) => {
+    lastUsedModelSpec.value = readLastModelPreference(uid)
+    delete selectedModelByThread[DRAFT_MODEL_KEY]
+  }
 )
+const currentModelSpec = computed(() =>
+  resolveChatModelSpec({
+    threadId: currentChatId.value,
+    selectedByThread: selectedModelByThread,
+    threadModelSpec: currentThread.value?.metadata?.model_spec,
+    lastUsedModelSpec: lastUsedModelSpec.value,
+    agentDefaultModel: agentDefaultModel.value
+  })
+)
+
 const handleModelSelect = (spec) => {
   if (typeof spec === 'string') {
     if (spec) {
@@ -1935,7 +2017,10 @@ const completedTodoCount = computed(
   () => currentTodos.value.filter((todo) => todo?.status === 'completed').length
 )
 const showStateEntry = computed(() => Boolean(currentChatId.value))
-const showFileEntry = computed(() => Boolean(currentChatId.value))
+// 科研空间不依赖对话：空会话也要能打开右侧面板，未开始聊天就能浏览和引用。
+const showFileEntry = computed(
+  () => Boolean(currentChatId.value) || Boolean(configStore.config?.plane_workspace_tree_enabled)
+)
 const hasVisibleStateSections = computed(
   () =>
     Boolean(currentTokenUsage.value) ||
@@ -1949,7 +2034,10 @@ const { mentionConfig } = useAgentMentionConfig({
   currentAgentState,
   currentThreadAttachments,
   configurableItems,
-  agentConfig
+  agentConfig,
+  planeNodes: planeMentionNodes,
+  planeNodesStatus: planeMentionStatus,
+  planeReferenceEnabled
 })
 
 const currentThreadMessages = computed(() => threadMessages.value[currentChatId.value] || [])
@@ -2839,7 +2927,10 @@ const createThread = async (agentId, title = '新的对话', projectId = '', req
     const thread = await chatThreadsStore.createThread(
       agentId,
       title,
-      { tool_approval_mode: currentToolApprovalMode.value },
+      buildThreadMetadata({
+        toolApprovalMode: currentToolApprovalMode.value,
+        modelSpec: currentModelSpec.value
+      }),
       {
         requestId,
         projectId: projectId || undefined
@@ -3301,6 +3392,10 @@ const handleSendMessage = async ({ images = [], queuePolicy = 'enqueue' } = {}) 
   // 发送后进入短暂冷却，防止连续触发停止
   startSendCooldown()
 
+  // 在创建线程前捕获输入框展示的模型，避免线程创建后解析回退到智能体默认。
+  const modelSpec = currentModelSpec.value || null
+  const toolApprovalMode = currentToolApprovalMode.value
+
   let threadId = currentChatId.value
   if (!threadId) {
     try {
@@ -3314,9 +3409,6 @@ const handleSendMessage = async ({ images = [], queuePolicy = 'enqueue' } = {}) 
     // 该线程由草稿发送创建，清理新建对话草稿，避免已发送文本再次还原
     threadDraftSession.clearDraftThread()
   }
-  // 每次请求都下发输入框展示的模型，后端在同一事务内绑定到 Conversation。
-  const modelSpec = currentModelSpec.value || null
-  const toolApprovalMode = currentToolApprovalMode.value
 
   userInput.value = ''
 
@@ -3407,6 +3499,8 @@ const handleSendMessage = async ({ images = [], queuePolicy = 'enqueue' } = {}) 
         thread.metadata = { ...(thread.metadata || {}), model_spec: modelSpec }
         delete selectedModelByThread[threadId]
       }
+      lastUsedModelSpec.value = modelSpec
+      writeLastModelPreference(userStore.uid, modelSpec)
     }
     if (status === 'queued' || (!runId && status !== 'rejected')) {
       inputMessage.delivery_status = 'queued'
@@ -3460,7 +3554,16 @@ const handleSendMessage = async ({ images = [], queuePolicy = 'enqueue' } = {}) 
     if (queuePolicy === 'steer' && currentChatId.value === threadId && !userInput.value) {
       userInput.value = text
     }
-    handleChatError(error, 'send')
+    if (isModelUnavailableError(error)) {
+      const code = error?.response?.data?.detail?.code
+      const reason = code === 'model_not_accessible' ? '无权使用该模型' : '上次使用的模型已不可用'
+      clearLastModelPreference(userStore.uid)
+      lastUsedModelSpec.value = ''
+      delete selectedModelByThread[threadId]
+      message.error(`${reason}，已清除记忆，请重新选择模型后再发送`)
+    } else {
+      handleChatError(error, 'send')
+    }
   }
 }
 
@@ -3614,7 +3717,8 @@ const buildExportPayload = () => {
 
 defineExpose({
   getExportPayload: buildExportPayload,
-  selectThreadFromRoute
+  selectThreadFromRoute,
+  applyPrefill
 })
 
 const handleAgentStateRefresh = async (threadId = null) => {

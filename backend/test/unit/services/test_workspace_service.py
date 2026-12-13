@@ -99,7 +99,7 @@ def test_workspace_root_rejects_symlink_root(tmp_path: Path, monkeypatch) -> Non
     ("filename", "content"),
     [
         ("bad.txt", b"\xff\xfe\x00"),
-        ("sheet.xlsx", b"PK\x03\x04excel"),
+        ("sheet.doc", b"PK\x03\x04excel"),
     ],
 )
 @pytest.mark.asyncio
@@ -152,7 +152,7 @@ async def test_read_workspace_file_content_returns_pdf_preview_for_office_file(
 
 
 @pytest.mark.asyncio
-async def test_read_workspace_file_content_rejects_xlsx_preview(
+async def test_read_workspace_file_content_attempts_xlsx_office_preview(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
@@ -162,11 +162,11 @@ async def test_read_workspace_file_content_rejects_xlsx_preview(
     target = root / "sheet.xlsx"
     target.write_bytes(b"PK\x03\x04excel")
 
-    result = await svc.read_workspace_file_content(path="/sheet.xlsx", current_user=user)
+    with pytest.raises(HTTPException) as exc:
+        await svc.read_workspace_file_content(path="/sheet.xlsx", current_user=user)
 
-    assert result["content"] is None
-    assert result["preview_type"] == "unsupported"
-    assert result["supported"] is False
+    # xlsx 已进入 Office → PDF 预览；伪造的 xlsx 字节无法转换，返回明确的 400。
+    assert exc.value.status_code == 400
 
 
 @pytest.mark.parametrize(

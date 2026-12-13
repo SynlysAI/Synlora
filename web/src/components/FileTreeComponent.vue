@@ -1,5 +1,8 @@
 <template>
-  <div class="file-tree-wrapper" :class="treeClass">
+  <div
+    class="file-tree-wrapper"
+    :class="[treeClass, { 'show-switcher': showSwitcher, 'is-compact': density === 'compact' }]"
+  >
     <a-tree
       :selected-keys="selectedKeys"
       :expanded-keys="expandedKeys"
@@ -74,6 +77,15 @@ const props = defineProps({
   showIcon: {
     type: Boolean,
     default: true
+  },
+  showSwitcher: {
+    type: Boolean,
+    default: false
+  },
+  /** 行高、缩进与切换器宽度：紧凑密度用于科研空间树，默认密度保持对话目录不变。 */
+  density: {
+    type: String,
+    default: 'regular'
   },
   blockNode: {
     type: Boolean,
@@ -163,7 +175,19 @@ const handleNodeClick = (data) => {
 
 <style scoped lang="less">
 .file-tree-wrapper {
+  --tree-row-height: 32px;
+  --tree-indent-unit: 14px;
+  --tree-switcher-width: 24px;
+  --tree-icon-gap: 4px;
+
   width: 100%;
+
+  &.is-compact {
+    --tree-row-height: 28px;
+    --tree-indent-unit: 12px;
+    --tree-switcher-width: 18px;
+    --tree-icon-gap: 6px;
+  }
 
   /* 统一节点容器 */
   :deep(.ant-tree-treenode) {
@@ -171,7 +195,7 @@ const handleNodeClick = (data) => {
     align-items: center;
     width: 100%;
     padding: 0 4px;
-    height: 32px;
+    height: var(--tree-row-height);
     border-radius: 6px;
     cursor: pointer;
     transition: background-color 0.15s ease;
@@ -187,7 +211,7 @@ const handleNodeClick = (data) => {
       align-items: center;
       align-self: stretch;
       &-unit {
-        width: 14px;
+        width: var(--tree-indent-unit);
       }
     }
 
@@ -197,21 +221,21 @@ const handleNodeClick = (data) => {
       align-items: center;
       flex: 1;
       min-width: 0;
-      height: 32px;
-      line-height: 32px;
+      height: var(--tree-row-height);
+      line-height: var(--tree-row-height);
       padding: 0 2px;
       border-radius: 0;
       background-color: transparent !important;
       transition: none;
 
-      /* 图标容器 */
+      /* 图标容器：与切换器同宽，文件夹与叶子节点的图标因此落在同一列 */
       .ant-tree-iconEle {
         display: flex;
         align-items: center;
         justify-content: center;
-        width: 24px;
+        width: var(--tree-switcher-width);
         height: 100%;
-        margin-right: 4px;
+        margin-right: var(--tree-icon-gap);
         flex-shrink: 0;
 
         .anticon {
@@ -302,5 +326,21 @@ const handleNodeClick = (data) => {
 
 :deep(.ant-tree-treenode:hover) .node-actions {
   display: flex;
+}
+
+.file-tree-wrapper.show-switcher {
+  :deep(.ant-tree-treenode) {
+    .ant-tree-switcher {
+      display: inline-flex;
+      flex: 0 0 var(--tree-switcher-width);
+      align-items: center;
+      justify-content: center;
+      width: var(--tree-switcher-width);
+
+      .ant-tree-switcher-icon {
+        font-size: 10px;
+      }
+    }
+  }
 }
 </style>

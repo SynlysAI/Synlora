@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -73,6 +74,45 @@ async def test_call_tool_returns_text_and_raises_on_error(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_call_tool_exposes_tool_error_text(monkeypatch):
+    """工具级 isError 的文本要进入结构化字段，供 stale 判定使用。"""
+
+    async def patched_rpc(self, method, params=None):
+        if method == "tools/call":
+            return {"isError": True, "content": [{"type": "text", "text": "stale snapshot"}]}
+        return {}
+
+    monkeypatch.setattr(client_mod.PlaneUnifiedMcpClient, "_rpc", patched_rpc)
+    client = client_mod.PlaneUnifiedMcpClient("http://plane.test/api/mcp/", "pum_token")
+
+    with pytest.raises(client_mod.PlaneMcpError) as exc:
+        await client.call_tool("plane_get_workspace_tree", {})
+
+    assert exc.value.error["message"] == "stale snapshot"
+
+
+@pytest.mark.asyncio
+async def test_call_tool_parses_json_tool_error(monkeypatch):
+    """工具级 JSON 错误文本要保留 code，供 stale 判定。"""
+
+    async def patched_rpc(self, method, params=None):
+        if method == "tools/call":
+            return {
+                "isError": True,
+                "content": [{"type": "text", "text": '{"code":"version_mismatch","message":"stale"}'}],
+            }
+        return {}
+
+    monkeypatch.setattr(client_mod.PlaneUnifiedMcpClient, "_rpc", patched_rpc)
+    client = client_mod.PlaneUnifiedMcpClient("http://plane.test/api/mcp/", "pum_token")
+
+    with pytest.raises(client_mod.PlaneMcpError) as exc:
+        await client.call_tool("plane_get_workspace_tree", {})
+
+    assert exc.value.error["code"] == "version_mismatch"
+
+
+@pytest.mark.asyncio
 async def test_build_tools_filters_write_and_unauthorized(monkeypatch):
     tool_defs = [
         {
@@ -82,6 +122,7 @@ async def test_build_tools_filters_write_and_unauthorized(monkeypatch):
         },
         {"name": "plane_write_thing", "description": "写", "inputSchema": {}},
         {"name": "plane_get_context", "description": "上下文", "inputSchema": {}},
+        {"name": "plane_search_data", "description": "搜索数据", "inputSchema": {}},
         {"name": "plane_secret_tool", "description": "未授权", "inputSchema": {}},
     ]
 
@@ -98,10 +139,16 @@ async def test_build_tools_filters_write_and_unauthorized(monkeypatch):
         "t1",
         {
             "url": "http://plane.test/api/mcp/",
-            "allowed_tools": ["plane_list_nodes", "plane_get_context", "plane_write_thing", "plane_secret_tool"],
+            "allowed_tools": [
+                "plane_list_nodes",
+                "plane_get_context",
+                "plane_search_data",
+                "plane_write_thing",
+                "plane_secret_tool",
+            ],
         },
     )
-    assert [t.name for t in tools] == ["plane_list_nodes", "plane_get_context"]
+    assert [t.name for t in tools] == ["plane_list_nodes", "plane_get_context", "plane_search_data"]
 
 
 @pytest.mark.asyncio
@@ -156,6 +203,64 @@ def test_approval_middleware_includes_plane_write_tools(monkeypatch):
     }
 
 
+def test_approval_middleware_exempts_proposal_when_data_agent_on(monkeypatch):
+    """Data Agent 开启：提案不再单独审批，确认在提案卡上完成；其余写工具照常。"""
+    from yuxi.agents import tool_approval
+    from yuxi.services import plane_auth_service
+
+    monkeypatch.setattr(
+        plane_auth_service,
+        "plane_config",
+        SimpleNamespace(plane_write_tools_enabled=True, plane_data_agent_enabled=True),
+    )
+    middleware = tool_approval.create_tool_approval_middleware("default", plane_bound=True)
+    assert "plane_prepare_research_operation" not in middleware.interrupt_on
+    assert "plane_link_data" in middleware.interrupt_on
+    assert "plane_request_index" in middleware.interrupt_on
+
+
+@pytest.mark.asyncio
+async def test_data_agent_surface_moves_confirmation_to_proposal_card(monkeypatch):
+    """Data Agent 开启：执行工具移出 Agent 工具面，提案免审批；关闭时与原行为一致。"""
+    tool_defs = [
+        {"name": "plane_get_data_asset", "description": "读资产", "inputSchema": {}},
+        {"name": "plane_prepare_research_operation", "description": "提交提案", "inputSchema": {}},
+        {"name": "plane_execute_research_operation", "description": "执行提案", "inputSchema": {}},
+        {"name": "plane_get_research_operation", "description": "读取提案", "inputSchema": {}},
+        {"name": "plane_link_data", "description": "绑定数据", "inputSchema": {}},
+    ]
+
+    class FakeClient:
+        def __init__(self, url, token, timeout=30.0):
+            pass
+
+        async def list_tools(self):
+            return tool_defs
+
+    monkeypatch.setattr(client_mod, "load_plane_mcp_token", lambda _t: _async("pum_token"))
+    monkeypatch.setattr(client_mod, "PlaneUnifiedMcpClient", FakeClient)
+    monkeypatch.setattr(client_mod, "_write_tools_enabled", lambda: True)
+    plane_mcp = {"url": "http://plane.test/api/mcp/", "allowed_tools": [tool["name"] for tool in tool_defs]}
+
+    default_tools = await client_mod.build_plane_runtime_tools("t1", plane_mcp)
+    assert [tool.name for tool in default_tools] == [tool["name"] for tool in tool_defs]
+    assert all(tool.metadata["requires_approval"] for tool in default_tools[1:])
+
+    monkeypatch.setattr(client_mod, "_data_agent_enabled", lambda: True)
+    by_name = {tool.name: tool for tool in await client_mod.build_plane_runtime_tools("t1", plane_mcp)}
+    # 执行只由提案卡触发：Agent 拿不到执行工具
+    assert "plane_execute_research_operation" not in by_name
+    proposal = by_name["plane_prepare_research_operation"]
+    assert proposal.metadata["requires_approval"] is False
+    assert "提案卡" in proposal.description
+    # 其余写工具（含读回提案/写结果的既有审批口径）保持不变
+    assert by_name["plane_link_data"].metadata["requires_approval"] is True
+    assert (
+        by_name["plane_get_research_operation"].metadata["requires_approval"]
+        is (default_tools[3].metadata["requires_approval"])
+    )
+
+
 @pytest.mark.asyncio
 async def test_build_tools_keeps_uuid_constraint_hint(monkeypatch):
     """Plane 用 format=uuid 声明的 ID 类参数，转换后仍向模型声明必须是 UUID。"""
@@ -197,6 +302,58 @@ async def test_build_tools_keeps_uuid_constraint_hint(monkeypatch):
 async def test_build_tools_empty_without_token(monkeypatch):
     monkeypatch.setattr(client_mod, "load_plane_mcp_token", lambda _t: _async(""))
     assert await client_mod.build_plane_runtime_tools("t1", {"url": "x"}) == []
+
+
+@pytest.mark.asyncio
+async def test_rpc_wraps_transport_error(monkeypatch):
+    """Plane 连接失败应包装为业务异常，不能冒泡成 HTTP 500。"""
+
+    class FakeAsyncClient:
+        def __init__(self, timeout):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def send(self, request):
+            raise httpx.ConnectError("connection refused")
+
+    monkeypatch.setattr(client_mod.httpx, "AsyncClient", FakeAsyncClient)
+    client = client_mod.PlaneUnifiedMcpClient("http://plane.test/api/mcp/", "pum_token")
+
+    with pytest.raises(client_mod.PlaneMcpError) as exc:
+        await client._rpc("tools/list")
+
+    assert "服务不可达" in str(exc.value)
+
+
+@pytest.mark.asyncio
+async def test_rpc_marks_401_as_token_invalid(monkeypatch):
+    """上游 401 带结构化 code，供树服务映射为凭证过期。"""
+
+    class FakeAsyncClient:
+        def __init__(self, timeout):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def send(self, request):
+            return httpx.Response(401, json={"detail": "invalid token"})
+
+    monkeypatch.setattr(client_mod.httpx, "AsyncClient", FakeAsyncClient)
+    client = client_mod.PlaneUnifiedMcpClient("http://plane.test/api/mcp/", "pum_token")
+
+    with pytest.raises(client_mod.PlaneMcpError) as exc:
+        await client._rpc("tools/list")
+
+    assert exc.value.error["code"] == "plane_token_invalid"
 
 
 def _async(value):
@@ -258,6 +415,46 @@ def test_prompt_renderer_injects_plane_user_identity():
 
 def test_prompt_renderer_empty_returns_empty():
     assert context_mod.render_plane_runtime_prompt({}) == ""
+
+
+def test_prompt_renderer_injects_data_rules_only_for_enabled_interactive_sessions(monkeypatch):
+    """数据纪律：开关开且会话拿到数据工具才注入；默认关闭、系统判定与无数据工具的会话都不注入。"""
+    runtime = {
+        "plane_mcp": {
+            "url": "http://plane.test/api/mcp/",
+            "allowed_tools": ["plane_get_workspace_tree", "plane_get_data_asset"],
+        }
+    }
+    # 默认关闭：与引入前的渲染结果一致
+    assert context_mod.render_plane_runtime_prompt(runtime) == ""
+
+    monkeypatch.setattr(context_mod, "plane_config", SimpleNamespace(plane_data_agent_enabled=True))
+    rendered = context_mod.render_plane_runtime_prompt(runtime)
+    assert "# Plane Data Analysis Rules" in rendered
+    assert "没有可用数据" in rendered
+    # 会话没有提案工具：不诱导模型去调一个并不存在的写工具
+    assert "plane_prepare_research_operation" not in rendered
+
+    with_proposal = {
+        "plane_mcp": {
+            **runtime["plane_mcp"],
+            "allowed_tools": [*runtime["plane_mcp"]["allowed_tools"], "plane_prepare_research_operation"],
+        }
+    }
+    assert "写操作走提案" in context_mod.render_plane_runtime_prompt(with_proposal)
+
+    # 没有数据工具的会话不注入
+    assert context_mod.render_plane_runtime_prompt({"plane_mcp": {"allowed_tools": ["plane_list_tasks"]}}) == ""
+    # 系统判定只读、无人应答：不注入交互式数据纪律
+    system = {
+        "research_context": {
+            "subject": {"scope_kind": "SYSTEM_AUTOMATION"},
+            "target": {"type": "RESEARCH_CHAIN_NODE", "workspace_slug": "ws"},
+            "policy": {"allowed_tools": ["list_research_node_tasks"]},
+        },
+        "plane_mcp": {"allowed_tools": ["plane_get_workspace_tree"]},
+    }
+    assert "Data Analysis Rules" not in context_mod.render_plane_runtime_prompt(system)
 
 
 def test_prompt_renderer_limits_system_automation_to_target_and_tools():

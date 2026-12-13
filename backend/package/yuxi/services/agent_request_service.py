@@ -326,7 +326,12 @@ async def _persist_request(
             model_spec if isinstance(model_spec, str) and model_spec.strip() else conversation_model_spec
         )
         resolved_model_spec, resolved_tool_approval_mode = await resolve_agent_run_config(
-            requested_model_spec, tool_approval_mode, agent_item, agent_backend, db
+            requested_model_spec,
+            tool_approval_mode,
+            agent_item,
+            agent_backend,
+            db,
+            str(current_user.uid),
         )
         input_payload = {
             "model_spec": resolved_model_spec,

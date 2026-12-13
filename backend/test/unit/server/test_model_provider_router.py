@@ -15,6 +15,13 @@ def test_model_provider_payload_accepts_boolean_uid_header_values(value):
     assert ModelProviderPayload(include_user_uid=value).include_user_uid is value
 
 
+def test_model_provider_payload_accepts_only_known_visibility_values():
+    assert ModelProviderPayload(visibility="private").visibility == "private"
+    assert ModelProviderPayload(visibility="global").visibility == "global"
+    with pytest.raises(ValueError):
+        ModelProviderPayload(visibility="other")
+
+
 def test_model_provider_payload_accepts_embedding_and_rerank_urls():
     payload = ModelProviderPayload(
         provider_id="mixed-provider",
@@ -41,12 +48,14 @@ async def test_update_provider_commits_before_refreshing_cache(monkeypatch):
 
     class User:
         username = "admin"
+        uid = "admin-uid"
+        role = "admin"
 
     class Provider:
         def to_dict(self):
             return {"provider_id": "alibaba"}
 
-    async def fake_update_provider_config(db, provider_id, data, username):
+    async def fake_update_provider_config(db, provider_id, data, username, **kwargs):
         calls.append("update")
         return Provider()
 
