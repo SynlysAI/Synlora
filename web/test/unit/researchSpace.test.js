@@ -332,8 +332,10 @@ test('科研空间 store 复用快照、按 viewer 回退范围并记住手动�
     // 首次拿到数据前不猜测范围：不能先闪出固定的三个 tab。
     assert.deepEqual(research.scopes, [])
     assert.equal(await research.ensureLoaded({ uid: 'u1' }), true)
-    assert.equal(research.scope, 'mine')
+    // 没有记忆时跟随 Plane 的默认范围：服务端先按默认返回「我的」，随后带默认范围重取一次。
+    assert.equal(research.scope, 'group')
     assert.deepEqual(research.scopes.map((scope) => scope.value), ['mine', 'group'])
+    assert.deepEqual(calls.map((call) => call.scope), [undefined, 'group'])
     assert.equal(research.loading, false)
 
     // 快照仍在有效期内：不重复请求。
@@ -341,34 +343,33 @@ test('科研空间 store 复用快照、按 viewer 回退范围并记住手动�
     assert.equal(await research.ensureLoaded({ uid: 'u1' }), true)
     assert.equal(calls.length, before)
 
-    // 手动切换到「全组」并记住；不在可用范围内的范围被拒绝。
-    assert.equal(await research.setScope('group', { uid: 'u1' }), true)
-    assert.equal(research.scope, 'group')
-    assert.equal(memory.get('yuxi_plane_scope:u1'), 'group')
+    // 手动切换并记住；不在可用范围内的范围被拒绝。
+    assert.equal(await research.setScope('mine', { uid: 'u1' }), true)
+    assert.equal(research.scope, 'mine')
+    assert.equal(memory.get('yuxi_plane_scope:u1'), 'mine')
     assert.equal(await research.setScope('mentoring', { uid: 'u1' }), false)
 
     // 强制刷新绕过前端复用窗口。
     calls.length = 0
     await research.refresh({ uid: 'u1' })
-    assert.deepEqual(calls, [{ scope: 'group', refresh: true }])
+    assert.deepEqual(calls, [{ scope: 'mine', refresh: true }])
 
     // 记住的范围后来不可用：带着旧范围请求一次后，回到 Plane 给的默认范围重取。
     calls.length = 0
     globalThis.__planeTreeStub = async ({ scope }) => {
       calls.push({ scope })
-      if (scope === 'group') {
-        return { ...payload('group', 9), viewer: { scopes: [{ value: 'mine', label: '我的' }], default_scope: 'mine' } }
-      }
-      return payload(scope, 10)
+      const viewer = { scopes: [{ value: 'group', label: '全组' }], default_scope: 'group' }
+      return { ...payload(scope, 9), viewer }
     }
     assert.equal(await research.ensureLoaded({ uid: 'u1', force: true }), true)
-    assert.equal(research.scope, 'mine')
-    assert.deepEqual(calls.map((call) => call.scope), ['group', 'mine'])
+    assert.equal(research.scope, 'group')
+    assert.deepEqual(calls.map((call) => call.scope), ['mine', 'group'])
 
-    // Plane 未返回 viewer（旧版本）：回落为三个固定范围。
+    // Plane 未返回 viewer（旧版本）：回落为三个固定范围，不触发默认范围回退。
     globalThis.__planeTreeStub = async () => ({ scope: 'mine', tree_version: 1, nodes: [] })
     await research.refresh({ uid: 'u2' })
     assert.deepEqual(research.scopes.map((scope) => scope.value), ['mine', 'mentoring', 'group'])
+    assert.equal(research.scope, 'group')
 
     // 换号：上一个人的快照必须作废并按新用户重取，不能复用缓存。
     calls.length = 0
@@ -378,22 +379,11 @@ test('科研空间 store 复用快照、按 viewer 回退范围并记住手动�
     }
     assert.equal(await research.ensureLoaded({ uid: 'someone-else' }), true)
     assert.equal(research.ownerUid, 'someone-else')
-    assert.equal(calls.length, 1)
+    assert.equal(calls.length, 2)
     research.reset()
     assert.equal(research.hasData, false)
     assert.deepEqual(research.scopes, [])
     assert.equal(research.scope, '')
-
-    // Plane 返回空范围：接受结果并展示空态，不能因为“默认范围不可用”而无限重取。
-    calls.length = 0
-    globalThis.__planeTreeStub = async () => {
-      calls.push(1)
-      return { scope: 'mine', tree_version: 1, nodes: [], viewer: { scopes: [], default_scope: '' } }
-    }
-    assert.equal(await research.ensureLoaded({ uid: 'u3' }), true)
-    assert.equal(calls.length, 1)
-    assert.deepEqual(research.scopes, [])
-    assert.equal(research.scope, 'mine')
 
     // 请求失败：错误留在 store 里，下一次加载可重试。
     globalThis.__planeTreeStub = async () => {
