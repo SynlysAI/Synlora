@@ -99,3 +99,13 @@ Plane 发起的会话不装配；后者沿用 MCP 数据工具，提示词只按
 - 独立 Reviewer 提交前审查了两个仓库的完整 diff；其指出的换号复用快照、共享范围的空 tab、工作区树内按钮无
   监听、课题目录工具抛异常、引用规则与授权工具不一致、旧引用无解析路径、实验附件未按记录 ACL 过滤均已修复
   并补了负向测试。
+- 测试环境联调（10.26.15.92，2026-12-13，Synlora 0.15.0 / Plane 11.76.0）：`/api/system/config` 返回
+  `plane_data_reference_enabled=true`、`plane_web_url` 与树开关；`GET /api/v1/plane/research-space` 透传
+  `viewer`（管理员为「我的 / 全组」，默认全组）。浏览器验收：首次进入落在默认范围、范围 tab 按角色显示、
+  空会话可打开科研空间、树内「带入对话」预填引用。端到端：在原生对话里引用一份 AI 可读 PDF 并提问，回答
+  给出了论文标题、作者与 DOI；Plane 数据访问台账新增一行 `source_type=SYNLORA_SERVICE`、`content_state=readable`，
+  并写入 `synlora.data.read` 审计事件。
+- 线上验收发现并已修复：首次进入时直接采用了服务端按默认参数返回的范围，`viewer.default_scope` 没有生效；
+  现在没有记忆范围时会按默认范围重取一次（提交 2455e100）。
+- Not run：Plane 新增的响应式质量门禁（`scripts/qa/gates.sh`）在测试环境缺少会话密钥文件，部署时以
+  `--skip-qa` 跳过；多工作区、按学生/课题组分组、树懒加载不在本次范围。
