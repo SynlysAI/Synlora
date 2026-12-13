@@ -4,6 +4,10 @@
 类型：feature
 Owner：backend/package/yuxi/services/plane_research_space_service.py
 
+> 范围 tab、树的展示编组与引用方式由
+> [`2026-12-13-research-space-ia-and-native-reference.md`](./2026-12-13-research-space-ia-and-native-reference.md)
+> 取代；本文的常驻入口、服务凭证路径与线程级兼容仍然有效。
+
 ## 问题
 
 既有「科研空间」树是线程级入口：后端从会话 metadata 读取 `plane_mcp` 与 60/90 分钟短期 MCP
