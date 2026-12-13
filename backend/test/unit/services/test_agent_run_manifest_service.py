@@ -286,6 +286,56 @@ async def test_manifest_uses_prepared_context_and_persisted_overrides(monkeypatc
     )
     assert changed.manifest["config_digest"] != first_digest
     assert result.context.system_prompt == f"{expected_prompt}\n\nworkspace policy"
+    # 默认未开启科研空间引用开关：任何运行类型都不声明引用工具。
+    assert getattr(result.context, "plane_reference_tools", False) is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("run_type,attached", [("chat", True), ("subagent", False)])
+async def test_execution_attaches_plane_reference_tools_only_for_bound_main_runs(monkeypatch, run_type, attached):
+    """原生对话的引用工具按运行类型装配：已绑定的主运行打开，子智能体不打开。"""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from yuxi.agents.buildin.subagent.context import SubAgentContext
+    from yuxi.services import agent_run_manifest_service as service
+    from yuxi.services import plane_data_reference_service
+
+    agent = SimpleNamespace(backend_id="backend", config_json={"context": {}})
+    monkeypatch.setattr(
+        service, "AgentRepository", lambda db: SimpleNamespace(get_visible_by_slug=AsyncMock(return_value=agent))
+    )
+    monkeypatch.setattr(service, "get_agent_backend", lambda name: SimpleNamespace(context_schema=SubAgentContext))
+
+    async def prepare(context):
+        context._runtime_prepared = True
+        context._skill_runtime_snapshot = {"preloaded_skills": []}
+        return context
+
+    monkeypatch.setattr(service, "prepare_agent_runtime_context", prepare)
+
+    async def bound(_db, _user):
+        return True
+
+    monkeypatch.setattr(plane_data_reference_service, "resolve_plane_reference_access", bound)
+    run = SimpleNamespace(
+        id="run",
+        request_id="request",
+        agent_slug="agent",
+        run_type=run_type,
+        runtime_scope_id="root",
+        conversation_thread_id="thread",
+        input_payload={"runtime": {"parent_thread_id": "parent"}},
+    )
+
+    result = await service.prepare_run_execution(
+        run=run,
+        user=SimpleNamespace(uid="user"),
+        db=object(),
+        workdir_binding=SimpleNamespace(workdir_path="projects/project"),
+        worker_id="owner",
+    )
+
+    assert getattr(result.context, "plane_reference_tools", False) is attached
 
 
 @pytest.mark.asyncio
