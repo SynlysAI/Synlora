@@ -62,3 +62,21 @@ def test_serialize_system_config_includes_field_metadata():
 
     assert result["default_model"] == "test-provider:latest"
     assert result["_config_items"]["default_model"]["type"] == "model"
+
+
+def test_serialize_system_config_exposes_research_space_switches(monkeypatch):
+    """前端据这两个只读开关决定入口与引用动作；Web 地址只暴露源，不含任何路径或凭证。"""
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(
+        system_router,
+        "plane_config",
+        SimpleNamespace(plane_workspace_tree_enabled=True, plane_data_reference_enabled=True),
+    )
+    monkeypatch.setattr(system_router, "plane_web_base_url", lambda: "http://plane.test:3300")
+
+    result = system_router._serialize_system_config({})
+
+    assert result["plane_workspace_tree_enabled"] is True
+    assert result["plane_data_reference_enabled"] is True
+    assert result["plane_web_url"] == "http://plane.test:3300"

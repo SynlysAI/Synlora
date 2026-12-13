@@ -72,6 +72,10 @@ def build_prompt_with_context(context):
         plane_prompt = render_plane_runtime_prompt(plane_runtime)
         if plane_prompt:
             system_prompt = f"{system_prompt}\n\n{plane_prompt}"
+    if getattr(context, "plane_reference_tools", False):
+        from yuxi.services.plane_data_reference_service import REFERENCE_RULES
+
+        system_prompt = f"{system_prompt}\n\n{REFERENCE_RULES}"
     return system_prompt.strip()
 
 

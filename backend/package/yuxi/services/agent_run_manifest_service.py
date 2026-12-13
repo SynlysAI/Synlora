@@ -173,6 +173,11 @@ async def prepare_run_execution(
     plane_runtime = dict(getattr(run, "origin_metadata", None) or {}).get("plane") or None
     if plane_runtime:
         context.plane_runtime = plane_runtime
+    elif run.run_type != "subagent":
+        from yuxi.services.plane_data_reference_service import resolve_plane_reference_access
+
+        # 原生对话的科研空间引用工具：开关与 Plane 绑定在每次运行时重新判定。
+        context.plane_reference_tools = await resolve_plane_reference_access(db, user)
     if run.run_type == "subagent":
         parent_thread_id = str((payload.get("runtime") or {}).get("parent_thread_id") or "").strip()
         if not parent_thread_id:

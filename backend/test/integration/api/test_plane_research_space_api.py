@@ -34,6 +34,11 @@ async def test_research_space_returns_tree_for_logged_in_user(monkeypatch):
                 "scope": "mine",
                 "stale": False,
                 "workspace": {"id": "w1", "slug": "public", "name": "公共工作区"},
+                # Plane 给出的范围块必须原样到达前端：范围 tab 不在别处重新推断角色。
+                "viewer": {
+                    "scopes": [{"value": "mine", "label": "我的"}, {"value": "group", "label": "全组"}],
+                    "default_scope": "group",
+                },
                 "nodes": [],
             }
         ),
@@ -44,6 +49,10 @@ async def test_research_space_returns_tree_for_logged_in_user(monkeypatch):
 
     assert response.status_code == 200, response.content
     assert response.json()["workspace"]["slug"] == "public"
+    assert response.json()["viewer"] == {
+        "scopes": [{"value": "mine", "label": "我的"}, {"value": "group", "label": "全组"}],
+        "default_scope": "group",
+    }
 
 
 @pytest.mark.usefixtures("clear_overrides")

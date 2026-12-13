@@ -101,6 +101,10 @@ class ChatbotAgent(BaseAgent):
             await sync_agent_context_skills(context)
             backend = create_agent_composite_backend(context)
             tools = await resolve_configured_runtime_tools(context)
+            if getattr(context, "plane_reference_tools", False):
+                from yuxi.services.plane_data_reference_service import build_plane_reference_tools
+
+                tools = [*tools, *build_plane_reference_tools(context.uid)]
             middlewares = await _build_middlewares(context, backend)
         graph = create_agent(
             model=load_chat_model(

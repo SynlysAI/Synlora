@@ -114,7 +114,10 @@ async def _call_plane(
             payload = response.json()
         except ValueError:
             payload = {}
-        latest = payload.get("latest_tree_version") if isinstance(payload, dict) else None
+        # Plane 把最新版本放在 `details` 里（统一错误信封）；顶层写法仅作兼容。
+        payload = payload if isinstance(payload, dict) else {}
+        details = payload.get("details")
+        latest = (details if isinstance(details, dict) else payload).get("latest_tree_version")
         return None, True, int(latest) if isinstance(latest, int) else None
     if response.status_code >= 400:
         logger.warning(

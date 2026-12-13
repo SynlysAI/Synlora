@@ -131,9 +131,7 @@ async def test_returns_tree_with_workspace_summary_and_cache(monkeypatch):
     responses = [FakeResponse(200, {"data": _tree()})]
     redis, client = _install(monkeypatch, links=[_link()], responses=responses)
 
-    result = await service.get_research_space_tree(
-        object(), user=SimpleNamespace(id=1, uid="u1"), scope="group"
-    )
+    result = await service.get_research_space_tree(object(), user=SimpleNamespace(id=1, uid="u1"), scope="group")
 
     assert result["tree_version"] == 7
     assert result["scope"] == "group"
@@ -148,17 +146,18 @@ async def test_returns_tree_with_workspace_summary_and_cache(monkeypatch):
 @pytest.mark.asyncio
 async def test_stale_version_retries_latest(monkeypatch):
     responses = [
-        FakeResponse(409, {"error_code": "research_workspace_tree_stale", "latest_tree_version": 9}),
+        # 与 Plane 的真实信封一致：最新版本在 details 里，不在顶层。
+        FakeResponse(409, {"error_code": "research_workspace_tree_stale", "details": {"latest_tree_version": 9}}),
         FakeResponse(200, {"data": _tree(version=9)}),
     ]
-    _install(monkeypatch, links=[_link()], responses=responses)
+    _, client = _install(monkeypatch, links=[_link()], responses=responses)
 
-    result = await service.get_research_space_tree(
-        object(), user=SimpleNamespace(id=1, uid="u1"), tree_version=1
-    )
+    result = await service.get_research_space_tree(object(), user=SimpleNamespace(id=1, uid="u1"), tree_version=1)
 
     assert result["tree_version"] == 9
     assert result["stale"] is True
+    # 重试直接带上 Plane 给的最新版本，而不是再发一次无版本请求。
+    assert client.calls[1]["params"] == {"scope": "mine", "tree_version": 9, "depth": 3}
 
 
 @pytest.mark.asyncio
