@@ -1,6 +1,6 @@
 <template>
   <aside class="workspace-sidebar">
-    <div class="sidebar-actions">
+    <div v-if="activeKey !== 'research'" class="sidebar-actions">
       <div ref="uploadActionMenuRef" class="file-action-dropdown">
         <button
           type="button"
@@ -52,7 +52,7 @@
         :class="{ active: activeKey === 'research' }"
         @click="$emit('select-research')"
       >
-        <FolderTree :size="16" />
+        <FlaskConical :size="16" />
         <span>科研空间</span>
       </button>
     </section>
@@ -60,37 +60,43 @@
     <section class="sidebar-section">
       <button
         type="button"
-        class="workspace-nav-item"
-        :class="{ active: activeKey === 'personal' && !isQuickAccessPath(currentPath) }"
-        @click="$emit('select-personal')"
+        class="workspace-nav-item workspace-nav-group"
+        :aria-expanded="personalExpanded"
+        @click="togglePersonalSpace"
       >
-        <FileTypeIcon is-dir folder-variant="personal" :size="16" />
-        <span>个人文件</span>
+        <CircleUserRound :size="16" />
+        <span>个人空间</span>
+        <ChevronDown :size="14" class="group-chevron" :class="{ 'is-open': personalExpanded }" />
       </button>
-    </section>
-
-    <section class="sidebar-section">
-      <div class="section-title">快速访问</div>
-      <button
-        type="button"
-        class="workspace-nav-item secondary"
-        :class="{ active: activeKey === 'personal' && isSamePath(currentPath, agentsPath) }"
-        @click="$emit('select-path', agentsPath)"
-      >
-        <FileTypeIcon is-dir :size="16" />
-        <span>智能体文件</span>
-      </button>
-      <button
-        type="button"
-        class="workspace-nav-item secondary"
-        :class="{
-          active: activeKey === 'personal' && isSamePath(currentPath, savedArtifactsPath)
-        }"
-        @click="$emit('select-path', savedArtifactsPath)"
-      >
-        <FileTypeIcon is-dir :size="16" />
-        <span>保存的产物</span>
-      </button>
+      <template v-if="personalExpanded">
+        <button
+          type="button"
+          class="workspace-nav-item secondary"
+          :class="{ active: activeKey === 'personal' && isPersonalRoot }"
+          @click="$emit('select-personal')"
+        >
+          <Folder :size="16" />
+          <span>全部文件</span>
+        </button>
+        <button
+          type="button"
+          class="workspace-nav-item secondary"
+          :class="{ active: activeKey === 'personal' && isSameOrChildPath(currentPath, agentsPath) }"
+          @click="$emit('select-path', agentsPath)"
+        >
+          <Bot :size="16" />
+          <span>智能体文件</span>
+        </button>
+        <button
+          type="button"
+          class="workspace-nav-item secondary"
+          :class="{ active: activeKey === 'personal' && isSameOrChildPath(currentPath, savedArtifactsPath) }"
+          @click="$emit('select-path', savedArtifactsPath)"
+        >
+          <FileOutput :size="16" />
+          <span>保存的产物</span>
+        </button>
+      </template>
     </section>
 
     <section v-if="myDatabases.length" class="sidebar-section">
@@ -134,7 +140,7 @@
 
 <script setup>
 import { computed, ref } from 'vue'
-import { ChevronDown, FolderPlus, FolderTree, Loader2, Upload } from '@lucide/vue'
+import { Bot, ChevronDown, CircleUserRound, FileOutput, FlaskConical, Folder, FolderPlus, Loader2, Upload } from '@lucide/vue'
 import FileTypeIcon from '@/components/common/FileTypeIcon.vue'
 import { useOutsidePointerdown } from '@/composables/useOutsidePointerdown'
 
@@ -148,9 +154,6 @@ const isSameOrChildPath = (path, targetPath) => {
   const target = normalizePath(targetPath)
   return current === target || current.startsWith(`${target}/`)
 }
-const isSamePath = (path, targetPath) => normalizePath(path) === normalizePath(targetPath)
-const isQuickAccessPath = (path) =>
-  quickAccessPaths.some((targetPath) => isSameOrChildPath(path, targetPath))
 
 const props = defineProps({
   activeKey: { type: String, default: 'personal' },
@@ -173,6 +176,16 @@ const emit = defineEmits([
 
 const uploadActionMenuOpen = ref(false)
 const uploadActionMenuRef = ref(null)
+const personalExpanded = ref(true)
+
+// 「全部文件」在个人空间的根目录与其子目录（智能体文件、保存的产物之外）下保持高亮。
+const isPersonalRoot = computed(
+  () => !quickAccessPaths.some((target) => isSameOrChildPath(props.currentPath, target))
+)
+
+const togglePersonalSpace = () => {
+  personalExpanded.value = !personalExpanded.value
+}
 
 const toggleUploadActionMenu = () => {
   if (props.disabled || props.uploading) return
@@ -350,6 +363,23 @@ const sharedDatabases = computed(() =>
 .sidebar-section {
   display: flex;
   flex-direction: column;
+}
+
+.workspace-nav-group {
+  .group-chevron {
+    flex: 0 0 auto;
+    margin-left: auto;
+    color: var(--gray-500);
+    transition: transform 0.15s ease;
+
+    &.is-open {
+      transform: rotate(180deg);
+    }
+  }
+}
+
+.workspace-nav-group + .workspace-nav-item.secondary {
+  margin-top: 1px;
 }
 
 .section-title {
