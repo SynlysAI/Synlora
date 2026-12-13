@@ -71,7 +71,7 @@ export const useResearchSpaceStore = defineStore('researchSpace', () => {
     ownerUid.value = ''
   }
 
-  const load = async ({ uid = '', force = false, target = '' }) => {
+  const load = async ({ uid = '', force = false, target = '', allowFallback = true }) => {
     const current = ++generation
     loading.value = true
     error.value = ''
@@ -85,12 +85,17 @@ export const useResearchSpaceStore = defineStore('researchSpace', () => {
       })
       if (current !== generation) return false
       const next = normalizeViewer(payload?.viewer)
-      const resolved = payload?.scope || target || next.default_scope
-      // 记住的范围已不可用（角色或数据变化）：回到 Plane 给的默认范围重取一次。
-      // 没有任何可用范围时直接接受结果（展示空态），否则会无限重取。
+      // 服务端没收到范围时按默认范围返回；带上范围时以返回值为准。
+      const resolved = target || payload?.scope || next.default_scope
       const offered = Array.isArray(payload?.viewer?.scopes) ? next.scopes : null
-      if (offered?.length > 0 && !offered.some((item) => item.value === resolved)) {
-        return await load({ uid, force: true, target: next.default_scope })
+      // 首次进入没有偏好：跟随 Plane 给的默认范围。记住的范围已不可用（角色或数据变化）时，
+      // 同样回到默认范围。只回退一次，避免服务端忽略范围参数时无限重取。
+      let preferred = target || next.default_scope || resolved
+      if (offered?.length > 0 && !offered.some((item) => item.value === preferred)) {
+        preferred = next.default_scope
+      }
+      if (allowFallback && preferred !== resolved) {
+        return await load({ uid, force: true, target: preferred, allowFallback: false })
       }
       raw.value = payload || null
       scope.value = resolved
