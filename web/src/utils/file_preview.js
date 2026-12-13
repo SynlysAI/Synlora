@@ -155,6 +155,15 @@ export const getPreviewTypeByContentType = (contentType) => {
   return 'unsupported'
 }
 
+const readPreviewFileName = (response) => {
+  const raw = response?.headers?.get?.('x-yuxi-preview-filename') || ''
+  try {
+    return decodeURIComponent(raw)
+  } catch {
+    return raw
+  }
+}
+
 export const normalizePreviewResponse = async (response, baseFile = {}) => {
   const contentType = response?.headers?.get?.('content-type') || ''
 
@@ -175,7 +184,8 @@ export const normalizePreviewResponse = async (response, baseFile = {}) => {
       previewType,
       supported: payload.supported !== false,
       message: payload.message || '',
-      previewUrl: ''
+      previewUrl: '',
+      previewFileName: payload.filename || readPreviewFileName(response)
     }
   }
 
@@ -194,7 +204,8 @@ export const normalizePreviewResponse = async (response, baseFile = {}) => {
       previewType: textPreviewType,
       supported: true,
       message: '',
-      previewUrl: ''
+      previewUrl: '',
+      previewFileName: readPreviewFileName(response)
     }
   }
 
@@ -215,6 +226,7 @@ export const normalizePreviewResponse = async (response, baseFile = {}) => {
     previewType,
     supported: previewType !== 'unsupported',
     message: previewType === 'unsupported' ? '当前文件暂不支持预览，请下载后查看' : '',
-    previewUrl
+    previewUrl,
+    previewFileName: readPreviewFileName(response)
   }
 }

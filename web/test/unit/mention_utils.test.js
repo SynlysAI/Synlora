@@ -52,3 +52,14 @@ test('没有 chip 边界时仍按文本 mention 解析删除', () => {
     end: mentionEnd
   })
 })
+
+test('科研空间引用使用 rawInsert 原文，而不是 @ token', () => {
+  const { mentionInsertText } = mentionUtils
+
+  assert.equal(
+    mentionInsertText({ rawInsert: '[数据: XRD.csv | node=asset:1]' }),
+    '[数据: XRD.csv | node=asset:1] '
+  )
+  assert.equal(mentionInsertText({ type: 'knowledge', value: 'kb1' }), '@knowledge:kb1 ')
+  assert.equal(mentionInsertText(null), '')
+})

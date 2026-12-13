@@ -179,6 +179,8 @@
             :uid="userStore.uid"
             compact
             @quote-node="(node) => emit('select-plane-node', node)"
+            @quote-nodes="(nodes) => emit('select-plane-nodes', nodes)"
+            @preview-node="openPlanePreview"
           />
         </div>
       </div>
@@ -235,6 +237,11 @@
       :file-placeholder="fileSearchPlaceholder"
       @select-file="handleSearchSelect"
     />
+    <PlaneNodePreviewModal
+      :open="Boolean(planePreviewNode)"
+      :node="planePreviewNode"
+      @close="planePreviewNode = null"
+    />
   </div>
 </template>
 
@@ -266,6 +273,7 @@ import FileTreeComponent from '@/components/FileTreeComponent.vue'
 import AgentFilePreview from '@/components/AgentFilePreview.vue'
 import GlobalSearchModal from '@/components/GlobalSearchModal.vue'
 import PlaneTreeComponent from '@/components/PlaneTreeComponent.vue'
+import PlaneNodePreviewModal from '@/components/workspace/PlaneNodePreviewModal.vue'
 import FileTypeIcon from '@/components/common/FileTypeIcon.vue'
 import FallbackAvatar from '@/components/common/FallbackAvatar.vue'
 import SubagentThreadView from '@/components/SubagentThreadView.vue'
@@ -366,12 +374,18 @@ const emit = defineEmits([
   'toggle-maximize',
   'activate-section',
   'close-section',
-  'select-plane-node'
+  'select-plane-node',
+  'select-plane-nodes'
 ])
 const currentFile = ref(null)
 const currentFilePath = ref('')
 const loadingFiles = ref(false)
 const filesystemError = ref('')
+const planePreviewNode = ref(null)
+
+const openPlanePreview = (node) => {
+  if (node) planePreviewNode.value = node
+}
 
 const dynamicTreeData = ref([])
 const selectedKeys = ref([])
@@ -1140,6 +1154,13 @@ watch(activeTreeScope, (scope) => {
     void loadPlaneTree()
   }
 })
+
+watch(
+  () => props.visible,
+  (visible) => {
+    if (!visible) planePreviewNode.value = null
+  }
+)
 
 watch(
   planeTreeAvailable,

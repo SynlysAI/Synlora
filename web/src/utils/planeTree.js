@@ -368,6 +368,69 @@ export function planeNodeMention(node) {
   return formatPlaneDataMention(node) || formatPlaneScopeMention(node)
 }
 
+/** 可预览的树节点：除外部链接外的数据节点。 */
+export function isPlanePreviewableNode(node) {
+  return isPlaneAssetNode(node) && typeOf(node) !== 'EXTERNAL_ASSET'
+}
+
+/**
+ * 把扁平树节点编成 @ 弹窗可用的引用项。
+ * @param {Array<Object>} nodes Plane 返回的 nodes
+ * @returns {Array<Object>} `{ raw, label, kind, type, description, nodeId }`
+ */
+export function buildPlaneMentionItems(nodes) {
+  const list = Array.isArray(nodes) ? nodes : []
+  const byId = new Map()
+  for (const node of list) {
+    if (node?.node_id) byId.set(String(node.node_id), node)
+  }
+  const chainOf = (node) => {
+    if (typeOf(node) === 'CHAIN') return node
+    return byId.get(String(node?.parent_id || '')) || null
+  }
+  const stageOf = (node) => {
+    const stageId = String(node?.data?.stage_id || '')
+    return stageId
+      ? list.find((item) => typeOf(item) === 'STAGE' && String(item?.plane_object?.id || '') === stageId)
+      : null
+  }
+  const priority = { CHAIN: 0, STAGE: 1 }
+  const items = []
+  for (const node of list) {
+    const raw = planeNodeMention(node)
+    if (!raw) continue
+    const type = typeOf(node)
+    const kind = type === 'CHAIN' ? 'chain' : type === 'STAGE' ? 'stage' : 'data'
+    const chain = chainOf(node)
+    const stage = stageOf(node)
+    let description = PLANE_NODE_TYPE_LABELS[type] || '节点'
+    if (kind === 'chain') {
+      const owner = String(node?.data?.owner_name || '').trim()
+      if (owner) description = `课题 · ${owner}`
+    } else if (kind === 'stage') {
+      const chainLabel = chain ? planeNodeTitle(chain) : ''
+      if (chainLabel) description = `阶段 · ${chainLabel}`
+    } else {
+      const stageLabel = stage ? planeNodeTitle(stage) : ''
+      const chainLabel = chain ? planeNodeTitle(chain) : ''
+      if (stageLabel) description = `${PLANE_NODE_TYPE_LABELS[type] || '数据'} · ${stageLabel}`
+      else if (chainLabel) description = `${PLANE_NODE_TYPE_LABELS[type] || '数据'} · ${chainLabel}`
+    }
+    items.push({
+      raw,
+      label: planeNodeTitle(node),
+      kind,
+      type,
+      description,
+      nodeId: String(node.node_id)
+    })
+  }
+  return items.sort((left, right) => {
+    const rank = (priority[left.type] ?? 2) - (priority[right.type] ?? 2)
+    return rank || left.label.localeCompare(right.label, 'zh-CN')
+  })
+}
+
 const REFERENCE_PATTERN = /\[(数据|课题|阶段): ([^\]\n]{0,600})\]/g
 const REFERENCE_KEYS = new Set(['node', 'asset_id', 'version', 'chain', 'stage'])
 

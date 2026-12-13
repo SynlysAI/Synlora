@@ -47,5 +47,19 @@ export const planeApi = {
         depth,
         refresh: refresh ? 'true' : undefined
       })
+    ),
+  /**
+   * 读取一个 Plane 数据节点的预览内容（二进制或 JSON 文本）。
+   * @param {Object} params
+   * @param {string} params.nodeId
+   * @param {number} [params.version]
+   * @returns {Promise<Response>} 原始 Response，供 normalizePreviewResponse 解析
+   */
+  getDataNodePreview: async ({ nodeId, version }) =>
+    apiGet(
+      withQuery(`/api/v1/plane/data-nodes/${encodeURIComponent(nodeId)}/preview`, { version }),
+      {},
+      true,
+      'blob'
     )
 }

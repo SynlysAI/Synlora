@@ -92,6 +92,22 @@ test('normalizePreviewResponse 不支持格式时标记 status 为 unsupported',
   assert.equal(parsed.supported, false)
 })
 
+test('normalizePreviewResponse 解析 X-Yuxi-Preview-Filename 作为真实文件名', async () => {
+  const jsonResponse = new Response(
+    JSON.stringify({ content: 'a,b\n1,2\n', preview_type: 'text', supported: true }),
+    {
+      headers: {
+        'content-type': 'application/json',
+        'x-yuxi-preview-filename': encodeURIComponent('论文 摘要.pdf')
+      }
+    }
+  )
+
+  const parsed = await normalizePreviewResponse(jsonResponse, { path: 'node-label' })
+
+  assert.equal(parsed.previewFileName, '论文 摘要.pdf')
+})
+
 test('状态面板保留 cancelled 待办的已取消语义', () => {
   const source = readFileSync(
     new URL('../../src/components/AgentChatComponent.vue', import.meta.url),

@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi.responses import JSONResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from server.utils.auth_middleware import get_current_user, get_db
+from yuxi.services.plane_data_reference_service import (
+    PlaneDataReferenceError,
+    read_data_node_preview,
+)
 from yuxi.services.plane_research_space_service import get_research_space_tree
 from yuxi.services.plane_workspace_tree_service import PlaneWorkspaceTreeError, get_workspace_tree
 from yuxi.storage.postgres.models_business import User
@@ -41,6 +46,39 @@ async def read_workspace_tree(
             exc.status_code,
             detail={"code": exc.code, "message": exc.message, **exc.details},
         ) from exc
+
+
+@plane_workspace.get("/data-nodes/{node_id}/preview", response_model=None)
+async def preview_data_node(
+    node_id: str,
+    version: int | None = Query(None, ge=1),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> Response | dict:
+    """读取 Plane 数据节点原件并渲染为预览。"""
+    if user is None:
+        raise HTTPException(401, "请登录后再访问")
+    try:
+        result = await read_data_node_preview(db, user, node_id=node_id, version=version)
+    except PlaneDataReferenceError as exc:
+        raise HTTPException(
+            exc.status_code,
+            detail={"code": exc.code, "message": exc.message},
+        ) from exc
+    if isinstance(result, dict):
+        filename = str(result.pop("filename", "") or "")
+        headers = {
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        }
+        if filename:
+            from urllib.parse import quote
+
+            headers["X-Yuxi-Preview-Filename"] = quote(filename, safe="")
+        return JSONResponse(result, headers=headers)
+    result.headers["Cache-Control"] = "private, no-store"
+    result.headers["X-Content-Type-Options"] = "nosniff"
+    return result
 
 
 @plane_workspace.get("/research-space")

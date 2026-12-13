@@ -6,7 +6,13 @@
     </div>
     <div v-else class="research-space-body">
       <div class="research-space-tree">
-        <PlaneTreeComponent :uid="userStore.uid" @select-node="selectNode" @quote-node="quoteNode" />
+        <PlaneTreeComponent
+          :uid="userStore.uid"
+          @select-node="selectNode"
+          @quote-node="quoteNode"
+          @quote-nodes="quoteNodes"
+          @preview-node="openPreviewModal"
+        />
       </div>
 
       <aside class="research-space-detail">
@@ -36,6 +42,14 @@
             </a-button>
           </div>
           <p v-else class="detail-hint">{{ referenceHint }}</p>
+
+          <PlaneNodePreview
+            v-if="previewEnabled && isPlanePreviewableNode(selectedNode)"
+            :node="selectedNode"
+            :file-name="selectedNode.label"
+            class="detail-preview"
+            @expand="openPreviewModal(selectedNode)"
+          />
 
           <a-button v-if="planeUrl" size="small" class="detail-plane-link" :href="planeUrl" target="_blank">
             <template #icon><ExternalLink :size="13" /></template>
@@ -69,6 +83,11 @@
         </div>
       </aside>
     </div>
+    <PlaneNodePreviewModal
+      :open="Boolean(previewModalNode)"
+      :node="previewModalNode"
+      @close="previewModalNode = null"
+    />
   </div>
 </template>
 
@@ -78,6 +97,8 @@ import { useRoute, useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'
 import { Copy, ExternalLink, FlaskConical, MessageSquare } from '@lucide/vue'
 import PlaneTreeComponent from '@/components/PlaneTreeComponent.vue'
+import PlaneNodePreview from '@/components/workspace/PlaneNodePreview.vue'
+import PlaneNodePreviewModal from '@/components/workspace/PlaneNodePreviewModal.vue'
 import { useConfigStore } from '@/stores/config'
 import { useResearchSpaceStore } from '@/stores/researchSpace'
 import { useUserStore } from '@/stores/user'
@@ -85,6 +106,7 @@ import { copyTextToClipboard } from '@/utils/clipboard'
 import { formatFileSize } from '@/utils/file_utils'
 import {
   PLANE_NODE_TYPE_LABELS,
+  isPlanePreviewableNode,
   isPlaneAssetNode,
   planeChainUrl,
   planeNodeMention,
@@ -101,15 +123,19 @@ const researchStore = useResearchSpaceStore()
 
 const enabled = computed(() => Boolean(configStore.config?.plane_workspace_tree_enabled))
 const configReady = computed(() => Object.keys(configStore.config || {}).length > 0)
+const referenceEnabled = computed(() => Boolean(configStore.config?.plane_data_reference_enabled))
+const previewEnabled = referenceEnabled
 
 const selectedNode = ref(null)
+const previewModalNode = ref(null)
 
 const typeOf = (node) => String(node?.type || '').toUpperCase()
 const nodeTypeLabel = (node) => PLANE_NODE_TYPE_LABELS[typeOf(node)] || '节点'
 const isDataNode = computed(() => isPlaneAssetNode(selectedNode.value))
-const mention = computed(() => planeNodeMention(selectedNode.value))
+const mention = computed(() => (referenceEnabled.value ? planeNodeMention(selectedNode.value) : ''))
 
 const referenceHint = computed(() => {
+  if (!referenceEnabled.value) return '科研空间引用未启用，请联系管理员。'
   const type = typeOf(selectedNode.value)
   if (type === 'WORKSPACE') return '请选择具体课题、阶段或数据文件后带入对话。'
   if (type === 'EXPERIMENT') return '实验记录本身不是数据文件，请展开后引用其中的数据或附件。'
@@ -282,6 +308,20 @@ const quoteNode = (node) => {
   selectNode(node)
   const mention = planeNodeMention(node)
   if (mention) void router.push({ name: 'AgentComp', query: { ...route.query, prefill: mention } })
+}
+
+const quoteNodes = (nodes) => {
+  const raws = (Array.isArray(nodes) ? nodes : []).map(planeNodeMention).filter(Boolean)
+  if (!raws.length) return
+  researchStore.setPendingReferences(raws)
+  message.success(`已加入 ${raws.length} 个引用`)
+  const nextQuery = { ...route.query }
+  delete nextQuery.prefill
+  void router.push({ name: 'AgentComp', query: nextQuery })
+}
+
+const openPreviewModal = (node) => {
+  previewModalNode.value = node || selectedNode.value
 }
 
 const copyValue = async (value) => {
@@ -458,6 +498,10 @@ onMounted(() => {
   color: var(--gray-500);
   font-size: 12px;
   line-height: 1.6;
+}
+
+.detail-preview {
+  margin: 0 0 12px;
 }
 
 .detail-technical {

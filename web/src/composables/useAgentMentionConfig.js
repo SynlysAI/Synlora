@@ -49,9 +49,13 @@ export function useAgentMentionConfig({
   currentAgentState,
   currentThreadAttachments,
   configurableItems,
-  agentConfig
+  agentConfig,
+  planeNodes,
+  planeNodesStatus,
+  planeReferenceEnabled
 }) {
   const mentionConfig = computed(() => {
+    const referenceEnabled = planeReferenceEnabled?.value ?? planeReferenceEnabled ?? true
     const rawFiles = currentAgentState.value?.files || {}
     const files = []
     const seenPaths = new Set()
@@ -102,7 +106,12 @@ export function useAgentMentionConfig({
         .filter(Boolean)
     })
 
-    return { files, ...resources }
+    return {
+      files,
+      ...resources,
+      planeNodes: referenceEnabled ? planeNodes?.value || [] : [],
+      planeNodesStatus: referenceEnabled ? planeNodesStatus?.value || 'ready' : 'ready'
+    }
   })
 
   return {

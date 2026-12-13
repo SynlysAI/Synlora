@@ -4,6 +4,24 @@
 
 同一版本的多次更新按功能归并。后续修复某项功能引入的问题时，直接更新原条目，避免同一问题在多个位置重复出现。当前版本的条目优先说明用户影响、操作变化和验证边界；实现细节只保留对升级、排障或贡献有帮助的部分。
 
+## v0.16.0 (2026-12-13)
+
+### 功能
+
+- 科研空间文件预览：`/workspace` 选中数据文件后在右侧详情面板内嵌预览；对话右侧栏文件行提供预览图标并打开全屏预览。支持 PDF、图片、文本/Markdown/CSV/JSON/XML/YAML，docx/pptx/xlsx 经 LibreOffice 转 PDF；外部链接和不支持格式显示提示。
+- 新增 `GET /api/v1/plane/data-nodes/<node_id>/preview`：经 Plane 11.78.0 的原件端点读取，逐次 ACL、20 MB 上限、扩展名白名单，并写预览台账与审计。
+- 输入框 `@` 弹窗新增「科研空间」分组：可搜索课题、阶段和数据文件，选中后把引用原文插入当前光标；空查询显示前 20 项，搜索最多 50 项。仅当 `PLANE_DATA_REFERENCE_ENABLED` 与 `PLANE_WORKSPACE_TREE_ENABLED` 同时开启时显示，引用开关关闭时不暴露分组。
+- 树内新增「批量引用」：勾选多个课题/阶段/文件后一次插入全部引用；`/workspace` 跳到对话，对话右侧栏直接追加到当前输入框。
+- 一条消息里有多个引用时，提示词要求 Agent 逐个读取每个引用，不要只处理第一个。
+
+### 配置
+
+- 预览、`@` 引用和批量引用均要求 `PLANE_DATA_REFERENCE_ENABLED` 与 `PLANE_WORKSPACE_TREE_ENABLED` 同时开启；预览依赖 Plane 11.78.0 的内容端点，旧版 Plane 返回明确的升级提示。
+
+### 边界
+
+- 预览上限 20 MB；HTML/SVG/旧版 Office 不提供预览；docx/pptx/xlsx 转换失败返回 `422 plane_preview_unsupported`，其他渲染异常返回 `503 plane_preview_failed`，不再抛 500；不改消息请求模型与持久化结构，无数据库迁移。
+
 ## v0.15.0 (2026-12-13)
 
 ### 功能

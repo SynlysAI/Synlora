@@ -46,6 +46,8 @@ export const useResearchSpaceStore = defineStore('researchSpace', () => {
   const fetchedAt = ref(0)
   const ownerUid = ref('')
   const showPendingStages = ref(false)
+  // 从 /workspace 批量引用跳到对话时，用共享 store 传递多条引用，避免 URL 过长。
+  const pendingReferences = ref([])
   let generation = 0
 
   // 首次拿到数据前不猜测范围，避免先闪出固定的三个 tab 再被 Plane 的结果替换。
@@ -69,6 +71,7 @@ export const useResearchSpaceStore = defineStore('researchSpace', () => {
     stale.value = false
     fetchedAt.value = 0
     ownerUid.value = ''
+    pendingReferences.value = []
   }
 
   const load = async ({ uid = '', force = false, target = '', allowFallback = true }) => {
@@ -132,6 +135,14 @@ export const useResearchSpaceStore = defineStore('researchSpace', () => {
 
   const refresh = async ({ uid = '' } = {}) => await load({ uid, force: true, target: scope.value })
 
+  const setPendingReferences = (raws) => {
+    pendingReferences.value = Array.isArray(raws) ? raws.filter(Boolean) : []
+  }
+
+  const clearPendingReferences = () => {
+    pendingReferences.value = []
+  }
+
   return {
     scope,
     raw,
@@ -141,6 +152,7 @@ export const useResearchSpaceStore = defineStore('researchSpace', () => {
     fetchedAt,
     ownerUid,
     showPendingStages,
+    pendingReferences,
     viewer,
     scopes,
     nodes,
@@ -149,6 +161,8 @@ export const useResearchSpaceStore = defineStore('researchSpace', () => {
     ensureLoaded,
     setScope,
     refresh,
+    setPendingReferences,
+    clearPendingReferences,
     reset
   }
 })

@@ -1,7 +1,15 @@
 import { getDisplayFileName } from '@/utils/file_utils'
-import { mentionTypePrefixMap } from './mention_token.js'
+import { formatMentionToken, mentionTypePrefixMap } from './mention_token.js'
 
 export { formatMentionToken, mentionTypePrefixMap } from './mention_token.js'
+
+/** 把 mention 项变成插入编辑器的原文；`rawInsert` 用于科研空间引用等非 @ token。 */
+export const mentionInsertText = (item) => {
+  if (!item) return ''
+  if (item.rawInsert) return `${item.rawInsert} `
+  const value = item.insertValue || item.value
+  return value ? `${formatMentionToken(item.type, value)} ` : ''
+}
 
 const mentionTypePattern = Object.values(mentionTypePrefixMap).join('|')
 const mentionTokenRegex = new RegExp(

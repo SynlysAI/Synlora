@@ -94,3 +94,69 @@ test('资源 mention 按智能体选择生成，不把预加载 Skills 当成可
     await server.close()
   }
 })
+
+test('科研空间引用项和状态透传到 mentionConfig', async () => {
+  const server = await createServer({
+    server: { middlewareMode: true, hmr: false },
+    appType: 'custom'
+  })
+  try {
+    const { useAgentMentionConfig } = await server.ssrLoadModule(
+      '/src/composables/useAgentMentionConfig.js'
+    )
+    const planeNodes = ref([
+      { raw: '[课题: A | chain=c1]', label: '课题 A', kind: 'chain', description: '课题 · 王同学' }
+    ])
+    const planeNodesStatus = ref('loading')
+    const { mentionConfig } = useAgentMentionConfig({
+      currentAgentState: ref({}),
+      currentThreadAttachments: ref([]),
+      configurableItems: ref({}),
+      agentConfig: ref({}),
+      planeNodes,
+      planeNodesStatus
+    })
+
+    assert.deepEqual(mentionConfig.value.planeNodes, planeNodes.value)
+    assert.equal(mentionConfig.value.planeNodesStatus, 'loading')
+
+    planeNodesStatus.value = 'error'
+    assert.equal(mentionConfig.value.planeNodesStatus, 'error')
+  } finally {
+    await server.close()
+  }
+})
+
+test('引用开关关闭时 mentionConfig 不暴露科研空间项', async () => {
+  const server = await createServer({
+    server: { middlewareMode: true, hmr: false },
+    appType: 'custom'
+  })
+  try {
+    const { useAgentMentionConfig } = await server.ssrLoadModule(
+      '/src/composables/useAgentMentionConfig.js'
+    )
+    const planeNodes = ref([
+      { raw: '[数据: XRD.csv | node=asset:1]', label: 'XRD.csv', kind: 'data', description: '数据资产' }
+    ])
+    const planeReferenceEnabled = ref(false)
+    const { mentionConfig } = useAgentMentionConfig({
+      currentAgentState: ref({}),
+      currentThreadAttachments: ref([]),
+      configurableItems: ref({}),
+      agentConfig: ref({}),
+      planeNodes,
+      planeNodesStatus: ref('error'),
+      planeReferenceEnabled
+    })
+
+    assert.deepEqual(mentionConfig.value.planeNodes, [])
+    assert.equal(mentionConfig.value.planeNodesStatus, 'ready')
+
+    planeReferenceEnabled.value = true
+    assert.deepEqual(mentionConfig.value.planeNodes, planeNodes.value)
+    assert.equal(mentionConfig.value.planeNodesStatus, 'error')
+  } finally {
+    await server.close()
+  }
+})
