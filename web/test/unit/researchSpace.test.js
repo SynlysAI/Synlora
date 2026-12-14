@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
+import { runInNewContext } from 'node:vm'
 
 const treeUtils = await import('../../src/utils/planeTree.js')
 
@@ -466,6 +467,22 @@ test('工作区侧栏收敛为科研空间与个人空间，上传入口只在�
   assert.doesNotMatch(source, /<span>个人文件<\/span>/)
   const view = readFileSync(new URL('../../src/views/WorkspaceView.vue', import.meta.url), 'utf8')
   assert.match(view, /return '个人空间'/)
+})
+
+test('科研空间阅读区首次打开时占一半，之后恢复保存的宽度', () => {
+  const source = readFileSync(new URL('../../src/components/workspace/ResearchSpacePanel.vue', import.meta.url), 'utf8')
+  const start = source.indexOf('const DETAIL_WIDTH_KEY = ')
+  const end = source.indexOf('const detailWidthPercent = ', start)
+  let savedWidth = null
+  const readDetailWidth = runInNewContext(`${source.slice(start, end)}\nreadDetailWidth`, {
+    localStorage: { getItem: () => savedWidth }
+  })
+
+  assert.equal(readDetailWidth(), 50)
+  savedWidth = '65'
+  assert.equal(readDetailWidth(), 65)
+  savedWidth = '90'
+  assert.equal(readDetailWidth(), 80)
 })
 
 test('科研空间 store 复用快照、按 viewer 回退范围并记住手动选择', async () => {

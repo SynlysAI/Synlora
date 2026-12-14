@@ -88,7 +88,7 @@
             v-if="previewEnabled && isPlanePreviewableNode(selectedNode)"
             :node="selectedNode"
             :file-name="selectedNode.label"
-            :on-not-found="refreshTreeForPreview"
+            :on-not-found="refreshTreeForInlinePreview"
             embedded
             @close="selectNode(null)"
           />
@@ -166,16 +166,19 @@ const previewModalNode = ref(null)
 
 const bodyRef = ref(null)
 const DETAIL_WIDTH_KEY = 'yuxi_plane_detail_width'
+const DETAIL_DEFAULT_PERCENT = 50
 const DETAIL_MIN_PERCENT = 30
 const DETAIL_MAX_PERCENT = 80
 const clampDetailWidth = (value) =>
   Math.min(DETAIL_MAX_PERCENT, Math.max(DETAIL_MIN_PERCENT, value))
 const readDetailWidth = () => {
   try {
-    const value = Number(localStorage.getItem(DETAIL_WIDTH_KEY))
-    return Number.isFinite(value) ? clampDetailWidth(value) : 50
+    const savedWidth = localStorage.getItem(DETAIL_WIDTH_KEY)
+    if (savedWidth === null) return DETAIL_DEFAULT_PERCENT
+    const value = Number(savedWidth)
+    return Number.isFinite(value) ? clampDetailWidth(value) : DETAIL_DEFAULT_PERCENT
   } catch {
-    return 50
+    return DETAIL_DEFAULT_PERCENT
   }
 }
 const detailWidthPercent = ref(readDetailWidth())
@@ -237,7 +240,20 @@ const resizeDetailWithKeyboard = (event) => {
 }
 
 const refreshTreeForPreview = async () => {
+  const current = previewModalNode.value
   await researchStore.refresh({ uid: userStore.uid })
+  if (current && previewModalNode.value === current) {
+    const refreshed = nodeById.value.get(String(current.node_id))
+    if (refreshed) previewModalNode.value = refreshed
+  }
+}
+
+const refreshTreeForInlinePreview = async () => {
+  const current = selectedNode.value
+  const refreshed = await researchStore.refresh({ uid: userStore.uid })
+  if (refreshed && current && !selectedNode.value && !nodeById.value.has(String(current.node_id))) {
+    message.warning('该文件已删除或你已无权访问，请刷新科研空间。')
+  }
 }
 
 onBeforeUnmount(stopDetailResize)

@@ -6,8 +6,7 @@ Synlora 是面向科研团队的可私有部署智能体工作台。它把科研
 
 [SynlysAI 官网](https://synlysai.xmuzc.com/) · [AI4MS 统一门户](https://ai4ms.xmuzc.com/) · [快速开始](docs/intro/quick-start.md) · [文档](docs/intro/project-overview.md) · [GitHub](https://github.com/SynlysAI/Synlora) · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-0.17.0.dev1-1f6feb.svg)](https://github.com/SynlysAI/Synlora/tree/yuxi-develop)
-[![Branch](https://img.shields.io/badge/branch-yuxi--develop-6f42c1.svg)](https://github.com/SynlysAI/Synlora/tree/yuxi-develop)
+[![Version](https://img.shields.io/badge/version-0.17.0.dev1-1f6feb.svg)](backend/package/pyproject.toml)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Docker](https://img.shields.io/badge/Docker-2496ED?style=flat&logo=docker&logoColor=ffffff)](docker-compose.yml)
 
@@ -30,14 +29,13 @@ Synlora 完全基于 Docker 启动，服务和中间件主要包括：LangGraph�
 
 ### 前置条件
 
-安装 [Docker Engine](https://docs.docker.com/get-docker/) 和 Docker Compose，并准备一个可用的大模型 API。本文档对应 `yuxi-develop` 分支（`0.17.0.dev1`）。
+安装 [Docker Engine](https://docs.docker.com/get-docker/) 和 Docker Compose，并准备一个可用的大模型 API。
 
 ### 1. 获取代码并初始化
 
 ```bash
 git clone https://github.com/SynlysAI/Synlora.git
 cd Synlora
-git checkout yuxi-develop
 
 # Linux/macOS
 ./scripts/init.sh

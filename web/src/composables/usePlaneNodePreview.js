@@ -65,16 +65,19 @@ export function usePlaneNodePreview({ node, fileName, fetchPreview, normalize, o
     }
   }
 
-  onScopeDispose(revoke)
+  onScopeDispose(() => {
+    requestSeq += 1
+    revoke()
+  })
 
   watch(
-    // 用字符串键比较：刷新树会用同 id/version 的新对象替换节点，不能因此重置重试标记。
-    () => {
-      const current = unref(node)
-      return `${current?.node_id || ''}:${current?.data?.version ?? current?.data?.revision_number ?? ''}`
-    },
-    () => {
-      notFoundRetried = false
+    // 同一节点的版本更新需要重新加载，但共享一次自动重试。
+    [
+      () => unref(node)?.node_id,
+      () => unref(node)?.data?.version ?? unref(node)?.data?.revision_number
+    ],
+    ([id], [previousId]) => {
+      if (id !== previousId) notFoundRetried = false
       void load()
     },
     { immediate: true }

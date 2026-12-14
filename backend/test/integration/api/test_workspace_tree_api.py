@@ -160,6 +160,13 @@ async def test_workspace_tree_lists_implicit_workdir_for_owner_only(monkeypatch,
                     age=age,
                     status=status,
                 )
+            implicit_projects = await client.get(
+                "/api/workspace/tree", params={"path": "/projects"}, headers={"Authorization": "Bearer t"}
+            )
+            assert implicit_projects.status_code == 200, implicit_projects.text
+            implicit_entries = {entry["name"]: entry for entry in implicit_projects.json()["entries"]}
+            assert implicit_entries[workdir_name]["conversation_count"] == 2
+
             shared_project_id = await _add_linked_project_sharing_workdir(
                 session_factory, uid=owner.uid, workdir_path=thread["workdir_path"]
             )

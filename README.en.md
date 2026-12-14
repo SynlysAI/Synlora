@@ -6,8 +6,7 @@ Synlora is a self-hostable agent workbench for research teams. It brings the res
 
 [SynlysAI](https://synlysai.xmuzc.com/) · [AI4MS Portal](https://ai4ms.xmuzc.com/) · [Quick start](docs/intro/quick-start.md) · [Docs](docs/intro/project-overview.md) · [GitHub](https://github.com/SynlysAI/Synlora) · [中文](README.md)
 
-[![Version](https://img.shields.io/badge/version-0.17.0.dev1-1f6feb.svg)](https://github.com/SynlysAI/Synlora/tree/yuxi-develop)
-[![Branch](https://img.shields.io/badge/branch-yuxi--develop-6f42c1.svg)](https://github.com/SynlysAI/Synlora/tree/yuxi-develop)
+[![Version](https://img.shields.io/badge/version-0.17.0.dev1-1f6feb.svg)](backend/package/pyproject.toml)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Docker](https://img.shields.io/badge/Docker-2496ED?style=flat&logo=docker&logoColor=ffffff)](docker-compose.yml)
 
@@ -40,14 +39,13 @@ Synlora runs entirely on Docker. Services and middleware include LangGraph, Vue,
 
 ### Prerequisites
 
-Install [Docker Engine](https://docs.docker.com/get-docker/) and Docker Compose, and have a working LLM API available. This document targets the `yuxi-develop` branch (`0.17.0.dev1`).
+Install [Docker Engine](https://docs.docker.com/get-docker/) and Docker Compose, and have a working LLM API available.
 
 ### 1. Get the Code and Initialize
 
 ```bash
 git clone https://github.com/SynlysAI/Synlora.git
 cd Synlora
-git checkout yuxi-develop
 
 # Linux/macOS
 ./scripts/init.sh

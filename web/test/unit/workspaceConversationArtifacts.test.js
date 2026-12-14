@@ -45,6 +45,6 @@ test('对话目录树使用后端标题、按真实目录名识别 outputs/uploa
   assert.match(panel, /PREFETCH_DIRECTORY_NAMES\.includes\(node\.rawName\)/)
   assert.match(panel, /HIDE_WHEN_EMPTY_NAMES\.includes\(node\.rawName\)/)
   assert.match(panel, /workdir_path/)
-  assert.match(panel, /个人空间 › 对话产物/)
+  assert.match(panel, /个人空间<span[\s\S]*?threadWorkdirPath\.startsWith\('projects\/'\)[\s\S]*?› 对话产物/)
   assert.match(panel, /nodeTooltip\(node\)/)
 })

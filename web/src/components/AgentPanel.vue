@@ -129,7 +129,9 @@
         </div>
         <div v-show="activeTreeScope === 'thread'" class="tree-scope-pane">
           <div v-if="threadWorkdirPath" class="workdir-hint">
-            当前对话的工作目录 <code>{{ threadWorkdirPath }}</code>，位于 个人空间 › 对话产物。Agent
+            当前对话的工作目录 <code>{{ threadWorkdirPath }}</code>，位于个人空间<span
+              v-if="threadWorkdirPath.startsWith('projects/')"
+            > › 对话产物</span>。Agent
             写出的文件与自动保存的运行记录都在这里。
           </div>
           <div v-if="!threadId" class="empty">创建对话后可查看对话目录</div>
@@ -403,7 +405,12 @@ const configStore = useConfigStore()
 const userStore = useUserStore()
 const researchSpaceStore = useResearchSpaceStore()
 const refreshPlaneTreeForPreview = async () => {
+  const current = planePreviewNode.value
   await researchSpaceStore.refresh({ uid: userStore.uid })
+  if (current && planePreviewNode.value === current) {
+    const refreshed = researchSpaceStore.nodes.find((node) => node.node_id === current.node_id)
+    if (refreshed) planePreviewNode.value = refreshed
+  }
 }
 const researchSpaceEnabled = computed(() =>
   Boolean(configStore.config?.plane_workspace_tree_enabled)
@@ -608,7 +615,6 @@ const refreshFileSystem = async ({ silent = false, ensure = false } = {}) => {
   try {
     const res = await getViewerFileSystemTree(requestedThreadId, '/')
     if (res?.entries) {
-      threadWorkdirPath.value = res.workdir_path || ''
       let nodes = sortEntries(res.entries).map((entry) => createTreeNode(entry))
 
       // 预取关键目录子项：空的 outputs/uploads 不展示，workspace 默认展开
@@ -653,6 +659,7 @@ const refreshFileSystem = async ({ silent = false, ensure = false } = {}) => {
         return
       }
       dynamicTreeData.value = nodes
+      threadWorkdirPath.value = res.workdir_path || ''
       expandedKeys.value = expandedKeysAfterFilesystemRefresh(expandedKeys.value, { silent })
       selectedKeys.value = props.activePreviewPath ? [props.activePreviewPath] : []
       if (silent) await refreshActivePreviewIfChanged(nodes, requestedThreadId)
@@ -1137,6 +1144,7 @@ watch(
     }
     loadingFiles.value = false
     dynamicTreeData.value = []
+    threadWorkdirPath.value = ''
     expandedKeys.value = []
     selectedKeys.value = []
     filesystemError.value = ''

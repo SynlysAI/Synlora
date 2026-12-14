@@ -81,5 +81,7 @@ summary 中间件按内容去重的 `<tool>-<digest>.txt` 命名；历史 `chatc
   implicit 目录、按最近更新排序、副标题显示智能体名称与更新时间；进入对话目录后面包屑显示对话标题，`outputs`
   显示为「对话自动产物」；`saved_artifacts` 显示解释性空状态；对话目录顶部显示工作目录位置，
   `large_tool_results` 显示为「工具结果存档」，示例文件
-  `plane_list_tasks--chatcmpl-tool-8725ef562ff46c5e.json` 以 JSON 图标展示；Agents 说明弹窗文案已更新。
+  `plane_list_tasks--call-example.json` 所示格式以 JSON 图标展示；Agents 说明弹窗文案已更新。
+- 对话切换时立即清空工作目录提示，新提示和目录树通过同一个会话与刷新代次检查后一起提交。
+  `node --test test/unit/agentPanelFilesystemPolling.test.js` 模拟旧会话请求最后返回，验证当前会话路径保持正确。
 - 未验证：真实 Agent 运行后由中间件产生的新命名文件（以单测与手工放置示例文件代替）。

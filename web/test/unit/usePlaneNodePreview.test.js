@@ -176,6 +176,28 @@ test('Plane 节点预览 404 时刷新树并重试一次', async () => {
     assert.match(failed.errorMessage.value, /已删除或你已无权访问/)
     failedScope.stop()
 
+    // 快照返回新版本也只允许刷新一次。
+    const changingNode = ref({ ...node.value, data: { version: 2 } })
+    const requestedVersions = []
+    const changingScope = effectScope()
+    const changed = changingScope.run(() =>
+      usePlaneNodePreview({
+        node: changingNode,
+        normalize,
+        onNotFound: async () => {
+          changingNode.value = { ...changingNode.value, data: { version: 3 } }
+        },
+        fetchPreview: async ({ version }) => {
+          requestedVersions.push(version)
+          throw notFound()
+        }
+      })
+    )
+    await settle()
+    assert.deepEqual(requestedVersions, [2, 3])
+    assert.equal(changed.status.value, 'error')
+    changingScope.stop()
+
     // 其他 404（如未绑定 Plane）不是快照过期，不触发刷新。
     let otherCalls = 0
     let otherRefreshes = 0

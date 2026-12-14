@@ -114,8 +114,8 @@ class _SummaryProjectRepository:
         return {
             "projects/session-1": {
                 "project_name": None,
-                "title": "查询吴奇坤近期动态",
-                "agent_name": "OpenEVA 助手",
+                "title": "示例对话",
+                "agent_name": "示例助手",
                 "thread_id": "thread-1",
                 "conversation_count": 1,
                 "conversation_updated_at": "2026-12-14T03:19:41+00:00",
@@ -189,8 +189,8 @@ async def test_projects_listing_uses_latest_conversation_title_and_falls_back_to
         "/projects/empty-project/",
     ]
     assert "/projects/unbound/" not in by_path
-    assert by_path["/projects/session-1/"]["title"] == "查询吴奇坤近期动态"
-    assert by_path["/projects/session-1/"]["description"] == "OpenEVA 助手 · 1 个对话"
+    assert by_path["/projects/session-1/"]["title"] == "示例对话"
+    assert by_path["/projects/session-1/"]["description"] == "示例助手 · 1 个对话"
     assert by_path["/projects/session-1/"]["thread_id"] == "thread-1"
     assert by_path["/projects/session-1/"]["conversation_count"] == 1
     assert by_path["/projects/session-1/"]["conversation_updated_at"] == "2026-12-14T03:19:41+00:00"

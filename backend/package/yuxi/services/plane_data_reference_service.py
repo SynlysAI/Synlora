@@ -337,7 +337,7 @@ async def read_data_node_preview(db, user, *, node_id, version=None):
         )
     except PlaneDataReferenceError as exc:
         if exc.code == "plane_data_node_not_found":
-            logger.info("plane preview node not found: node=%s workspace=%s", node, binding.workspace_id)
+            logger.info("plane preview node not found: node={} workspace={}", node, binding.workspace_id)
         raise
     filename = _preview_filename(headers, node)
     content_hash = str(headers.get("x-plane-content-sha256") or "").strip() or hashlib.sha256(content).hexdigest()
@@ -346,7 +346,7 @@ async def read_data_node_preview(db, user, *, node_id, version=None):
     except OfficePreviewConversionError as exc:
         raise PlaneDataReferenceError(422, "plane_preview_unsupported", str(exc)) from exc
     except Exception as exc:
-        logger.exception("plane preview render failed: node=%s", node)
+        logger.exception("plane preview render failed: node={}", node)
         raise PlaneDataReferenceError(503, "plane_preview_failed", "预览渲染失败，请稍后重试。") from exc
     if isinstance(result, dict):
         return {**result, "filename": filename}
