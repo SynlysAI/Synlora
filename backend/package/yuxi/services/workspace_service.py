@@ -13,6 +13,7 @@ from starlette.background import BackgroundTask
 from yuxi.agents.backends.paths import runtime_user_data_path
 from yuxi.repositories.project_repository import ProjectRepository
 from yuxi.services.file_preview import render_file_preview
+from yuxi.services.viewer_filesystem_service import WORKDIR_INTERNAL_DIRECTORY_DISPLAY
 from yuxi.storage.postgres.models_business import User
 from yuxi.utils.datetime_utils import utc_isoformat_from_timestamp
 from yuxi.utils.filepreview import (
@@ -37,6 +38,15 @@ MAX_WORKSPACE_DOWNLOAD_SIZE_BYTES = 1024 * 1024 * 1024
 # 搜索返回条数上限，避免超大工作区一次性返回过多结果
 WORKSPACE_SEARCH_MAX_RESULTS = 100
 WORKSPACE_SCOPE_ROOT = "/"
+WORKSPACE_PROJECTS_PATH = "/projects"
+WORKSPACE_ROOT_DISPLAY = {
+    "agents": (
+        "智能体文件",
+        "Agent 上下文目录：AGENTS.md、USER.md 在普通会话注入，skills/ 存放个人 Skill；智能体配置在「智能体」页。",
+    ),
+    "projects": ("对话产物", "每个对话的工作目录：Agent 生成的文件、对话附件与自动保存的工具结果都在这里。"),
+    "saved_artifacts": ("保存的产物", "从对话的交付物卡片主动保存到个人空间的文件。"),
+}
 
 
 async def search_workspace_files(*, query: str, current_user: User) -> dict:
@@ -93,19 +103,23 @@ async def list_workspace_tree(
         raise HTTPException(status_code=400, detail="当前路径不是目录") from exc
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail="Access denied") from exc
-    if not include_unbound_project_dirs:
-        entries = await _filter_project_tree_entries(entries, uid=str(current_user.uid), db=db)
+    if include_unbound_project_dirs:
+        # 项目选目录器需要完整目录视图，不做可见性投影与展示标注。
+        return {"entries": entries}
+    entries = await _filter_project_tree_entries(entries, uid=str(current_user.uid), db=db)
+    if not recursive:
+        entries = await _annotate_workspace_entries(entries, workspace_path, uid=str(current_user.uid), db=db)
     return {"entries": entries}
 
 
 async def _filter_project_tree_entries(entries: list[dict], *, uid: str, db) -> list[dict]:
-    """隐藏未归属 selectable Project 的 projects 子树。"""
+    """隐藏未绑定任何 active Project 的 projects 子树。"""
     entries_with_paths = [(entry, PurePosixPath(str(entry.get("path") or "/").strip("/"))) for entry in entries]
     if not any(path.parts[:1] == ("projects",) and path.as_posix() != "projects" for _, path in entries_with_paths):
         return entries
 
-    visible_paths = await ProjectRepository(db).list_selectable_workdir_paths_for_user(uid)
-    selected_project_paths = [
+    visible_paths = await ProjectRepository(db).list_active_workdir_paths_for_user(uid)
+    bound_project_paths = [
         PurePosixPath(path) for path in visible_paths if PurePosixPath(path).parts[:1] == ("projects",)
     ]
 
@@ -113,11 +127,67 @@ async def _filter_project_tree_entries(entries: list[dict], *, uid: str, db) -> 
         if candidate.parts[:1] != ("projects",) or candidate.as_posix() == "projects":
             return True
         return any(
-            candidate == selected or candidate.is_relative_to(selected) or selected.is_relative_to(candidate)
-            for selected in selected_project_paths
+            candidate == bound or candidate.is_relative_to(bound) or bound.is_relative_to(candidate)
+            for bound in bound_project_paths
         )
 
     return [entry for entry, path in entries_with_paths if is_visible(path)]
+
+
+async def _annotate_workspace_entries(entries: list[dict], workspace_path: str, *, uid: str, db) -> list[dict]:
+    """为个人空间的固定目录、对话目录及其中的约定目录补充用户可读的标题与说明。"""
+    if workspace_path == WORKSPACE_SCOPE_ROOT:
+        return [
+            _entry_with_display(entry, *WORKSPACE_ROOT_DISPLAY[entry["name"]])
+            if entry.get("is_dir") and entry.get("name") in WORKSPACE_ROOT_DISPLAY
+            else entry
+            for entry in entries
+        ]
+    parts = PurePosixPath(workspace_path.strip("/")).parts
+    if len(parts) == 2 and parts[0] == "projects":
+        # 对话工作目录内部：outputs/uploads 等约定目录与对话目录树使用同一套说明。
+        return [
+            _entry_with_display(entry, *WORKDIR_INTERNAL_DIRECTORY_DISPLAY[scope])
+            if entry.get("is_dir") and (scope := f"/{entry.get('name')}") in WORKDIR_INTERNAL_DIRECTORY_DISPLAY
+            else entry
+            for entry in entries
+        ]
+    if workspace_path != WORKSPACE_PROJECTS_PATH:
+        return entries
+
+    summaries = await ProjectRepository(db).list_workdir_summaries_for_user(uid)
+    annotated = []
+    for entry in entries:
+        summary = summaries.get(f"projects/{entry.get('name')}") if entry.get("is_dir") else None
+        if summary is None:
+            annotated.append(entry)
+            continue
+        count = int(summary["conversation_count"])
+        description = "尚无对话"
+        if count:
+            description = f"{summary['agent_name'] or '智能体'} · {count} 个对话"
+        annotated.append(
+            {
+                **entry,
+                "title": summary["title"] or summary["project_name"] or entry["name"],
+                "description": description,
+                "thread_id": summary["thread_id"],
+                "conversation_count": count,
+                "conversation_updated_at": summary["conversation_updated_at"],
+            }
+        )
+    # 最近更新的对话排在前面；没有对话的目录保持原有名称顺序排在最后。
+    dated = [entry for entry in annotated if entry.get("conversation_updated_at")]
+    undated = [entry for entry in annotated if not entry.get("conversation_updated_at")]
+    dated.sort(key=lambda entry: entry["conversation_updated_at"], reverse=True)
+    return dated + undated
+
+
+def _entry_with_display(entry: dict, title: str, description: str) -> dict:
+    """返回带展示标题与说明的条目副本。"""
+    if not entry.get("is_dir"):
+        return entry
+    return {**entry, "title": title, "description": description}
 
 
 async def read_workspace_file_bytes(*, path: str, current_user: User) -> tuple[str, bytes]:

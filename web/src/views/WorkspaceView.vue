@@ -95,6 +95,7 @@
               isKnowledgeSource ? knowledgeBreadcrumbItems : workspaceBreadcrumbItems
             "
             :pagination="isKnowledgeSource ? knowledgePagination : null"
+            :empty-text="workspaceEmptyText"
             @select-entry="handleSelectEntry"
             @breadcrumb-click="handleListBreadcrumbClick"
             @update:selected-paths="selectedPaths = $event"
@@ -164,13 +165,16 @@
     >
       <div class="agents-guide-content">
         <p>
-          这个文件夹中的说明文件会在合适的时机注入到 Agent
-          的执行流程中，用来补充你的长期偏好、业务背景和协作要求。
+          这是 Agent 的上下文目录，不是智能体定义：智能体本身在「智能体」页面配置。这里的说明文件会在普通会话（不含
+          Plane 会话）中注入到 Agent 的执行流程，用来补充你的长期偏好、业务背景和协作要求。
         </p>
         <p>
-          目前支持 <code>AGENTS.md</code>、<code>USER.md</code> 和
-          <code>MEMORY.md</code>：其中内容会在每次会话中注入到 Agent
-          Prompt，分别适合写入行为约束、用户信息和希望 Agent 记住的信息。
+          <code>AGENTS.md</code> 与 <code>USER.md</code> 在普通会话中注入，分别适合写入行为约束和用户信息；
+          <code>MEMORY.md</code> 在开启记忆后由 Agent 的记忆工具维护，存放它需要记住的信息；<code>skills/</code>
+          是你的个人 Skill，由 Agent 安装。
+        </p>
+        <p>
+          需要增加文件时，用「上传文件」把它们放进这个目录即可。只有上述说明文件会参与注入，其他文件不会自动注入。
         </p>
 
         <section class="agents-guide-section">
@@ -303,6 +307,18 @@ const previewRequestId = ref(0)
 const INLINE_PREVIEW_MIN_WIDTH = 960
 const MAX_WORKSPACE_UPLOAD_FILES = 50
 const AGENTS_WORKSPACE_PATH = '/agents'
+const SAVED_ARTIFACTS_PATH = '/saved_artifacts'
+const CONVERSATION_ARTIFACTS_PATH = '/projects'
+// 个人空间约定目录在面包屑中的用户可读名称；其余路径段直接显示目录名。
+const WORKSPACE_BREADCRUMB_LABELS = {
+  projects: '对话产物',
+  saved_artifacts: '保存的产物',
+  agents: '智能体文件'
+}
+const WORKSPACE_EMPTY_TEXTS = {
+  [SAVED_ARTIFACTS_PATH]: '还没有保存的产物。在对话的交付物卡片点「保存到个人空间」即可存到这里。',
+  [CONVERSATION_ARTIFACTS_PATH]: '还没有对话产物。发起一次对话后，Agent 生成的文件会出现在这里。'
+}
 const knowledgeFileBrowser = reactive({
   parentId: null,
   pathPrefix: '',
@@ -335,6 +351,14 @@ const isAgentsWorkspacePath = computed(
     activeSourceKey.value === 'personal' &&
     comparablePath(currentPath.value) === AGENTS_WORKSPACE_PATH
 )
+const workspaceEmptyText = computed(
+  () =>
+    (Object.hasOwn(WORKSPACE_EMPTY_TEXTS, comparablePath(currentPath.value))
+      ? WORKSPACE_EMPTY_TEXTS[comparablePath(currentPath.value)]
+      : '') || '当前文件夹为空'
+)
+// 目录路径 → 展示标题：对话目录在面包屑中沿用对话标题而不是时间戳目录名。
+const directoryTitles = ref({})
 const isReadonlyWorkspacePath = computed(() => isKnowledgeSource.value)
 const selectedPreviewPath = computed(() =>
   selectedEntry.value?.source === 'knowledge'
@@ -522,7 +546,9 @@ const buildWorkspaceBreadcrumbItems = () => {
     (items, segment) => {
       const parentPath = items[items.length - 1].path
       const path = parentPath === '/' ? `/${segment}` : `${parentPath}/${segment}`
-      items.push({ name: segment, path })
+      const rememberedTitle = directoryTitles.value[comparablePath(path)]
+      const knownLabel = Object.hasOwn(WORKSPACE_BREADCRUMB_LABELS, segment) ? WORKSPACE_BREADCRUMB_LABELS[segment] : ''
+      items.push({ name: rememberedTitle || knownLabel || segment, path })
       return items
     },
     [{ name: '全部文件', path: '/' }]
@@ -694,6 +720,9 @@ const handleKnowledgePageChange = async ({ page, pageSize }) => {
 const openWorkspaceDirectory = async (entry) => {
   closePreview()
   clearWorkspaceSelection()
+  if (entry.title && entry.title !== entry.name) {
+    directoryTitles.value = { ...directoryTitles.value, [comparablePath(entry.path)]: entry.title }
+  }
   await loadWorkspaceEntries(entry.path)
 }
 

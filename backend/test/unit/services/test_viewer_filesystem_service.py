@@ -113,6 +113,32 @@ async def test_viewer_root_is_realtime_project_workdir(realtime_viewer):
 
 
 @pytest.mark.asyncio
+async def test_viewer_tree_labels_internal_directories_and_reports_workdir(realtime_viewer):
+    """响应携带个人空间相对的 Workdir 路径；outputs 等约定目录带用户可读标题与说明，普通文件不带。"""
+
+    scope_root = "/projects/11111111-1111-4111-8111-111111111111"
+    realtime_viewer.directories[f"{scope_root}/outputs"] = [
+        {"name": "large_tool_results", "is_dir": True, "size": 0, "modified_at": 3}
+    ]
+    realtime_viewer.directories[f"{scope_root}/outputs/large_tool_results"] = []
+
+    root = await svc.list_viewer_filesystem_tree(
+        thread_id="thread-1", path="/", current_user=SimpleNamespace(uid="user-1"), db=object()
+    )
+    outputs, report = root["entries"]
+    assert root["workdir_path"] == "projects/11111111-1111-4111-8111-111111111111"
+    assert outputs["title"] == "对话自动产物"
+    assert "自动" in outputs["description"]
+    assert "title" not in report
+
+    nested = await svc.list_viewer_filesystem_tree(
+        thread_id="thread-1", path="/outputs", current_user=SimpleNamespace(uid="user-1"), db=object()
+    )
+    assert nested["entries"][0]["title"] == "工具结果存档"
+    assert nested["workdir_path"] == "projects/11111111-1111-4111-8111-111111111111"
+
+
+@pytest.mark.asyncio
 async def test_viewer_rejects_other_project_and_user_data(realtime_viewer):
     for path in ("/home/gem/user-data/projects/other/file.txt", "/home/gem/user-data/a.txt"):
         with pytest.raises(HTTPException) as exc:
