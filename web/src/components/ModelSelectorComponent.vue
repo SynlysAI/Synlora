@@ -85,60 +85,53 @@
       {{ modelSearchKeyword ? '暂无匹配模型' : '暂无可用模型' }}
     </div>
     <template v-else>
-      <div
-        v-for="(providerData, providerId) in filteredV2Models"
-        :key="providerId"
-        class="model-provider-group"
+      <button
+        v-for="model in flatModels"
+        :key="model.spec"
+        type="button"
+        class="config-dropdown-item model-option"
+        :class="{ selected: model.spec === props.model_spec }"
+        @click="handleSelectV2Model(model.spec)"
       >
-        <div class="model-provider-title" :title="providerId">
-          {{ getProviderDisplayName(providerId, providerData) }}
-          <span v-if="providerData.is_private" class="model-private-badge">私有</span>
-        </div>
-        <button
-          v-for="model in providerData.models"
-          :key="model.spec"
-          type="button"
-          class="config-dropdown-item model-option"
-          :class="{ selected: model.spec === props.model_spec }"
-          @click="handleSelectV2Model(model.spec)"
-        >
-          <span class="config-dropdown-item-label" :title="model.display_name"
-            >{{ model.display_name }}
-            <span v-if="modelType === 'embedding' && model.dimension" class="model-dimension"
-              >({{ model.dimension }})</span
-            >
-            <span v-if="model.is_private" class="model-private-badge">私有</span>
-          </span>
-          <span class="model-option-signals">
-            <span
-              v-if="modelType === 'embedding'"
-              class="model-status-icon"
-              :class="getStatusClass(model.spec)"
-              :title="getStatusTooltip(model.spec)"
-              >{{ getStatusIcon(model.spec) }}</span
-            >
-            <span
-              v-if="getModelInfo(model).vision"
-              class="model-signal-icon"
-              role="img"
-              aria-label="支持图像输入"
-              title="支持图像输入"
-              ><Eye :size="13"
-            /></span>
-            <span
-              v-if="getModelInfo(model).isOneMillionContext"
-              class="model-context-badge"
-              title="约 1M tokens 上下文窗口"
-              >1M</span
-            >
-            <Check
-              v-if="model.spec === props.model_spec"
-              :size="14"
-              class="config-dropdown-item-check"
-            />
-          </span>
-        </button>
-      </div>
+        <span class="config-dropdown-item-label" :title="model.display_name"
+          >{{ model.display_name }}
+          <span v-if="modelType === 'embedding' && model.dimension" class="model-dimension"
+            >({{ model.dimension }})</span
+          >
+          <span v-if="model.is_private" class="model-private-badge">私有</span>
+          <span v-if="model.showProvider" class="model-provider-subtitle">{{
+            model.providerName
+          }}</span>
+        </span>
+        <span class="model-option-signals">
+          <span
+            v-if="modelType === 'embedding'"
+            class="model-status-icon"
+            :class="getStatusClass(model.spec)"
+            :title="getStatusTooltip(model.spec)"
+            >{{ getStatusIcon(model.spec) }}</span
+          >
+          <span
+            v-if="getModelInfo(model).vision"
+            class="model-signal-icon"
+            role="img"
+            aria-label="支持图像输入"
+            title="支持图像输入"
+            ><Eye :size="13"
+          /></span>
+          <span
+            v-if="getModelInfo(model).isOneMillionContext"
+            class="model-context-badge"
+            title="约 1M tokens 上下文窗口"
+            >1M</span
+          >
+          <Check
+            v-if="model.spec === props.model_spec"
+            :size="14"
+            class="config-dropdown-item-check"
+          />
+        </span>
+      </button>
     </template>
     <template #footer>
       <div
@@ -270,9 +263,34 @@ const filteredV2Models = computed(() => {
   }, {})
 })
 
-const hasFilteredModels = computed(() => {
-  return Object.values(filteredV2Models.value).some((providerData) => providerData.models?.length)
+/** 扁平化模型列表：保持供应商顺序；仅在重复模型或私有模型上显示供应商名。 */
+const flatModels = computed(() => {
+  const entries = Object.entries(filteredV2Models.value).flatMap(
+    ([providerId, providerData]) => {
+      const providerName = getProviderDisplayName(providerId, providerData)
+      return (providerData.models || []).map((model) => ({
+        ...model,
+        providerName,
+        providerIsPrivate: Boolean(providerData.is_private)
+      }))
+    }
+  )
+  const idCounts = entries.reduce((counts, model) => {
+    const modelId = model.id || model.model_id || model.spec
+    counts[modelId] = (counts[modelId] || 0) + 1
+    return counts
+  }, {})
+  return entries.map((model) => {
+    const modelId = model.id || model.model_id || model.spec
+    return {
+      ...model,
+      showProvider:
+        model.providerIsPrivate || Boolean(model.is_private) || idCounts[modelId] > 1
+    }
+  })
 })
+
+const hasFilteredModels = computed(() => flatModels.value.length > 0)
 
 const hasModelMetadata = computed(() => Object.keys(modelMetadataBySpec.value).length > 0)
 
@@ -515,10 +533,11 @@ const handleClear = () => {
   justify-content: center;
   color: var(--main-600);
 }
-.model-provider-title {
-  padding: 8px;
-  color: var(--gray-500);
-  font-size: 12px;
+.model-provider-subtitle {
+  margin-left: 6px;
+  color: var(--gray-400);
+  font-size: 11px;
+  font-weight: 400;
 }
 .spin {
   animation: spin 1s linear infinite;

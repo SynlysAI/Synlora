@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import gc
 import hashlib
+import json
 import threading
 import weakref
 from types import MethodType, SimpleNamespace
@@ -16,6 +17,7 @@ from deepagents.backends import CompositeBackend
 from deepagents.backends.protocol import GlobResult, GrepResult, ReadResult
 from deepagents.backends.sandbox import MAX_BINARY_BYTES
 from langchain_core.messages import ToolMessage
+from langgraph.types import Command
 from langgraph.prebuilt.tool_node import ToolRuntime
 from yuxi.agents.backends.composite import (
     create_agent_composite_backend,
@@ -26,7 +28,7 @@ from yuxi.agents.backends.sandbox import ProvisionerSandboxProvider, sandbox_id_
 from yuxi.agents.backends.sandbox.backend import ProvisionerSandboxBackend
 from yuxi.agents.backends.sandbox.provider import SandboxIdentityMismatchError
 from yuxi.agents.middlewares.skills import SkillsMiddleware
-from yuxi.agents.backends.paths import workdir_runtime_paths
+from yuxi.agents.backends.paths import tool_result_filename, workdir_runtime_paths
 
 WORKDIR_RELATIVE_PATH = "projects/11111111-1111-4111-8111-111111111111"
 WORKDIR_PATH = "/home/gem/user-data/projects/11111111-1111-4111-8111-111111111111"
@@ -336,10 +338,205 @@ def test_filesystem_middleware_evicts_large_non_read_file_tool_result() -> None:
         lambda _: ToolMessage(content=content, name="query_kb", tool_call_id="call-kb"),
     )
 
-    assert backend.writes == [(f"{VIRTUAL_PATH_LARGE_TOOL_RESULTS}/call-kb", content)]
+    assert backend.writes == [(f"{VIRTUAL_PATH_LARGE_TOOL_RESULTS}/query_kb--call-kb.txt", content)]
     assert isinstance(result, ToolMessage)
     assert len(result.content) < len(content)
-    assert f"{VIRTUAL_PATH_LARGE_TOOL_RESULTS}/call-kb" in result.content
+    assert f"{VIRTUAL_PATH_LARGE_TOOL_RESULTS}/query_kb--call-kb.txt" in result.content
+    assert result.tool_call_id == "call-kb"
+
+
+@pytest.mark.parametrize(
+    ("tool_name", "tool_call_id", "content", "expected_name"),
+    [
+        (
+            "plane_list_tasks",
+            "chatcmpl-tool-8725ef562ff46c5e",
+            '{"results": [' + ",".join(f'{{"id": {i}}}' for i in range(2000)) + "]}",
+            "plane_list_tasks--chatcmpl-tool-8725ef562ff46c5e.json",
+        ),
+        ("plane/read", "call/1", "plain text\n" * 3000, "plane-read--call_1.txt"),
+        (None, "call-1", "  [1, 2]" + "\n" * 3000, "tool--call-1.json"),
+        ("查询", "call-2", "{not json" + "\n" * 3000, "tool--call-2.txt"),
+    ],
+)
+def test_filesystem_middleware_names_evicted_result_by_tool_and_content(
+    tool_name: str | None, tool_call_id: str, content: str, expected_name: str
+) -> None:
+    """落盘文件名为 <工具名>--<tool_call_id>.<json|txt>，路径字符被折叠，消息指向同一文件。"""
+
+    class _Backend:
+        def __init__(self):
+            self.writes: list[tuple[str, str]] = []
+
+        def write(self, path: str, body: str):
+            self.writes.append((path, body))
+            return SimpleNamespace(error=None, path=path)
+
+    backend = _Backend()
+    middleware = create_agent_filesystem_middleware(
+        1,
+        backend=CompositeBackend(default=backend, routes={}, artifacts_root=f"{WORKDIR_PATH}/outputs"),
+    )
+
+    result = middleware.wrap_tool_call(
+        SimpleNamespace(tool_call={"name": tool_name or "unknown"}, runtime=SimpleNamespace()),
+        lambda _: ToolMessage(content=content, name=tool_name, tool_call_id=tool_call_id),
+    )
+
+    expected_path = f"{VIRTUAL_PATH_LARGE_TOOL_RESULTS}/{expected_name}"
+    assert backend.writes == [(expected_path, content)]
+    assert expected_path in result.content
+    assert result.tool_call_id == tool_call_id
+
+
+@pytest.mark.asyncio
+async def test_filesystem_middleware_async_eviction_uses_readable_name() -> None:
+    class _Backend:
+        def __init__(self):
+            self.writes: list[tuple[str, str]] = []
+
+        async def awrite(self, path: str, body: str):
+            self.writes.append((path, body))
+            return SimpleNamespace(error=None, path=path)
+
+    backend = _Backend()
+    middleware = create_agent_filesystem_middleware(
+        1,
+        backend=CompositeBackend(default=backend, routes={}, artifacts_root=f"{WORKDIR_PATH}/outputs"),
+    )
+    body = json.dumps({"rows": ["row"] * 3000})
+
+    async def handler(_):
+        return ToolMessage(content=body, name="execute", tool_call_id="call-async")
+
+    result = await middleware.awrap_tool_call(
+        SimpleNamespace(tool_call={"name": "execute"}, runtime=SimpleNamespace()),
+        handler,
+    )
+
+    expected_path = f"{VIRTUAL_PATH_LARGE_TOOL_RESULTS}/execute--call-async.json"
+    assert backend.writes == [(expected_path, body)]
+    assert expected_path in result.content
+
+
+def test_filesystem_middleware_execute_capture_path_is_readable(monkeypatch) -> None:
+    """execute 大输出在源头落盘时同样使用可读文件名，并与执行后端处于同一目录路由。"""
+
+    monkeypatch.setattr("yuxi.agents.backends.sandbox.backend.get_sandbox_provider", lambda: object())
+    sandbox = ProvisionerSandboxBackend(thread_id="thread-1", uid="user-1", workdir_path=WORKDIR_RELATIVE_PATH)
+    middleware = create_agent_filesystem_middleware(
+        1,
+        backend=CompositeBackend(default=sandbox, routes={}, artifacts_root=f"{WORKDIR_PATH}/outputs"),
+    )
+
+    executor, capture_path = middleware._resolve_capture(sandbox, "call-run/1")
+
+    assert executor is sandbox
+    assert capture_path == f"{VIRTUAL_PATH_LARGE_TOOL_RESULTS}/execute--call-run_1.txt"
+
+
+def test_filesystem_middleware_evicts_only_beyond_token_threshold() -> None:
+    """恰好等于阈值的结果保持原样，多一个字符才淘汰。"""
+
+    class _Backend:
+        def __init__(self):
+            self.writes: list[tuple[str, str]] = []
+
+        def write(self, path: str, body: str):
+            self.writes.append((path, body))
+            return SimpleNamespace(error=None, path=path)
+
+    backend = _Backend()
+    middleware = create_agent_filesystem_middleware(
+        1,
+        backend=CompositeBackend(default=backend, routes={}, artifacts_root=f"{WORKDIR_PATH}/outputs"),
+    )
+    exact = ToolMessage(content="x" * 4, name="query_kb", tool_call_id="call-exact")
+
+    assert middleware._process_large_message(exact, backend) == (exact, False)
+    over = ToolMessage(content="x" * 5, name="query_kb", tool_call_id="call-over")
+    processed, evicted = middleware._process_large_message(over, backend)
+    assert evicted is True
+    assert backend.writes == [(f"{VIRTUAL_PATH_LARGE_TOOL_RESULTS}/query_kb--call-over.txt", "x" * 5)]
+    assert f"{VIRTUAL_PATH_LARGE_TOOL_RESULTS}/query_kb--call-over.txt" in processed.content
+
+
+def test_filesystem_middleware_eviction_preserves_identity_and_media_blocks() -> None:
+    """替换消息保留 tool_call_id、name、id、status 与非文本内容块。"""
+
+    class _Backend:
+        def write(self, path: str, body: str):
+            return SimpleNamespace(error=None, path=path)
+
+    backend = _Backend()
+    middleware = create_agent_filesystem_middleware(
+        1,
+        backend=CompositeBackend(default=backend, routes={}, artifacts_root=f"{WORKDIR_PATH}/outputs"),
+    )
+    message = ToolMessage(
+        content=[
+            {"type": "text", "text": "x" * 5000},
+            {"type": "image_url", "image_url": {"url": "https://example.com/a.png"}},
+        ],
+        name="query_kb",
+        tool_call_id="call-media",
+        id="msg-media",
+        status="success",
+    )
+
+    processed, evicted = middleware._process_large_message(message, backend)
+
+    assert evicted is True
+    assert (processed.tool_call_id, processed.name, processed.id, processed.status) == (
+        "call-media",
+        "query_kb",
+        "msg-media",
+        "success",
+    )
+    assert isinstance(processed.content, list)
+    assert processed.content[0]["type"] == "text"
+    assert f"{VIRTUAL_PATH_LARGE_TOOL_RESULTS}/query_kb--call-media.txt" in processed.content[0]["text"]
+    assert any(block["type"] != "text" for block in processed.content)
+
+
+def test_filesystem_middleware_rewrites_tool_messages_inside_command() -> None:
+    """工具返回 Command 时，其中嵌套的大结果同样按可读文件名落盘。"""
+
+    class _Backend:
+        def __init__(self):
+            self.writes: list[tuple[str, str]] = []
+
+        def write(self, path: str, body: str):
+            self.writes.append((path, body))
+            return SimpleNamespace(error=None, path=path)
+
+    backend = _Backend()
+    middleware = create_agent_filesystem_middleware(
+        1,
+        backend=CompositeBackend(default=backend, routes={}, artifacts_root=f"{WORKDIR_PATH}/outputs"),
+    )
+    command = Command(
+        update={"messages": [ToolMessage(content="x" * 5000, name="plane_list_tasks", tool_call_id="call-cmd")]}
+    )
+
+    result = middleware.wrap_tool_call(
+        SimpleNamespace(tool_call={"name": "plane_list_tasks"}, runtime=SimpleNamespace()),
+        lambda _: command,
+    )
+
+    assert isinstance(result, Command)
+    replaced = result.update["messages"][0]
+    assert backend.writes == [(f"{VIRTUAL_PATH_LARGE_TOOL_RESULTS}/plane_list_tasks--call-cmd.txt", "x" * 5000)]
+    assert f"{VIRTUAL_PATH_LARGE_TOOL_RESULTS}/plane_list_tasks--call-cmd.txt" in replaced.content
+
+
+def test_tool_result_filename_truncates_long_parts() -> None:
+    """超长工具名与调用 ID 各自截断，保证文件名不超过 255 字节。"""
+
+    name = tool_result_filename("a" * 300, "c" * 300, "{}")
+
+    assert name == f"{'a' * 96}--{'c' * 96}.json"
+    assert len(name.encode("utf-8")) <= 255
 
 
 def test_filesystem_middleware_keeps_builtin_fs_tool_result_inline() -> None:

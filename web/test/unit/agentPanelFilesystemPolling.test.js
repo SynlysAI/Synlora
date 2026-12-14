@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
+import { runInNewContext } from 'node:vm'
 
 import {
   createFilesystemRefreshGate,
@@ -53,6 +55,41 @@ test('filesystem refreshes are isolated by thread and stale responses cannot com
 
   gate.finish('thread-a')
   assert.equal(gate.begin('thread-a'), true)
+})
+
+test('a late filesystem response cannot replace the current conversation workdir', async () => {
+  const source = readFileSync(new URL('../../src/components/AgentPanel.vue', import.meta.url), 'utf8')
+  const start = source.indexOf('const refreshFileSystem = ')
+  const end = source.indexOf('const loadData = ', start)
+  const props = { threadId: 'old-thread' }
+  const threadWorkdirPath = { value: '' }
+  let resolveOld
+  const oldResponse = new Promise((resolve) => { resolveOld = resolve })
+  const refresh = runInNewContext(`${source.slice(start, end)}\nrefreshFileSystem`, {
+    props,
+    threadWorkdirPath,
+    filesystemRefreshGeneration: 0,
+    filesystemRefreshGate: createFilesystemRefreshGate(),
+    getViewerFileSystemTree: (id) => id === 'old-thread'
+      ? oldResponse
+      : { entries: [], workdir_path: 'projects/current' },
+    sortEntries: (entries) => entries,
+    loadingFiles: { value: false },
+    filesystemError: { value: '' },
+    dynamicTreeData: { value: [] },
+    expandedKeys: { value: [] },
+    selectedKeys: { value: [] },
+    expandedKeysAfterFilesystemRefresh
+  })
+
+  const pending = refresh()
+  props.threadId = 'current-thread'
+  await refresh()
+  assert.equal(threadWorkdirPath.value, 'projects/current')
+
+  resolveOld({ entries: [], workdir_path: 'projects/old' })
+  await pending
+  assert.equal(threadWorkdirPath.value, 'projects/current')
 })
 
 test('ensured filesystem refresh is queued while the same thread is in flight', () => {

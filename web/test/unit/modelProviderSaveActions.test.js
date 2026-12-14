@@ -52,7 +52,7 @@ const executable = compiled
   )
   .replace(
     /const __returned__ = \{[\s\S]*?\}\nObject\.defineProperty/,
-    'const __returned__ = { showProviderModal, originalProviderEnabled, providerForm, saving, isPrivateProvider, openCreateProviderModal, openEditProviderModal, toggleProviderEnabled, deleteProviderFromEdit, handleVisibilityChange, buildProviderPayload }\nObject.defineProperty'
+    'const __returned__ = { showProviderModal, originalProviderEnabled, providerForm, editingModel, saving, isPrivateProvider, openCreateProviderModal, openEditProviderModal, toggleProviderEnabled, deleteProviderFromEdit, handleVisibilityChange, buildProviderPayload, buildModelConfigPayload }\nObject.defineProperty'
   )
   .replace(
     "import { computed, onMounted, reactive, ref } from 'vue'",
@@ -126,6 +126,34 @@ test('私有模式不提交 provider_id 与 api_key_env，能力锁定 chat', ()
     assert.equal(payload.provider_id, undefined)
     assert.equal(payload.api_key_env, null)
     assert.deepEqual(payload.capabilities, ['chat'])
+  } finally {
+    unmount()
+  }
+})
+
+test('模型配置 payload 保留 context_length', () => {
+  const { panel, unmount } = mountPanel()
+  try {
+    panel.editingModel = {
+      id: 'glm-5.4',
+      display_name: 'GLM-5.4',
+      type: 'chat',
+      source: 'manual',
+      protocol_override: null,
+      base_url_override: null,
+      request_body_overrides: {},
+      request_body_overrides_text: '{}',
+      context_length: 1048576,
+      dimension: null,
+      batch_size: null,
+      supported_parameters: [],
+      extra: {}
+    }
+
+    const payload = panel.buildModelConfigPayload()
+
+    assert.equal(payload.id, 'glm-5.4')
+    assert.equal(payload.context_length, 1048576)
   } finally {
     unmount()
   }

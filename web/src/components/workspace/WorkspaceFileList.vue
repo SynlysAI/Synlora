@@ -11,7 +11,7 @@
     :root-label="rootLabel"
     :pagination="pagination"
     :selection="tableSelection"
-    empty-text="当前文件夹为空"
+    :empty-text="emptyText"
     @open-row="(entry) => $emit('select-entry', entry)"
     @breadcrumb-click="handleBreadcrumbClick"
     @page-change="(payload) => $emit('page-change', payload)"
@@ -44,7 +44,10 @@
     <template #name="{ row }">
       <span class="name-cell">
         <FileTypeIcon :name="row.name || row.path" :is-dir="row.is_dir" :size="17" />
-        <span class="entry-name" :title="row.title || row.name">{{ row.title || row.name }}</span>
+        <span class="entry-text">
+          <span class="entry-name" :title="entryTooltip(row)">{{ row.title || row.name }}</span>
+          <span v-if="entryDescription(row)" class="entry-description">{{ entryDescription(row) }}</span>
+        </span>
       </span>
     </template>
 
@@ -111,8 +114,21 @@ const props = defineProps({
   readonly: { type: Boolean, default: false },
   breadcrumbItems: { type: Array, default: null },
   rootLabel: { type: String, default: '全部文件' },
-  pagination: { type: Object, default: null }
+  pagination: { type: Object, default: null },
+  emptyText: { type: String, default: '当前文件夹为空' }
 })
+
+// 后端为约定目录与对话目录下发 title/description；对话目录附带最近对话的更新时间。
+const entryDescription = (row) =>
+  [
+    row.description,
+    row.conversation_updated_at ? `更新于 ${formatRelativeTime(row.conversation_updated_at)}` : ''
+  ]
+    .filter(Boolean)
+    .join(' · ')
+
+const entryTooltip = (row) =>
+  row.title && row.title !== row.name ? [row.name, row.description].filter(Boolean).join(' — ') : row.name
 
 const emit = defineEmits([
   'select-entry',
@@ -222,9 +238,25 @@ const handleBreadcrumbClick = ({ item, index }) => {
   vertical-align: middle;
 }
 
+.entry-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
 .entry-name {
   min-width: 0;
   overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.entry-description {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--gray-500);
+  font-size: 12px;
+  line-height: 1.3;
   text-overflow: ellipsis;
   white-space: nowrap;
 }

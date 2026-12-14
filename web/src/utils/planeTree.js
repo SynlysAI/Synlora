@@ -22,6 +22,40 @@ export const PLANE_SCOPE_OPTIONS = [
   { value: 'group', label: '全组' }
 ]
 
+/** 范围的一句话定义；「共享」与「全组」同值不同标签，提示按标签区分。 */
+export const PLANE_SCOPE_HINTS = {
+  mine: '我负责、参与或被指派任务的课题',
+  mentoring: '我名下学生的课题',
+  group: '我可见的全部课题（含基础研究与产业化）'
+}
+
+/** 树内常驻的一行用短句，完整解释放在 ⓘ 弹层。 */
+export const PLANE_SCOPE_SHORT_HINTS = {
+  mine: PLANE_SCOPE_HINTS.mine,
+  mentoring: PLANE_SCOPE_HINTS.mentoring,
+  group: '我可见的全部课题'
+}
+
+export function planeScopeShortHint(value) {
+  return PLANE_SCOPE_SHORT_HINTS[value] || ''
+}
+
+export function planeScopeHint(value, label = '') {
+  if (value === 'group' && label === '共享') return '我可见的全部课题（含共享给我的）'
+  return PLANE_SCOPE_HINTS[value] || ''
+}
+
+/** Plane 组织节点的业务板块；未配置时归入「未分组」。 */
+export const PLANE_BUSINESS_CATEGORY_LABELS = {
+  BASIC_RESEARCH: '基础研究',
+  INDUSTRIALIZATION: '产业化',
+  MENTOR_GROUP: '导师组'
+}
+const BUSINESS_CATEGORY_ORDER = ['BASIC_RESEARCH', 'INDUSTRIALIZATION', 'MENTOR_GROUP', 'UNGROUPED']
+const UNGROUPED = 'UNGROUPED'
+/** L2 及以上才显示文字；L0/L1 只留状态点，减少重复标签。 */
+const READINESS_TEXT_MIN = new Set(['L2_READABLE', 'L3_ANALYZABLE', 'L4_VALIDATED'])
+
 export const PLANE_NODE_TYPE_LABELS = {
   WORKSPACE: '工作区',
   ORG_UNIT: '组织',
@@ -108,14 +142,19 @@ const sortValue = (node) => Number(node?.data?.sort_order ?? 0)
 
 /**
  * 把扁平载荷编成展示树：阶段材料挂阶段，实验外链与附件挂实验，其余数据面归入固定分组。
- * 未开始且没有材料的阶段折叠成一个可展开的节点。
+ * 未开始且没有材料的阶段默认隐藏（showPendingStages 打开时按普通阶段行显示）；
+ * 空课题默认隐藏（showEmptyChains 打开时显示并标记「空课题」）。
  * @param {Array<Object>} nodes Plane 返回的 nodes
  * @param {Object} [options]
  * @param {string} [options.scope] 当前范围；非「我的」时课题按负责人排序
- * @param {boolean} [options.showPendingStages] 展开「未开始的阶段」
+ * @param {boolean} [options.showPendingStages] 显示未开始且没有材料的阶段
+ * @param {boolean} [options.showEmptyChains] 显示空课题
  * @returns {Array<Object>} a-tree 可渲染的嵌套节点
  */
-export function buildResearchTree(nodes, { scope = 'mine', showPendingStages = false } = {}) {
+export function buildResearchTree(
+  nodes,
+  { scope = 'mine', showPendingStages = false, showEmptyChains = false } = {}
+) {
   const byId = new Map()
   for (const node of Array.isArray(nodes) ? nodes : []) {
     if (node?.node_id) byId.set(String(node.node_id), node)
@@ -171,15 +210,24 @@ export function buildResearchTree(nodes, { scope = 'mine', showPendingStages = f
       materialCount.set(stageId, materialCount.get(stageId) + 1)
       materialsByStage.set(stageId, [...(materialsByStage.get(stageId) || []), material])
     }
+    const hasStartedStage = stages.some(
+      (stage) => String(stage.data?.status || '').toUpperCase() !== 'NOT_STARTED'
+    )
+    const hasContent = items.some((item) => typeOf(item) !== 'STAGE')
+    const hasPendingStages = stages.some((stage) => {
+      const status = String(stage.data?.status || '').toUpperCase()
+      return status === 'NOT_STARTED' && (materialsByStage.get(objectId(stage)) || []).length === 0
+    })
+    // 空课题从原始内容判定，不随「显示未开始阶段」开关变化。
+    const empty = !hasStartedStage && !hasContent
 
     const shownStages = []
-    const pendingStages = []
     for (const stage of stages) {
       const materials = (materialsByStage.get(objectId(stage)) || []).map(wrapData)
       const node = wrap(stage, materials, { kind: 'stage', count: materials.length })
-      const started = String(stage.data?.status || '') !== 'NOT_STARTED'
+      const started = String(stage.data?.status || '').toUpperCase() !== 'NOT_STARTED'
+      // 未开始且没有材料的阶段默认完全隐藏；开关打开时按普通阶段行显示。
       if (started || materials.length > 0 || showPendingStages) shownStages.push(node)
-      else pendingStages.push(node)
     }
 
     const experiments = items.filter((item) => typeOf(item) === 'EXPERIMENT')
@@ -209,16 +257,6 @@ export function buildResearchTree(nodes, { scope = 'mine', showPendingStages = f
       grouped[groupType] = [...(grouped[groupType] || []), wrapData(item)]
     }
     const children = [...shownStages]
-    if (pendingStages.length > 0) {
-      children.push({
-        key: `${chainKey}:pending-stages`,
-        title: '未开始的阶段',
-        isLeaf: false,
-        children: pendingStages,
-        kind: 'pending-stages',
-        count: pendingStages.length
-      })
-    }
     for (const group of CHAIN_GROUPS) {
       const members = grouped[group.type]
       if (!members || members.length === 0) continue
@@ -229,13 +267,36 @@ export function buildResearchTree(nodes, { scope = 'mine', showPendingStages = f
         children: members,
         kind: 'group',
         groupType: group.type,
-        count: members.length
+        count: members.length,
+        selectable: false
       })
     }
-    return wrap(chain, children, { kind: 'chain', count: dataCount(children) })
+    return wrap(chain, children, {
+      kind: 'chain',
+      count: dataCount(children),
+      empty,
+      hasPendingStages
+    })
   }
 
   const visiting = new Set()
+  const isVisibleChain = (node) =>
+    node.kind !== 'chain' ||
+    !node.empty ||
+    showEmptyChains ||
+    (showPendingStages && node.hasPendingStages)
+  const sortChains = (chains) =>
+    chains.sort((a, b) => {
+      const emptyRank = Number(Boolean(a.empty)) - Number(Boolean(b.empty))
+      return (
+        emptyRank ||
+        String(a.planeNode?.data?.owner_name || '').localeCompare(
+          String(b.planeNode?.data?.owner_name || ''),
+          'zh'
+        ) ||
+        String(a.title).localeCompare(String(b.title), 'zh')
+      )
+    })
   const buildNode = (node) => {
     const key = String(node.node_id)
     if (visiting.has(key)) return null
@@ -246,23 +307,151 @@ export function buildResearchTree(nodes, { scope = 'mine', showPendingStages = f
       const children = kids(key)
         .map((child) => (typeOf(child) === 'CHAIN' ? buildChain(child) : buildNode(child)))
         .filter(Boolean)
-      if (typeOf(node) === 'WORKSPACE' && scope !== 'mine') {
-        children.sort(
-          (a, b) =>
-            String(a.planeNode?.data?.owner_name || '').localeCompare(String(b.planeNode?.data?.owner_name || ''), 'zh') ||
-            String(a.title).localeCompare(String(b.title), 'zh')
-        )
-      }
-      result = wrap(node, children, { kind: typeOf(node) === 'WORKSPACE' ? 'workspace' : 'node', count: dataCount(children) })
+        .filter(isVisibleChain)
+      if (typeOf(node) === 'WORKSPACE' && scope !== 'mine') sortChains(children)
+      result = wrap(node, children, {
+        kind: typeOf(node) === 'WORKSPACE' ? 'workspace' : 'node',
+        count: dataCount(children)
+      })
     }
     visiting.delete(key)
     return result
   }
 
-  return [...byId.values()]
+  const roots = [...byId.values()]
     .filter((node) => !isChild.has(String(node.node_id)))
     .map(buildNode)
     .filter(Boolean)
+
+  const categoryRank = (category) => {
+    const index = BUSINESS_CATEGORY_ORDER.indexOf(category)
+    return index === -1 ? BUSINESS_CATEGORY_ORDER.length : index
+  }
+
+  /** 单工作区且根下全是课题、且 Plane 下发了小组数据时，编成「板块 → 小组 → 课题」。 */
+  const groupChains = (tree) => {
+    if (tree.length !== 1) return tree
+    const root = tree[0]
+    if (root.kind !== 'workspace') return tree
+    const chainNodes = (root.children || []).filter((child) => child.kind === 'chain')
+    const hasGroupData = chainNodes.some((child) => child.planeNode?.data?.group)
+    // 旧版 Plane 或根下混有非课题节点：保持平铺，不丢节点。
+    if (!hasGroupData || chainNodes.length !== (root.children || []).length) {
+      return root.children?.length ? [root] : []
+    }
+
+    const divisions = new Map()
+    for (const chain of chainNodes) {
+      if (!isVisibleChain(chain)) continue
+      const group = chain.planeNode?.data?.group || {}
+      const rawCategory = String(group.business_category || '')
+      // 只认 Plane 已知板块；未知值与缺省都归入同一个「未分组」，避免出现两个同名板块。
+      const category = Object.hasOwn(PLANE_BUSINESS_CATEGORY_LABELS, rawCategory) ? rawCategory : UNGROUPED
+      const teamId = String(group.id || group.name || UNGROUPED)
+      const teamName = String(group.name || '未分组')
+      if (!divisions.has(category)) divisions.set(category, new Map())
+      const teams = divisions.get(category)
+      if (!teams.has(teamId)) teams.set(teamId, { title: teamName, chains: [] })
+      teams.get(teamId).chains.push(chain)
+    }
+
+    const divisionNodes = []
+    for (const category of [...divisions.keys()].sort((a, b) => categoryRank(a) - categoryRank(b))) {
+      const teams = divisions.get(category)
+      const teamNodes = [...teams.entries()]
+        .sort(([aId, a], [bId, b]) => {
+          const ungrouped = Number(aId === UNGROUPED) - Number(bId === UNGROUPED)
+          return ungrouped || a.title.localeCompare(b.title, 'zh')
+        })
+        .map(([teamId, team]) => ({
+          key: `team:${category}:${teamId}`,
+          title: team.title,
+          isLeaf: false,
+          children: sortChains(team.chains),
+          kind: 'team',
+          count: team.chains.length,
+          selectable: false
+        }))
+      const chains = teamNodes.reduce((total, team) => total + team.count, 0)
+      if (!chains) continue
+      const division = {
+        key: `division:${category}`,
+        title: PLANE_BUSINESS_CATEGORY_LABELS[category] || '未分组',
+        isLeaf: false,
+        children: teamNodes,
+        kind: 'division',
+        count: chains,
+        selectable: false
+      }
+      // 板块与小组都缺省时，避免「未分组 → 未分组」的重复层级。
+      if (category === UNGROUPED && teamNodes.length === 1 && teamNodes[0].title === '未分组') {
+        division.children = teamNodes[0].children
+      }
+      divisionNodes.push(division)
+    }
+    return divisionNodes
+  }
+
+  return groupChains(roots)
+}
+
+/**
+ * 统计「未开始且没有材料」的阶段数；从原始节点计算，不随树过滤变化。
+ * @param {Array<Object>} nodes Plane 返回的 nodes
+ * @returns {number}
+ */
+export function countPendingStages(nodes) {
+  const list = Array.isArray(nodes) ? nodes : []
+  const materialCounts = new Map()
+  for (const node of list) {
+    if (typeOf(node) !== 'STAGE_MATERIAL') continue
+    const stageId = String(node.data?.stage_id || '')
+    materialCounts.set(stageId, (materialCounts.get(stageId) || 0) + 1)
+  }
+  return list.filter(
+    (node) =>
+      typeOf(node) === 'STAGE' &&
+      String(node.data?.status || '').toUpperCase() === 'NOT_STARTED' &&
+      !(materialCounts.get(objectId(node)) || 0)
+  ).length
+}
+
+/**
+ * 统计空课题：没有已开始阶段，也没有数据文件 / 实验 / 预约等可见内容。
+ * @param {Array<Object>} nodes Plane 返回的 nodes
+ * @returns {number}
+ */
+export function countEmptyChains(nodes) {
+  const list = Array.isArray(nodes) ? nodes : []
+  const byId = new Map()
+  for (const node of list) {
+    if (node?.node_id) byId.set(String(node.node_id), node)
+  }
+  const childIds = new Map()
+  const link = (parentId, childId) => {
+    if (!byId.has(parentId) || !byId.has(childId)) return
+    const siblings = childIds.get(parentId) || []
+    if (!siblings.includes(childId)) siblings.push(childId)
+    childIds.set(parentId, siblings)
+  }
+  for (const node of byId.values()) {
+    const id = String(node.node_id)
+    for (const childId of Array.isArray(node.children) ? node.children : []) link(id, String(childId))
+    if (node.parent_id) link(String(node.parent_id), id)
+  }
+  let count = 0
+  for (const node of byId.values()) {
+    if (typeOf(node) !== 'CHAIN') continue
+    const children = (childIds.get(String(node.node_id)) || []).map((childId) => byId.get(childId))
+    const hasContent = children.some((child) => {
+      if (typeOf(child) === 'STAGE') {
+        return String(child.data?.status || '').toUpperCase() !== 'NOT_STARTED'
+      }
+      return true
+    })
+    if (!hasContent) count += 1
+  }
+  return count
 }
 
 /**
@@ -282,9 +471,15 @@ export function filterResearchTree(tree, query) {
         .includes(keyword)
     )
   const walk = (node) => {
+    const selfMatched = matches(node)
     const children = (node.children || []).map(walk).filter(Boolean)
-    if (!matches(node) && children.length === 0) return null
-    if (children.length > 0) expandKeys.push(node.key)
+    if (selfMatched) {
+      // 命中板块/小组/课题名时保留其全部子项，避免搜索结果只剩一个空分组行。
+      if ((node.children || []).length > 0) expandKeys.push(node.key)
+      return node
+    }
+    if (children.length === 0) return null
+    expandKeys.push(node.key)
     return children.length === (node.children || []).length
       ? node
       : { ...node, children, isLeaf: children.length === 0 }
@@ -310,6 +505,54 @@ export function planeStageStatus(status) {
 export function planeReadiness(readiness) {
   const key = String(readiness || '').toUpperCase()
   return { label: PLANE_READINESS_LABELS[key] || '', tone: READINESS_TONES[key] || 'gray' }
+}
+
+/**
+ * 树行右侧的元信息：分组显示课题数，课题始终显示负责人，文件就绪度只给 L2+ 文字。
+ * @param {Object} node buildResearchTree 的展示节点
+ * @param {Object} [options]
+ * @param {boolean} [options.compact] 窄面板：文件就绪度只留状态点
+ * @returns {{label: string, tone: string, dot?: boolean, title: string}|null}
+ */
+export function planeNodeMeta(node, { compact = false } = {}) {
+  const data = node?.planeNode?.data || {}
+  if (node?.kind === 'division' || node?.kind === 'team') {
+    return { label: `${node.count || 0} 个课题`, tone: 'gray', title: `${node.count || 0} 个课题` }
+  }
+  if (node?.kind === 'chain') {
+    const owner = String(data.owner_name || '')
+    const parts = []
+    if (owner) parts.push(owner)
+    if (node.empty) parts.push('空课题')
+    else if (node.count > 0) parts.push(`${node.count} 个文件`)
+    if (!parts.length) return null
+    return { label: parts.join(' · '), tone: 'gray', title: parts.join(' · ') }
+  }
+  if (node?.kind === 'stage') {
+    const status = planeStageStatus(data.status)
+    if (!status.label && !(node.count > 0)) return null
+    return {
+      label: [status.label, node.count > 0 ? `${node.count}` : ''].filter(Boolean).join(' · '),
+      tone: status.tone,
+      dot: true,
+      title: `${status.label}${node.count > 0 ? ` · ${node.count} 份材料` : ''}`
+    }
+  }
+  if (node?.kind === 'group') {
+    return { label: `${node.count || 0}`, tone: 'gray', title: `${node.count || 0} 项` }
+  }
+  if (node?.kind === 'data') {
+    const readiness = planeReadiness(data.readiness)
+    if (!readiness.label) return null
+    const showText = READINESS_TEXT_MIN.has(String(data.readiness || '').toUpperCase())
+    return {
+      label: compact || !showText ? '' : readiness.label,
+      tone: readiness.tone,
+      dot: true,
+      title: readiness.label
+    }
+  }
+  return null
 }
 
 /**

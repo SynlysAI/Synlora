@@ -55,8 +55,7 @@ def _make_client(**kwargs) -> httpx.AsyncClient:
     )
 
 
-async def _auth_headers(client: httpx.AsyncClient, base_url: str,
-                        username: str, password: str) -> dict[str, str]:
+async def _auth_headers(client: httpx.AsyncClient, base_url: str, username: str, password: str) -> dict[str, str]:
     """构造请求头；配置了 AI4MS 账号时登录换 token，未配置时不发送认证头。
 
     Args:
@@ -93,8 +92,7 @@ async def _call_nmrserver(path: str, payload: dict) -> dict:
         )
     try:
         async with _make_client() as client:
-            headers = await _auth_headers(
-                client, settings["base_url"], settings["username"], settings["password"])
+            headers = await _auth_headers(client, settings["base_url"], settings["username"], settings["password"])
             resp = await client.post(
                 f"{settings['base_url']}/api/v1/nmrserver/{path}",
                 headers=headers,
@@ -244,7 +242,7 @@ async def spec_nmr_search(
 # 五类谱图文件解析（同步内嵌轮询；替代 Synlora 的 job 模式）
 # ---------------------------------------------------------------------------
 
-TASK_QUICK_TIMEOUT_S = 60.0    # 上传/提交/查状态/取结果都是秒级操作
+TASK_QUICK_TIMEOUT_S = 60.0  # 上传/提交/查状态/取结果都是秒级操作
 TASK_UPLOAD_TIMEOUT_S = 120.0  # 上传单独放宽
 TASK_POLL_INTERVAL_S = 5.0
 TASK_MAX_WAIT_S_DEFAULT = 1500.0  # 轮询总预算；必须显著小于 worker job_timeout(3600s)
@@ -340,9 +338,7 @@ async def _run_spectra_task(
             "Spec_Agent 未配置服务地址：请在部署配置中设置环境变量 SPEC_AGENT_BASE_URL",
         )
     try:
-        file_bytes, file_name = await download_workspace_file(
-            path, runtime, max_bytes=TASK_FILE_MAX_BYTES
-        )
+        file_bytes, file_name = await download_workspace_file(path, runtime, max_bytes=TASK_FILE_MAX_BYTES)
     except ValueError:
         raise  # 路径类问题按参数错误抛出，由工具框架兜底
     upstream_params = dict(params or {})
@@ -373,8 +369,7 @@ async def _run_spectra_task(
                 submit = await client.post(
                     f"{base}/api/v1/tasks/{endpoint}",
                     headers=headers,
-                    json={"input": {"input_type": "file_id", "file_id": file_id},
-                          "params": upstream_params},
+                    json={"input": {"input_type": "file_id", "file_id": file_id}, "params": upstream_params},
                 )
             except httpx.HTTPError as exc:
                 return _error("http_error", f"提交解析任务失败: {exc}")
@@ -398,8 +393,7 @@ async def _run_spectra_task(
                     break
                 if status in ("failed", "canceled", "cancelled"):
                     try:
-                        result_resp = await client.get(
-                            f"{base}/api/v1/tasks/{task_id}/result", headers=headers)
+                        result_resp = await client.get(f"{base}/api/v1/tasks/{task_id}/result", headers=headers)
                         err, data = _unwrap(result_resp, "获取任务失败原因")
                         reason = _error_text((data or {}).get("error")) if not err else err["message"]
                     except httpx.HTTPError:
@@ -440,7 +434,7 @@ class SpecTaskInput(BaseModel):
     params: dict | None = Field(
         default=None,
         description="任务参数字典（可选）。可用字段与默认值见 spec-spectra 技能的参数表；"
-                    "不认识的字段不要传，自造字段会被上游静默忽略",
+        "不认识的字段不要传，自造字段会被上游静默忽略",
     )
 
 
@@ -455,9 +449,7 @@ def _spectra_tool(endpoint: str, display_name: str, description: str, default_mo
         args_schema=SpecTaskInput,
         name_or_callable=f"spec_task_{endpoint}",
     )
-    async def spectra_task(
-        path: str, params: dict | None = None, runtime: ToolRuntime = None
-    ) -> dict:
+    async def spectra_task(path: str, params: dict | None = None, runtime: ToolRuntime = None) -> dict:
         return await _run_spectra_task(endpoint, default_mode, path, params, runtime)
 
     return spectra_task
@@ -486,5 +478,7 @@ SPEC_TASK_LCMS_DESCRIPTION = """解析液质（LC-MS）数据文件，基本无�
 spec_task_nmr = _spectra_tool("nmr", "核磁谱图文件解析", SPEC_TASK_NMR_DESCRIPTION)
 spec_task_ir = _spectra_tool("ir", "红外光谱文件解析", SPEC_TASK_IR_DESCRIPTION)
 spec_task_gpc = _spectra_tool("gpc", "GPC 谱图文件解析", SPEC_TASK_GPC_DESCRIPTION)
-spec_task_raman = _spectra_tool("raman", "拉曼光谱文件解析", SPEC_TASK_RAMAN_DESCRIPTION, default_mode="function_groups")
+spec_task_raman = _spectra_tool(
+    "raman", "拉曼光谱文件解析", SPEC_TASK_RAMAN_DESCRIPTION, default_mode="function_groups"
+)
 spec_task_lcms = _spectra_tool("lcms", "液质数据文件解析", SPEC_TASK_LCMS_DESCRIPTION)

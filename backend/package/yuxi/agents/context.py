@@ -285,12 +285,12 @@ class BaseContext:
     )
 
     summary_threshold: int = field(
-        default=DEFAULT_SUMMARY_THRESHOLD_K,
+        default=0,
         metadata={
             "name": "上下文摘要触发阈值 (K)",
             "description": (
-                f"当上下文大小超过该值时，启用摘要功能以优化上下文使用。单位为 K，默认值为 "
-                f"{DEFAULT_SUMMARY_THRESHOLD_K}K。"
+                "0 表示按模型上下文自动计算（约 80%）；大于 0 时使用该值（单位 K）。"
+                f"模型上下文未知时回退 {DEFAULT_SUMMARY_THRESHOLD_K}K。"
             ),
             "type": "number",
             "auth": "admin",

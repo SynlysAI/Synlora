@@ -81,7 +81,18 @@
         <button
           type="button"
           class="workspace-nav-item secondary"
+          :class="{ active: activeKey === 'personal' && isSameOrChildPath(currentPath, conversationArtifactsPath) }"
+          title="每个对话的工作目录：Agent 生成的文件与自动保存的运行记录"
+          @click="$emit('select-path', conversationArtifactsPath)"
+        >
+          <MessagesSquare :size="16" />
+          <span>对话产物</span>
+        </button>
+        <button
+          type="button"
+          class="workspace-nav-item secondary"
           :class="{ active: activeKey === 'personal' && isSameOrChildPath(currentPath, agentsPath) }"
+          title="Agent 上下文文件（AGENTS.md / USER.md / MEMORY.md）与个人 Skill"
           @click="$emit('select-path', agentsPath)"
         >
           <Bot :size="16" />
@@ -91,6 +102,7 @@
           type="button"
           class="workspace-nav-item secondary"
           :class="{ active: activeKey === 'personal' && isSameOrChildPath(currentPath, savedArtifactsPath) }"
+          title="从对话交付物卡片主动保存的文件"
           @click="$emit('select-path', savedArtifactsPath)"
         >
           <FileOutput :size="16" />
@@ -140,13 +152,25 @@
 
 <script setup>
 import { computed, ref } from 'vue'
-import { Bot, ChevronDown, CircleUserRound, FileOutput, FlaskConical, Folder, FolderPlus, Loader2, Upload } from '@lucide/vue'
+import {
+  Bot,
+  ChevronDown,
+  CircleUserRound,
+  FileOutput,
+  FlaskConical,
+  Folder,
+  FolderPlus,
+  Loader2,
+  MessagesSquare,
+  Upload
+} from '@lucide/vue'
 import FileTypeIcon from '@/components/common/FileTypeIcon.vue'
 import { useOutsidePointerdown } from '@/composables/useOutsidePointerdown'
 
+const conversationArtifactsPath = '/projects'
 const savedArtifactsPath = '/saved_artifacts'
 const agentsPath = '/agents/'
-const quickAccessPaths = [savedArtifactsPath, agentsPath]
+const quickAccessPaths = [conversationArtifactsPath, savedArtifactsPath, agentsPath]
 
 const normalizePath = (path) => String(path || '/').replace(/\/$/, '') || '/'
 const isSameOrChildPath = (path, targetPath) => {
@@ -178,7 +202,7 @@ const uploadActionMenuOpen = ref(false)
 const uploadActionMenuRef = ref(null)
 const personalExpanded = ref(true)
 
-// 「全部文件」在个人空间的根目录与其子目录（智能体文件、保存的产物之外）下保持高亮。
+// 「全部文件」在个人空间的根目录与其子目录（三个快捷入口之外）下保持高亮。
 const isPersonalRoot = computed(
   () => !quickAccessPaths.some((target) => isSameOrChildPath(props.currentPath, target))
 )

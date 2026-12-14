@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
+import { runInNewContext } from 'node:vm'
 
 const treeUtils = await import('../../src/utils/planeTree.js')
 
@@ -114,22 +115,22 @@ const find = (list, title) => list.find((node) => node.title === title)
 const titles = (list) => list.map((node) => node.title)
 
 test('展示树把材料挂到阶段、把实验数据挂到实验，并折叠未开始的空阶段', () => {
-  const tree = treeUtils.buildResearchTree(fixture(), { scope: 'group' })
+  const tree = treeUtils.buildResearchTree(fixture(), { scope: 'group', showEmptyChains: true })
   const root = tree[0]
   assert.equal(root.title, '公共工作区')
-  // 非「我的」范围：课题按负责人排序。
-  assert.deepEqual(titles(root.children), ['课题 B', '课题 A'])
+  // 空课题排在有内容的课题之后。
+  assert.deepEqual(titles(root.children), ['课题 A', '课题 B'])
   const chain = find(root.children, '课题 A')
   assert.equal(chain.kind, 'chain')
-  assert.deepEqual(titles(chain.children), ['文献调研', '开题', '未开始的阶段', '实验记录', '数据文件', '课题上传', '仪器预约', '阶段材料'])
+  // 未开始且没有材料的阶段默认完全隐藏，不再出现灰色包装行。
+  assert.deepEqual(titles(chain.children), ['文献调研', '开题', '实验记录', '数据文件', '课题上传', '仪器预约', '阶段材料'])
 
   const literature = find(chain.children, '文献调研')
   assert.equal(literature.kind, 'stage')
   assert.equal(literature.count, 1)
   assert.deepEqual(titles(literature.children), ['paper.pdf'])
 
-  const pending = find(chain.children, '未开始的阶段')
-  assert.deepEqual(titles(pending.children), ['选题'])
+  assert.equal(find(chain.children, '未开始的阶段'), undefined)
 
   const experiments = find(chain.children, '实验记录')
   // 分组计数是组内条目数（一条实验记录），不是其下数据文件数。
@@ -144,17 +145,204 @@ test('展示树把材料挂到阶段、把实验数据挂到实验，并折叠�
 })
 
 test('显示未开始阶段时不再折叠，空分组不渲染', () => {
-  const tree = treeUtils.buildResearchTree(fixture(), { showPendingStages: true })
+  const tree = treeUtils.buildResearchTree(fixture(), { showPendingStages: true, showEmptyChains: true })
   const chain = find(tree[0].children, '课题 A')
   assert.equal(find(chain.children, '未开始的阶段'), undefined)
   assert.deepEqual(titles(chain.children).slice(0, 3), ['文献调研', '选题', '开题'])
 
   const bare = [{ node_id: 'workspace:w', type: 'WORKSPACE', label: 'W', children: [] }]
-  assert.deepEqual(titles(treeUtils.buildResearchTree(bare)), ['W'])
+  // 空工作区根节点不再占一行，直接显示空态。
+  assert.deepEqual(titles(treeUtils.buildResearchTree(bare)), [])
+})
+
+test('按板块→小组→课题分组；无小组数据时回落平铺', () => {
+  const workspace = { node_id: 'workspace:w', type: 'WORKSPACE', label: 'W', children: ['chain:a', 'chain:b'] }
+  const chainA = {
+    node_id: 'chain:a',
+    type: 'CHAIN',
+    label: '课题 A',
+    parent_id: 'workspace:w',
+    children: [],
+    data: {
+      owner_name: '王同学',
+      group: { id: 'team-a', name: '石墨负极小组', business_category: 'BASIC_RESEARCH' }
+    }
+  }
+  const chainB = {
+    node_id: 'chain:b',
+    type: 'CHAIN',
+    label: '课题 B',
+    parent_id: 'workspace:w',
+    children: [],
+    data: {
+      owner_name: '李同学',
+      group: { id: 'team-b', name: '器件小组', business_category: 'INDUSTRIALIZATION' }
+    }
+  }
+
+  const tree = treeUtils.buildResearchTree([workspace, chainA, chainB], { showEmptyChains: true })
+  assert.deepEqual(titles(tree), ['基础研究', '产业化'])
+  assert.equal(tree[0].kind, 'division')
+  assert.equal(tree[0].count, 1)
+  assert.deepEqual(titles(tree[0].children), ['石墨负极小组'])
+  assert.deepEqual(titles(tree[0].children[0].children), ['课题 A'])
+  assert.equal(tree[0].children[0].kind, 'team')
+
+  // 旧版 Plane 没有 group 字段：保持原来的 WORKSPACE → 课题平铺。
+  const flat = [
+    workspace,
+    { ...chainA, data: { owner_name: '王同学' } },
+    { ...chainB, data: { owner_name: '李同学' } }
+  ]
+  const flatTree = treeUtils.buildResearchTree(flat, { showEmptyChains: true })
+  assert.equal(flatTree[0].title, 'W')
+  assert.deepEqual(titles(flatTree[0].children), ['课题 A', '课题 B'])
+})
+
+test('分组默认隐藏空课题；未知板块归入同一个未分组；搜索小组名保留子项', () => {
+  const workspace = {
+    node_id: 'workspace:w',
+    type: 'WORKSPACE',
+    label: 'W',
+    children: ['chain:a', 'chain:e', 'chain:u', 'chain:n']
+  }
+  const chainA = {
+    node_id: 'chain:a',
+    type: 'CHAIN',
+    label: '课题 A',
+    parent_id: 'workspace:w',
+    children: ['stage:sa'],
+    data: { owner_name: '王同学', group: { id: 'team-a', name: '石墨负极小组', business_category: 'BASIC_RESEARCH' } }
+  }
+  const stageA = {
+    node_id: 'stage:sa',
+    type: 'STAGE',
+    label: '实验',
+    parent_id: 'chain:a',
+    plane_object: { id: 'sa' },
+    data: { status: 'IN_PROGRESS' }
+  }
+  const chainEmpty = {
+    node_id: 'chain:e',
+    type: 'CHAIN',
+    label: '空课题',
+    parent_id: 'workspace:w',
+    children: [],
+    data: { owner_name: '张三', group: { id: 'team-a', name: '石墨负极小组', business_category: 'BASIC_RESEARCH' } }
+  }
+  const chainUnknown = {
+    node_id: 'chain:u',
+    type: 'CHAIN',
+    label: '未知板块课题',
+    parent_id: 'workspace:w',
+    children: [],
+    data: { owner_name: '李四', group: { id: 'team-u', name: '未知板块小组', business_category: 'UNKNOWN' } }
+  }
+  const chainNone = {
+    node_id: 'chain:n',
+    type: 'CHAIN',
+    label: '无小组课题',
+    parent_id: 'workspace:w',
+    children: [],
+    data: { owner_name: '赵五' }
+  }
+  const nodes = [workspace, chainA, stageA, chainEmpty, chainUnknown, chainNone]
+
+  const hidden = treeUtils.buildResearchTree(nodes)
+  assert.equal(find(hidden[0].children[0].children, '空课题'), undefined)
+  const shown = treeUtils.buildResearchTree(nodes, { showEmptyChains: true })
+  assert.equal(find(shown[0].children[0].children, '空课题').empty, true)
+
+  // 未知板块与缺省小组都落在同一个「未分组」板块，不能出现两个同名板块。
+  assert.deepEqual(titles(shown), ['基础研究', '未分组'])
+  assert.deepEqual(titles(find(shown, '未分组').children), ['未知板块小组', '未分组'])
+
+  const hit = treeUtils.filterResearchTree(shown, '石墨负极小组')
+  assert.equal(hit.tree[0].title, '基础研究')
+  assert.deepEqual(titles(hit.tree[0].children[0].children), ['课题 A', '空课题'])
+})
+
+test('只有未开始空阶段的课题默认隐藏；打开未开始开关后带空课题标记显示', () => {
+  const nodes = [
+    { node_id: 'workspace:w', type: 'WORKSPACE', label: 'W', children: ['chain:a'] },
+    { node_id: 'chain:a', type: 'CHAIN', label: 'A', parent_id: 'workspace:w', children: ['stage:s1'] },
+    {
+      node_id: 'stage:s1',
+      type: 'STAGE',
+      label: '选题',
+      parent_id: 'chain:a',
+      plane_object: { id: 's1' },
+      data: { status: 'NOT_STARTED' }
+    }
+  ]
+  const hidden = treeUtils.buildResearchTree(nodes)
+  assert.deepEqual(hidden, [])
+
+  const pending = treeUtils.buildResearchTree(nodes, { showPendingStages: true })
+  assert.equal(pending[0].children[0].empty, true)
+  assert.equal(pending[0].children[0].hasPendingStages, true)
+  assert.deepEqual(titles(pending[0].children[0].children), ['选题'])
+
+  const emptyShown = treeUtils.buildResearchTree(nodes, { showEmptyChains: true })
+  assert.deepEqual(titles(emptyShown[0].children), ['A'])
+})
+
+test('未开始阶段与空课题计数来自原始节点，不随树过滤变化', () => {
+  const nodes = [
+    { node_id: 'workspace:w', type: 'WORKSPACE', label: 'W', children: ['chain:a', 'chain:b'] },
+    { node_id: 'chain:a', type: 'CHAIN', label: 'A', parent_id: 'workspace:w', children: ['stage:s1', 'stage:s2'] },
+    {
+      node_id: 'stage:s1',
+      type: 'STAGE',
+      label: '选题',
+      parent_id: 'chain:a',
+      plane_object: { id: 's1' },
+      data: { status: 'NOT_STARTED' }
+    },
+    {
+      node_id: 'stage:s2',
+      type: 'STAGE',
+      label: '实验',
+      parent_id: 'chain:a',
+      plane_object: { id: 's2' },
+      data: { status: 'IN_PROGRESS' }
+    },
+    { node_id: 'chain:b', type: 'CHAIN', label: 'B', parent_id: 'workspace:w', children: [] }
+  ]
+  assert.equal(treeUtils.countPendingStages(nodes), 1)
+  assert.equal(treeUtils.countEmptyChains(nodes), 1)
+
+  const hidden = treeUtils.buildResearchTree(nodes)
+  assert.deepEqual(titles(hidden[0].children), ['A'])
+  const shown = treeUtils.buildResearchTree(nodes, { showEmptyChains: true })
+  assert.deepEqual(titles(shown[0].children), ['A', 'B'])
+})
+
+test('行元信息：课题始终显示负责人，L0/L1 只留点，L2+ 显示文字', () => {
+  const chain = { kind: 'chain', count: 3, planeNode: { data: { owner_name: '庄晟珏' } } }
+  assert.equal(treeUtils.planeNodeMeta(chain).label, '庄晟珏 · 3 个文件')
+  const empty = { kind: 'chain', count: 0, empty: true, planeNode: { data: { owner_name: '庄晟珏' } } }
+  assert.equal(treeUtils.planeNodeMeta(empty).label, '庄晟珏 · 空课题')
+
+  const storage = { kind: 'data', planeNode: { data: { readiness: 'L0_STORAGE' } } }
+  assert.equal(treeUtils.planeNodeMeta(storage).label, '')
+  assert.equal(treeUtils.planeNodeMeta(storage).dot, true)
+  const readable = { kind: 'data', planeNode: { data: { readiness: 'L2_READABLE' } } }
+  assert.equal(treeUtils.planeNodeMeta(readable).label, 'AI 可读')
+  assert.equal(treeUtils.planeNodeMeta(readable, { compact: true }).label, '')
+})
+
+test('范围提示区分「我的 / 我指导的 / 全组 / 共享」', () => {
+  assert.equal(treeUtils.planeScopeHint('mine'), '我负责、参与或被指派任务的课题')
+  assert.equal(treeUtils.planeScopeHint('mentoring'), '我名下学生的课题')
+  assert.equal(treeUtils.planeScopeHint('group', '全组'), '我可见的全部课题（含基础研究与产业化）')
+  assert.equal(treeUtils.planeScopeHint('group', '共享'), '我可见的全部课题（含共享给我的）')
+  assert.equal(treeUtils.planeScopeShortHint('mine'), '我负责、参与或被指派任务的课题')
+  assert.equal(treeUtils.planeScopeShortHint('group'), '我可见的全部课题')
 })
 
 test('搜索保留命中路径的祖先并给出需要展开的节点', () => {
-  const tree = treeUtils.buildResearchTree(fixture())
+  const tree = treeUtils.buildResearchTree(fixture(), { showEmptyChains: true })
   const hit = treeUtils.filterResearchTree(tree, 'nmr')
   assert.equal(hit.tree.length, 1)
   assert.deepEqual(titles(hit.tree[0].children[0].children[0].children), ['实验 #1'])
@@ -245,8 +433,11 @@ test('树内「带入对话」按钮在两个入口都有监听：对话里写�
   assert.match(space, /@quote-node="quoteNode"/)
   const handler = space.slice(space.indexOf('const quoteNode = (node) =>'), space.indexOf('const copyValue'))
   assert.match(handler, /router\.push\(\{ name: 'AgentComp', query: \{ \.\.\.route\.query, prefill: mention \} \}\)/)
-  // 分组与「未开始的阶段」是包装节点：选中不应把空节点送进详情面板。
-  assert.match(tree, /if \(data\?\.planeNode\) emit\('select-node', data\.planeNode\)/)
+  // 分组与空内容是包装节点：选中不应把空节点送进详情面板。
+  assert.match(
+    tree,
+    /if \(data\?\.planeNode\) \{\s*emit\('select-node', data\.planeNode\)\s*return\s*\}/
+  )
 })
 
 test('对话右侧栏只有一个分区时不再重复「文件」标题，科研空间树走共享 store', () => {
@@ -276,6 +467,22 @@ test('工作区侧栏收敛为科研空间与个人空间，上传入口只在�
   assert.doesNotMatch(source, /<span>个人文件<\/span>/)
   const view = readFileSync(new URL('../../src/views/WorkspaceView.vue', import.meta.url), 'utf8')
   assert.match(view, /return '个人空间'/)
+})
+
+test('科研空间阅读区首次打开时占一半，之后恢复保存的宽度', () => {
+  const source = readFileSync(new URL('../../src/components/workspace/ResearchSpacePanel.vue', import.meta.url), 'utf8')
+  const start = source.indexOf('const DETAIL_WIDTH_KEY = ')
+  const end = source.indexOf('const detailWidthPercent = ', start)
+  let savedWidth = null
+  const readDetailWidth = runInNewContext(`${source.slice(start, end)}\nreadDetailWidth`, {
+    localStorage: { getItem: () => savedWidth }
+  })
+
+  assert.equal(readDetailWidth(), 50)
+  savedWidth = '65'
+  assert.equal(readDetailWidth(), 65)
+  savedWidth = '90'
+  assert.equal(readDetailWidth(), 80)
 })
 
 test('科研空间 store 复用快照、按 viewer 回退范围并记住手动选择', async () => {
@@ -319,7 +526,10 @@ test('科研空间 store 复用快照、按 viewer 回退范围并记住手动�
       tree_version: version,
       nodes: [],
       viewer: {
-        scopes: [{ value: 'mine', label: '我的' }, { value: 'group', label: '全组' }],
+        scopes: [
+          { value: 'mine', label: '我的', count: 3 },
+          { value: 'group', label: '全组', count: 7 }
+        ],
         default_scope: 'group'
       }
     })
@@ -335,6 +545,7 @@ test('科研空间 store 复用快照、按 viewer 回退范围并记住手动�
     // 没有记忆时跟随 Plane 的默认范围：服务端先按默认返回「我的」，随后带默认范围重取一次。
     assert.equal(research.scope, 'group')
     assert.deepEqual(research.scopes.map((scope) => scope.value), ['mine', 'group'])
+    assert.deepEqual(research.scopes.map((scope) => scope.count), [3, 7])
     assert.deepEqual(calls.map((call) => call.scope), [undefined, 'group'])
     assert.equal(research.loading, false)
 

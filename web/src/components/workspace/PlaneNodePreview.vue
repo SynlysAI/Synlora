@@ -1,12 +1,13 @@
 <template>
-  <div class="plane-node-preview" :class="{ 'is-expanded': expanded }">
+  <div class="plane-node-preview" :class="{ 'is-expanded': expanded, 'is-embedded': embedded }">
     <div class="preview-toolbar">
-      <span class="preview-name" :title="displayName">{{ displayName }}</span>
+      <span v-if="!embedded" class="preview-name" :title="displayName">{{ displayName }}</span>
       <span class="preview-actions">
-        <a-button v-if="referenceText" type="text" size="small" @click="copyReference">复制引用</a-button>
+        <a-button v-if="referenceText && !embedded" type="text" size="small" @click="copyReference">复制引用</a-button>
         <a-button v-if="canDownload" type="text" size="small" @click="download">下载</a-button>
         <a-button v-if="status === 'error'" type="text" size="small" @click="load">重试</a-button>
-        <a-button v-if="expanded" type="text" size="small" @click="emit('close')">关闭</a-button>
+        <a-button v-if="embedded" type="text" size="small" @click="emit('close')">关闭</a-button>
+        <a-button v-else-if="expanded" type="text" size="small" @click="emit('close')">关闭</a-button>
         <a-button v-else type="text" size="small" @click="emit('expand')">放大</a-button>
       </span>
     </div>
@@ -21,7 +22,7 @@
         :show-download="false"
         :show-close="false"
         :show-fullscreen="false"
-        :full-height="expanded"
+        :full-height="expanded || embedded"
       />
     </div>
   </div>
@@ -38,14 +39,19 @@ import { planeNodeMention } from '@/utils/planeTree'
 const props = defineProps({
   node: { type: Object, required: true },
   fileName: { type: String, default: '' },
-  expanded: { type: Boolean, default: false }
+  expanded: { type: Boolean, default: false },
+  /** 嵌入 /workspace 文档区：填满高度，标题/引用/放大由外层头部提供。 */
+  embedded: { type: Boolean, default: false },
+  /** 404 时刷新树并重试一次。 */
+  onNotFound: { type: Function, default: null }
 })
 
 const emit = defineEmits(['expand', 'close'])
 
 const { status, preview, errorMessage, load } = usePlaneNodePreview({
   node: toRef(props, 'node'),
-  fileName: toRef(props, 'fileName')
+  fileName: toRef(props, 'fileName'),
+  onNotFound: toRef(props, 'onNotFound')
 })
 
 const displayName = computed(
@@ -134,8 +140,15 @@ const download = () => {
   height: 100%;
 }
 
-.plane-node-preview.is-expanded .preview-body {
+.plane-node-preview.is-expanded .preview-body,
+.plane-node-preview.is-embedded .preview-body {
   flex: 1;
   height: auto;
+}
+
+.plane-node-preview.is-embedded {
+  height: 100%;
+  border: 0;
+  border-radius: 0;
 }
 </style>

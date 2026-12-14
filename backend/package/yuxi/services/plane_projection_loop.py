@@ -12,7 +12,6 @@ from datetime import timedelta
 from time import monotonic
 
 from sqlalchemy import func, select
-
 from yuxi.services.plane_session_compat_service import AUTOMATION_EXTERNAL_RUN_ID_PREFIX
 from yuxi.storage.postgres.manager import pg_manager
 from yuxi.storage.postgres.models_business import AgentRun, PlaneCompatRun

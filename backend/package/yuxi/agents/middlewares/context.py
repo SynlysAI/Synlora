@@ -23,7 +23,6 @@ async def context_based_model(request: ModelRequest, handler: Callable[[ModelReq
 
     request = request.override(model=model)
     logger.debug(
-        f"Using model {redact_model_spec_for_log(model_spec)} for request "
-        f"{request.messages[-1].content[:200]}"
+        f"Using model {redact_model_spec_for_log(model_spec)} for request {request.messages[-1].content[:200]}"
     )
     return await handler(request)

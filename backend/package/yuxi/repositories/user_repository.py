@@ -91,9 +91,7 @@ class UserRepository:
 
     async def get_active_by_username_with_db(self, db: AsyncSession, username: str) -> User | None:
         """使用指定的 db 按用户名获取未删除用户。"""
-        result = await db.execute(
-            select(User).where(User.username == username, User.is_deleted == 0)
-        )
+        result = await db.execute(select(User).where(User.username == username, User.is_deleted == 0))
         return result.scalar_one_or_none()
 
     async def list_by_uids(self, uids: list[str]) -> list[User]:

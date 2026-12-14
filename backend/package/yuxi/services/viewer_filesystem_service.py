@@ -28,6 +28,16 @@ SEARCH_MAX_RESULTS = 100
 SEARCH_MAX_DIRECTORIES = 600
 MAX_VIEWER_UPLOAD_BYTES = 100 * 1024 * 1024
 MAX_VIEWER_DOWNLOAD_BYTES = 1024 * 1024 * 1024
+# Workdir 内由系统维护的约定目录：对话目录树用可读标题向用户解释其用途。
+WORKDIR_INTERNAL_DIRECTORY_DISPLAY = {
+    "/outputs": ("对话自动产物", "Agent 运行时自动保存的内容：工具结果存档与上下文摘要。"),
+    "/outputs/large_tool_results": (
+        "工具结果存档",
+        "工具返回过大时自动落盘的完整结果，Agent 会按需读回；新文件以工具名开头，历史文件可能仍是原始调用 ID。",
+    ),
+    "/outputs/conversation_history": ("上下文摘要", "上下文压缩时落盘的对话历史摘要。"),
+    "/uploads": ("对话附件", "本对话上传的附件。"),
+}
 
 
 async def _viewer_state(*, thread_id: str, current_user, db) -> AuthorizedWorkdir:
@@ -54,7 +64,7 @@ def _entry(access: AuthorizedWorkdir, parent_scope: str, item: dict) -> dict:
         scope = f"/{scope}"
     is_dir = bool(item.get("is_dir"))
     runtime_path = runtime_path_for_workdir_scope(access.workdir_path, scope)
-    return {
+    entry = {
         "path": f"{scope}/" if is_dir else scope,
         "name": str(item["name"]),
         "is_dir": is_dir,
@@ -62,6 +72,10 @@ def _entry(access: AuthorizedWorkdir, parent_scope: str, item: dict) -> dict:
         "modified_at": utc_isoformat_from_timestamp(float(item.get("modified_at") or 0)) or "",
         "artifact_url": None if is_dir else f"/api/chat/thread/{access.thread_id}/artifacts/{runtime_path.lstrip('/')}",
     }
+    display = WORKDIR_INTERNAL_DIRECTORY_DISPLAY.get(scope) if is_dir else None
+    if display is not None:
+        entry["title"], entry["description"] = display
+    return entry
 
 
 async def _list_directory(access: AuthorizedWorkdir, scope: str) -> list[dict]:
@@ -84,7 +98,7 @@ async def list_viewer_filesystem_tree(*, thread_id: str, path: str, current_user
     """列出实时 Project Workdir；根路径 `/` 直接表示 Workdir 根。"""
     access = await _viewer_state(thread_id=thread_id, current_user=current_user, db=db)
     _validate_viewer_path(access, path)
-    return {"entries": await _list_directory(access, path)}
+    return {"entries": await _list_directory(access, path), "workdir_path": access.workdir_path}
 
 
 async def search_viewer_files(*, thread_id: str, query: str, current_user, db) -> dict:

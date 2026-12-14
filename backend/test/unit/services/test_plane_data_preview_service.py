@@ -137,12 +137,30 @@ async def test_read_data_node_preview_maps_plane_errors(monkeypatch, response, s
 
 @pytest.mark.asyncio
 async def test_read_data_node_preview_rejects_oversized_content(monkeypatch):
-    _install(monkeypatch, responses=[FakeResponse(200, content=b"x" * (21 * 1024 * 1024))])
+    assert service.PREVIEW_MAX_BYTES == 50 * 1024 * 1024
+    monkeypatch.setattr(service, "PREVIEW_MAX_BYTES", 1024 * 1024)
+    _install(monkeypatch, responses=[FakeResponse(200, content=b"x" * (2 * 1024 * 1024))])
 
     with pytest.raises(service.PlaneDataReferenceError) as exc:
         await service.read_data_node_preview(None, USER, node_id=NODE)
 
     assert (exc.value.status_code, exc.value.code) == (413, "plane_data_node_too_large")
+    assert "50 MB" in exc.value.message
+
+
+@pytest.mark.asyncio
+async def test_read_data_node_preview_passes_plane_too_large_message(monkeypatch):
+    """Plane 侧上限可能不同：优先透传其实际 message。"""
+    _install(
+        monkeypatch,
+        responses=[FakeResponse(413, payload={"message": "文件超过 20 MB，无法在线预览。"})],
+    )
+
+    with pytest.raises(service.PlaneDataReferenceError) as exc:
+        await service.read_data_node_preview(None, USER, node_id=NODE)
+
+    assert (exc.value.status_code, exc.value.code) == (413, "plane_data_node_too_large")
+    assert exc.value.message == "文件超过 20 MB，无法在线预览。"
 
 
 @pytest.mark.asyncio

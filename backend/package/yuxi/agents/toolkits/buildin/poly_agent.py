@@ -29,11 +29,11 @@ from yuxi.agents.toolkits.buildin._ai4ms_auth import Ai4msTokenProvider
 from yuxi.agents.toolkits.buildin._workspace_io import download_workspace_file
 from yuxi.agents.toolkits.registry import tool
 
-CONNECT_TIMEOUT_S = 10.0     # 连接超时（宿主不可达时快速失败）
-REQUEST_TIMEOUT_S = 600.0    # 读超时（上游同步执行模型推理，实测 44s，放宽留余量）
-POLL_TIMEOUT_S = 60.0        # 轮询单个请求的读超时
-POLL_INTERVAL_S = 5.0        # 兜底轮询间隔（正常响应即终态，不进入轮询）
-UPLOAD_TIMEOUT_S = 120.0     # 光谱文件上传单独放宽
+CONNECT_TIMEOUT_S = 10.0  # 连接超时（宿主不可达时快速失败）
+REQUEST_TIMEOUT_S = 600.0  # 读超时（上游同步执行模型推理，实测 44s，放宽留余量）
+POLL_TIMEOUT_S = 60.0  # 轮询单个请求的读超时
+POLL_INTERVAL_S = 5.0  # 兜底轮询间隔（正常响应即终态，不进入轮询）
+UPLOAD_TIMEOUT_S = 120.0  # 光谱文件上传单独放宽
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 上游限制 10MiB，超限直接本地拒绝
 
 # 上游 base 路径段（与 /api/v1 拼接）
@@ -95,18 +95,20 @@ def _error_text(error: object, fallback: str) -> str:
         拼好的错误描述。
     """
     if isinstance(error, dict):
-        text = "：".join(str(error.get(k) or "").strip()
-                        for k in ("message", "detail")
-                        if error.get(k))
+        text = "：".join(str(error.get(k) or "").strip() for k in ("message", "detail") if error.get(k))
         return text or json.dumps(error, ensure_ascii=False)
     if error:
         return str(error)
     return fallback
 
 
-async def _post_run(client: httpx.AsyncClient, base_url: str, token: str,
-                    payload: dict,
-                    file_part: tuple[str, tuple[str, bytes, str]] | None) -> httpx.Response:
+async def _post_run(
+    client: httpx.AsyncClient,
+    base_url: str,
+    token: str,
+    payload: dict,
+    file_part: tuple[str, tuple[str, bytes, str]] | None,
+) -> httpx.Response:
     """提交算法运行（JSON 或 multipart 二选一）。
 
     Args:
@@ -121,17 +123,20 @@ async def _post_run(client: httpx.AsyncClient, base_url: str, token: str,
     """
     headers = {"Authorization": f"Bearer {token}"}
     if file_part is None:
-        return await client.post(f"{base_url}{RUNS_PATH}", headers=headers,
-                                 json=payload, timeout=REQUEST_TIMEOUT_S)
+        return await client.post(f"{base_url}{RUNS_PATH}", headers=headers, json=payload, timeout=REQUEST_TIMEOUT_S)
     field, upload = file_part
     return await client.post(
-        f"{base_url}{RUNS_PATH}:multipart", headers=headers,
+        f"{base_url}{RUNS_PATH}:multipart",
+        headers=headers,
         data={"payload": json.dumps(payload, ensure_ascii=False)},
-        files={field: upload}, timeout=UPLOAD_TIMEOUT_S)
+        files={field: upload},
+        timeout=UPLOAD_TIMEOUT_S,
+    )
 
 
-async def _run_algorithm(algorithm_id: str, input_snapshot: dict,
-                         file_part: tuple[str, tuple[str, bytes, str]] | None = None) -> dict:
+async def _run_algorithm(
+    algorithm_id: str, input_snapshot: dict, file_part: tuple[str, tuple[str, bytes, str]] | None = None
+) -> dict:
     """调用 Poly_Agent 垂类算法并归一化为工具结果。
 
     上游创建接口同步阻塞执行：正常响应即终态（completed/failed）；若上游
@@ -172,13 +177,11 @@ async def _run_algorithm(algorithm_id: str, input_snapshot: dict,
                     "（AI4MS_USERNAME / AI4MS_PASSWORD），或确认该账号未被停用",
                 )
             if resp.status_code != 200:
-                return _error("http_error",
-                              f"高分子预测服务返回 {resp.status_code}: {resp.text[:300]}")
+                return _error("http_error", f"高分子预测服务返回 {resp.status_code}: {resp.text[:300]}")
             try:
                 body = resp.json() or {}
             except ValueError:
-                return _error("upstream_error",
-                              f"高分子预测服务返回非 JSON: {resp.text[:200]}")
+                return _error("upstream_error", f"高分子预测服务返回非 JSON: {resp.text[:200]}")
             if body.get("code") != 0:
                 detail = body.get("data")
                 if isinstance(detail, dict):
@@ -189,8 +192,7 @@ async def _run_algorithm(algorithm_id: str, input_snapshot: dict,
                 )
             data = body.get("data")
             if not isinstance(data, dict) or not data.get("run_id"):
-                return _error("upstream_error",
-                              f"高分子预测服务返回结构异常: {str(data)[:200]}")
+                return _error("upstream_error", f"高分子预测服务返回结构异常: {str(data)[:200]}")
             run_id = str(data["run_id"])
             status = str(data.get("status") or "")
             while status in ("queued", "running") and time.monotonic() < deadline:
@@ -198,7 +200,8 @@ async def _run_algorithm(algorithm_id: str, input_snapshot: dict,
                 poll = await client.get(
                     f"{base_url}{RUNS_PATH}/{run_id}",
                     headers={"Authorization": f"Bearer {token}"},
-                    timeout=POLL_TIMEOUT_S)
+                    timeout=POLL_TIMEOUT_S,
+                )
                 if poll.status_code != 200:
                     break  # 轮询失败不掩盖已有结果：交给下方按当前状态收尾
                 try:
@@ -234,20 +237,20 @@ def _result_from_run(run_id: str, status: str, data: dict) -> dict:
         return _error(
             "upstream_error",
             "算法执行失败：" + _error_text(data.get("error"), "上游未给出失败原因"),
-            run_id=run_id, status=status,
+            run_id=run_id,
+            status=status,
         )
     if status != "completed":
         return _error(
             "timeout",
             f"算法仍在执行（status={status or 'unknown'}），已等待超时；"
             f"可稍后用运行 id {run_id} 到 Poly_Agent 平台查看结果。",
-            run_id=run_id, status=status,
+            run_id=run_id,
+            status=status,
         )
     output = data.get("output_summary")
     if not isinstance(output, dict) or not output:
-        return _error("upstream_error",
-                      f"算法执行完成但未返回结果: {str(data)[:300]}",
-                      run_id=run_id, status=status)
+        return _error("upstream_error", f"算法执行完成但未返回结果: {str(data)[:300]}", run_id=run_id, status=status)
     return {
         "ok": True,
         "run_id": run_id,
@@ -404,8 +407,8 @@ async def poly_raman_analyze(
     description=(
         "共聚竞聚率拟合：输入单体投料比与两单体转化率的实验数据行，基于 IUPAC "
         "终端模型网格搜索拟合竞聚率 r1、r2，并计算 95% 联合置信区间。"
-        "data_rows 为对象数组，每行字段：比例（投料比，如 \"2:8\"）、"
-        "转化率1（单体 1 转化率，如 \"2.53%\"）、转化率2（单体 2 转化率）。"
+        'data_rows 为对象数组，每行字段：比例（投料比，如 "2:8"）、'
+        '转化率1（单体 1 转化率，如 "2.53%"）、转化率2（单体 2 转化率）。'
         "至少需要多组不同投料比的数据，行数过少拟合不可靠。"
     ),
     args_schema=PolyReactivityFitInput,

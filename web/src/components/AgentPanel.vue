@@ -128,6 +128,12 @@
           </div>
         </div>
         <div v-show="activeTreeScope === 'thread'" class="tree-scope-pane">
+          <div v-if="threadWorkdirPath" class="workdir-hint">
+            当前对话的工作目录 <code>{{ threadWorkdirPath }}</code>，位于个人空间<span
+              v-if="threadWorkdirPath.startsWith('projects/')"
+            > › 对话产物</span>。Agent
+            写出的文件与自动保存的运行记录都在这里。
+          </div>
           <div v-if="!threadId" class="empty">创建对话后可查看对话目录</div>
           <div v-else-if="loadingFiles" class="empty">正在加载文件系统...</div>
           <div v-else-if="filesystemError" class="empty error-state">
@@ -144,7 +150,7 @@
               @select="onFileSelect"
             >
               <template #title="{ node }">
-                <div class="tree-node-name" :title="node.title">
+                <div class="tree-node-name" :title="nodeTooltip(node)">
                   <span class="name-start">{{ node.nameStart || node.title }}</span>
                   <span class="name-end" v-if="node.nameEnd">{{ node.nameEnd }}</span>
                 </div>
@@ -240,6 +246,7 @@
     <PlaneNodePreviewModal
       :open="Boolean(planePreviewNode)"
       :node="planePreviewNode"
+      :on-not-found="refreshPlaneTreeForPreview"
       @close="planePreviewNode = null"
     />
   </div>
@@ -388,6 +395,8 @@ const openPlanePreview = (node) => {
 }
 
 const dynamicTreeData = ref([])
+// 当前对话 Workdir 在个人空间中的相对路径，用于向用户说明对话目录的位置。
+const threadWorkdirPath = ref('')
 const selectedKeys = ref([])
 const expandedKeys = ref([])
 const deletingPaths = ref(new Set())
@@ -395,6 +404,14 @@ const deletingPaths = ref(new Set())
 const configStore = useConfigStore()
 const userStore = useUserStore()
 const researchSpaceStore = useResearchSpaceStore()
+const refreshPlaneTreeForPreview = async () => {
+  const current = planePreviewNode.value
+  await researchSpaceStore.refresh({ uid: userStore.uid })
+  if (current && planePreviewNode.value === current) {
+    const refreshed = researchSpaceStore.nodes.find((node) => node.node_id === current.node_id)
+    if (refreshed) planePreviewNode.value = refreshed
+  }
+}
 const researchSpaceEnabled = computed(() =>
   Boolean(configStore.config?.plane_workspace_tree_enabled)
 )
@@ -487,7 +504,8 @@ const sortEntries = (entries) => {
 
 const createTreeNode = (entry, extraFileData = {}) => {
   const fullPath = String(entry?.path || '')
-  const title = buildDisplayName(fullPath)
+  const rawName = buildDisplayName(fullPath)
+  const title = entry?.title || rawName
   const isLeaf = !entry?.is_dir
 
   let nameStart = title
@@ -501,6 +519,8 @@ const createTreeNode = (entry, extraFileData = {}) => {
   return {
     key: fullPath,
     title,
+    rawName,
+    description: entry?.description || '',
     nameStart,
     nameEnd,
     isLeaf,
@@ -516,6 +536,10 @@ const createTreeNode = (entry, extraFileData = {}) => {
     class: isLeaf ? 'file-node' : 'folder-node'
   }
 }
+
+// 目录带后端标题时，tooltip 同时给出真实目录名与说明，方便对照个人空间中的位置。
+const nodeTooltip = (node) =>
+  node.title !== node.rawName ? [node.rawName, node.description].filter(Boolean).join(' — ') : node.title
 
 const updateTreeChildren = (nodes, targetKey, children) => {
   return nodes.map((node) => {
@@ -579,6 +603,7 @@ const refreshFileSystem = async ({ silent = false, ensure = false } = {}) => {
   const requestedGeneration = filesystemRefreshGeneration
   if (!requestedThreadId) {
     dynamicTreeData.value = []
+    threadWorkdirPath.value = ''
     filesystemError.value = ''
     return
   }
@@ -595,7 +620,7 @@ const refreshFileSystem = async ({ silent = false, ensure = false } = {}) => {
       // 预取关键目录子项：空的 outputs/uploads 不展示，workspace 默认展开
       const prefetched = await Promise.all(
         nodes.map(async (node) => {
-          if (!PREFETCH_DIRECTORY_NAMES.includes(node.title)) return { node, children: null }
+          if (!PREFETCH_DIRECTORY_NAMES.includes(node.rawName)) return { node, children: null }
           let children = null
           try {
             children = await loadDirectoryChildren(node.key, requestedThreadId)
@@ -612,7 +637,7 @@ const refreshFileSystem = async ({ silent = false, ensure = false } = {}) => {
       nodes = prefetched.reduce((visible, { node, children }) => {
         if (children === null) {
           visible.push(node)
-        } else if (children.length || !HIDE_WHEN_EMPTY_NAMES.includes(node.title)) {
+        } else if (children.length || !HIDE_WHEN_EMPTY_NAMES.includes(node.rawName)) {
           visible.push({ ...node, children })
         }
         return visible
@@ -634,6 +659,7 @@ const refreshFileSystem = async ({ silent = false, ensure = false } = {}) => {
         return
       }
       dynamicTreeData.value = nodes
+      threadWorkdirPath.value = res.workdir_path || ''
       expandedKeys.value = expandedKeysAfterFilesystemRefresh(expandedKeys.value, { silent })
       selectedKeys.value = props.activePreviewPath ? [props.activePreviewPath] : []
       if (silent) await refreshActivePreviewIfChanged(nodes, requestedThreadId)
@@ -642,6 +668,7 @@ const refreshFileSystem = async ({ silent = false, ensure = false } = {}) => {
       filesystemRefreshGate.canCommit(requestedThreadId, props.threadId)
     ) {
       dynamicTreeData.value = []
+      threadWorkdirPath.value = ''
     }
   } catch (error) {
     if (
@@ -651,6 +678,7 @@ const refreshFileSystem = async ({ silent = false, ensure = false } = {}) => {
       return
     }
     dynamicTreeData.value = []
+    threadWorkdirPath.value = ''
     filesystemError.value = error?.message || '加载文件系统失败'
     console.error('Failed to load root files', error)
   } finally {
@@ -1116,6 +1144,7 @@ watch(
     }
     loadingFiles.value = false
     dynamicTreeData.value = []
+    threadWorkdirPath.value = ''
     expandedKeys.value = []
     selectedKeys.value = []
     filesystemError.value = ''
@@ -1651,6 +1680,22 @@ watch(
   width: 100%;
   height: 100%;
   min-height: 0;
+}
+
+.workdir-hint {
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--gray-100);
+  color: var(--gray-500);
+  font-size: 12px;
+  line-height: 1.5;
+
+  code {
+    padding: 0 4px;
+    border-radius: 4px;
+    background: var(--gray-50);
+    color: var(--gray-700);
+    font-size: 11.5px;
+  }
 }
 
 .preview-empty,

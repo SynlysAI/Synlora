@@ -4,7 +4,7 @@
     <div v-else-if="!enabled" class="research-space-empty">
       科研空间未启用，请联系管理员开启 PLANE_WORKSPACE_TREE_ENABLED。
     </div>
-    <div v-else class="research-space-body">
+    <div v-else ref="bodyRef" class="research-space-body">
       <div class="research-space-tree">
         <PlaneTreeComponent
           :uid="userStore.uid"
@@ -15,87 +15,122 @@
         />
       </div>
 
-      <aside class="research-space-detail">
+      <aside
+        v-if="selectedNode"
+        class="research-space-detail"
+        :class="{ 'is-resizing': isDetailResizing }"
+        :style="detailStyle"
+      >
+        <div
+          class="detail-resizer"
+          role="separator"
+          aria-label="调整文档区宽度"
+          aria-orientation="vertical"
+          :aria-valuenow="detailWidthPercent"
+          aria-valuemin="30"
+          aria-valuemax="80"
+          tabindex="0"
+          @pointerdown="startDetailResize"
+          @keydown="resizeDetailWithKeyboard"
+        ></div>
         <template v-if="selectedNode">
-          <div class="detail-heading">
-            <span class="detail-type">{{ nodeTypeLabel(selectedNode) }}</span>
-            <span v-if="statusBadge" class="detail-badge" :class="`tone-${statusBadge.tone}`">
-              {{ statusBadge.label }}
-            </span>
-          </div>
-          <h3 class="detail-title" :title="selectedNode.label">{{ selectedNode.label }}</h3>
-          <dl class="detail-list">
-            <template v-for="item in detailItems" :key="item.label">
-              <dt>{{ item.label }}</dt>
-              <dd :title="item.value">{{ item.value }}</dd>
-            </template>
-          </dl>
+          <header class="detail-header">
+            <div class="detail-heading">
+              <span class="detail-type">{{ nodeTypeLabel(selectedNode) }}</span>
+              <span v-if="statusBadge" class="detail-badge" :class="`tone-${statusBadge.tone}`">
+                {{ statusBadge.label }}
+              </span>
+              <span class="detail-actions">
+                <a-button v-if="mention" type="primary" size="small" @click="copyReference">
+                  <template #icon><Copy :size="13" /></template>
+                  {{ isDataNode ? '复制引用' : '复制范围引用' }}
+                </a-button>
+                <a-button v-if="mention" size="small" @click="goToChat">
+                  <template #icon><MessageSquare :size="13" /></template>
+                  去对话引用
+                </a-button>
+                <a-button
+                  v-if="previewEnabled && isPlanePreviewableNode(selectedNode)"
+                  size="small"
+                  title="放大预览"
+                  @click="openPreviewModal(selectedNode)"
+                >
+                  <template #icon><Maximize2 :size="13" /></template>
+                  放大
+                </a-button>
+                <a-button
+                  v-if="planeUrl"
+                  type="text"
+                  size="small"
+                  :href="planeUrl"
+                  target="_blank"
+                  title="在 Plane 中打开"
+                >
+                  <template #icon><ExternalLink :size="13" /></template>
+                </a-button>
+              </span>
+            </div>
+            <h3 class="detail-title" :title="selectedNode.label">{{ selectedNode.label }}</h3>
+            <dl v-if="detailItems.length" class="detail-meta">
+              <div v-for="item in detailItems" :key="item.label" class="detail-meta-item">
+                <dt>{{ item.label }}</dt>
+                <dd :title="item.value">{{ item.value }}</dd>
+              </div>
+            </dl>
+          </header>
+        </template>
 
-          <div v-if="mention" class="detail-actions">
-            <a-button type="primary" size="small" @click="copyReference">
-              <template #icon><Copy :size="13" /></template>
-              {{ isDataNode ? '复制引用' : '复制范围引用' }}
-            </a-button>
-            <a-button size="small" @click="goToChat">
-              <template #icon><MessageSquare :size="13" /></template>
-              去对话引用
-            </a-button>
-          </div>
-          <p v-else class="detail-hint">{{ referenceHint }}</p>
-
+        <div
+          class="detail-body"
+          :class="{ 'is-text': !(previewEnabled && isPlanePreviewableNode(selectedNode)) }"
+        >
           <PlaneNodePreview
             v-if="previewEnabled && isPlanePreviewableNode(selectedNode)"
             :node="selectedNode"
             :file-name="selectedNode.label"
-            class="detail-preview"
-            @expand="openPreviewModal(selectedNode)"
+            :on-not-found="refreshTreeForInlinePreview"
+            embedded
+            @close="selectNode(null)"
           />
-
-          <a-button v-if="planeUrl" size="small" class="detail-plane-link" :href="planeUrl" target="_blank">
-            <template #icon><ExternalLink :size="13" /></template>
-            在 Plane 中打开
-          </a-button>
-
-          <details class="detail-technical">
-            <summary>技术信息</summary>
-            <dl class="detail-list">
-              <template v-for="item in technicalItems" :key="item.label">
-                <dt>{{ item.label }}</dt>
-                <dd :title="item.value">
-                  <span>{{ item.value }}</span>
-                  <button
-                    type="button"
-                    class="detail-copy"
-                    title="复制"
-                    :aria-label="`复制${item.label}`"
-                    @click="copyValue(item.value)"
-                  >
-                    <Copy :size="12" />
-                  </button>
-                </dd>
-              </template>
-            </dl>
-          </details>
-        </template>
-        <div v-else class="detail-empty">
-          <FlaskConical :size="22" />
-          <p>在左侧选择课题、阶段或数据文件，查看详情并带入对话。</p>
+          <p v-else-if="!mention" class="detail-hint">{{ referenceHint }}</p>
+          <p v-else class="detail-hint">展开左侧课题或阶段，选择数据文件查看内容。</p>
         </div>
+        <details class="detail-technical">
+          <summary>技术信息</summary>
+          <dl class="detail-list">
+            <template v-for="item in technicalItems" :key="item.label">
+              <dt>{{ item.label }}</dt>
+              <dd :title="item.value">
+                <span>{{ item.value }}</span>
+                <button
+                  type="button"
+                  class="detail-copy"
+                  title="复制"
+                  :aria-label="`复制${item.label}`"
+                  @click="copyValue(item.value)"
+                >
+                  <Copy :size="12" />
+                </button>
+              </dd>
+            </template>
+          </dl>
+        </details>
       </aside>
     </div>
     <PlaneNodePreviewModal
       :open="Boolean(previewModalNode)"
       :node="previewModalNode"
+      :on-not-found="refreshTreeForPreview"
       @close="previewModalNode = null"
     />
   </div>
 </template>
 
 <script setup>
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'
-import { Copy, ExternalLink, FlaskConical, MessageSquare } from '@lucide/vue'
+import { Copy, ExternalLink, Maximize2, MessageSquare } from '@lucide/vue'
 import PlaneTreeComponent from '@/components/PlaneTreeComponent.vue'
 import PlaneNodePreview from '@/components/workspace/PlaneNodePreview.vue'
 import PlaneNodePreviewModal from '@/components/workspace/PlaneNodePreviewModal.vue'
@@ -128,6 +163,100 @@ const previewEnabled = referenceEnabled
 
 const selectedNode = ref(null)
 const previewModalNode = ref(null)
+
+const bodyRef = ref(null)
+const DETAIL_WIDTH_KEY = 'yuxi_plane_detail_width'
+const DETAIL_DEFAULT_PERCENT = 50
+const DETAIL_MIN_PERCENT = 30
+const DETAIL_MAX_PERCENT = 80
+const clampDetailWidth = (value) =>
+  Math.min(DETAIL_MAX_PERCENT, Math.max(DETAIL_MIN_PERCENT, value))
+const readDetailWidth = () => {
+  try {
+    const savedWidth = localStorage.getItem(DETAIL_WIDTH_KEY)
+    if (savedWidth === null) return DETAIL_DEFAULT_PERCENT
+    const value = Number(savedWidth)
+    return Number.isFinite(value) ? clampDetailWidth(value) : DETAIL_DEFAULT_PERCENT
+  } catch {
+    return DETAIL_DEFAULT_PERCENT
+  }
+}
+const detailWidthPercent = ref(readDetailWidth())
+const isDetailResizing = ref(false)
+const detailStyle = computed(() => ({ width: `${detailWidthPercent.value}%` }))
+let resizePointerId = null
+
+const persistDetailWidth = () => {
+  try {
+    localStorage.setItem(DETAIL_WIDTH_KEY, String(detailWidthPercent.value))
+  } catch {
+    /* 隐私模式下不可写：宽度记忆是体验优化，不阻断 */
+  }
+}
+
+const resizeDetail = (event) => {
+  if (!bodyRef.value || resizePointerId === null || event.pointerId !== resizePointerId) return
+  const rect = bodyRef.value.getBoundingClientRect()
+  const width = rect.width - (event.clientX - rect.left)
+  detailWidthPercent.value = clampDetailWidth(Math.round((width / rect.width) * 100))
+}
+
+const stopDetailResize = () => {
+  isDetailResizing.value = false
+  resizePointerId = null
+  document.body.style.cursor = ''
+  document.body.style.userSelect = ''
+  window.removeEventListener('pointermove', resizeDetail)
+  window.removeEventListener('pointerup', stopDetailResize)
+  window.removeEventListener('pointercancel', stopDetailResize)
+  persistDetailWidth()
+}
+
+const startDetailResize = (event) => {
+  event.preventDefault()
+  event.currentTarget?.focus?.()
+  isDetailResizing.value = true
+  resizePointerId = event.pointerId
+  document.body.style.cursor = 'col-resize'
+  document.body.style.userSelect = 'none'
+  window.addEventListener('pointermove', resizeDetail)
+  window.addEventListener('pointerup', stopDetailResize)
+  window.addEventListener('pointercancel', stopDetailResize)
+}
+
+const resizeDetailWithKeyboard = (event) => {
+  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
+  event.preventDefault()
+  if (event.key === 'ArrowLeft') {
+    detailWidthPercent.value = clampDetailWidth(detailWidthPercent.value + 2)
+  } else if (event.key === 'ArrowRight') {
+    detailWidthPercent.value = clampDetailWidth(detailWidthPercent.value - 2)
+  } else if (event.key === 'Home') {
+    detailWidthPercent.value = DETAIL_MIN_PERCENT
+  } else {
+    detailWidthPercent.value = DETAIL_MAX_PERCENT
+  }
+  persistDetailWidth()
+}
+
+const refreshTreeForPreview = async () => {
+  const current = previewModalNode.value
+  await researchStore.refresh({ uid: userStore.uid })
+  if (current && previewModalNode.value === current) {
+    const refreshed = nodeById.value.get(String(current.node_id))
+    if (refreshed) previewModalNode.value = refreshed
+  }
+}
+
+const refreshTreeForInlinePreview = async () => {
+  const current = selectedNode.value
+  const refreshed = await researchStore.refresh({ uid: userStore.uid })
+  if (refreshed && current && !selectedNode.value && !nodeById.value.has(String(current.node_id))) {
+    message.warning('该文件已删除或你已无权访问，请刷新科研空间。')
+  }
+}
+
+onBeforeUnmount(stopDetailResize)
 
 const typeOf = (node) => String(node?.type || '').toUpperCase()
 const nodeTypeLabel = (node) => PLANE_NODE_TYPE_LABELS[typeOf(node)] || '节点'
@@ -355,6 +484,7 @@ onMounted(() => {
 }
 
 .research-space-body {
+  position: relative;
   display: flex;
   flex: 1;
   min-height: 0;
@@ -367,15 +497,54 @@ onMounted(() => {
 }
 
 .research-space-detail {
+  position: relative;
+  display: flex;
   flex: none;
-  width: 300px;
-  padding: 16px;
+  flex-direction: column;
+  width: 50%;
+  min-width: 360px;
+  max-width: 80%;
+  height: 100%;
   border-left: 1px solid var(--gray-200);
-  overflow: auto;
+  background: var(--gray-0);
+  overflow: hidden;
+  animation: detail-pane-in 0.18s ease;
 }
 
-.research-space-empty,
-.detail-empty {
+.research-space-detail.is-resizing {
+  transition: none;
+}
+
+@keyframes detail-pane-in {
+  from {
+    opacity: 0;
+    transform: translateX(8px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.detail-resizer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 2;
+  width: 3px;
+  cursor: col-resize;
+  background: transparent;
+  touch-action: none;
+
+  &:hover,
+  &:active {
+    background: var(--main-400);
+  }
+}
+
+.research-space-empty {
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -388,10 +557,17 @@ onMounted(() => {
   text-align: center;
 }
 
+.detail-header {
+  flex: none;
+  padding: 12px 14px 8px;
+  border-bottom: 1px solid var(--gray-100);
+}
+
 .detail-heading {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   margin-bottom: 8px;
 }
 
@@ -430,12 +606,42 @@ onMounted(() => {
 }
 
 .detail-title {
-  margin: 0 0 12px;
+  margin: 0 0 8px;
   color: var(--gray-900);
   font-size: 15px;
   font-weight: 600;
   line-height: 1.4;
   word-break: break-word;
+}
+
+.detail-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin: 0;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.detail-meta-item {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  gap: 4px;
+}
+
+.detail-meta-item dt {
+  color: var(--gray-500);
+}
+
+.detail-meta-item dd {
+  min-width: 0;
+  max-width: 260px;
+  margin: 0;
+  overflow: hidden;
+  color: var(--gray-800);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .detail-list {
@@ -483,29 +689,38 @@ onMounted(() => {
 }
 
 .detail-actions {
-  display: flex;
+  display: inline-flex;
   flex-wrap: wrap;
-  gap: 8px;
-  margin-bottom: 8px;
-}
-
-.detail-plane-link {
-  margin-bottom: 12px;
+  gap: 4px;
+  margin-left: auto;
 }
 
 .detail-hint {
-  margin: 0 0 12px;
+  margin: 0;
   color: var(--gray-500);
   font-size: 12px;
   line-height: 1.6;
 }
 
-.detail-preview {
-  margin: 0 0 12px;
+.detail-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+
+  &.is-text {
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    overflow: auto;
+    text-align: center;
+  }
 }
 
 .detail-technical {
-  padding-top: 8px;
+  flex: none;
+  padding: 6px 14px 8px;
   border-top: 1px solid var(--gray-100);
   color: var(--gray-500);
   font-size: 11px;

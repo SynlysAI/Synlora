@@ -9,7 +9,6 @@ from urllib.parse import quote, urlsplit, urlunsplit
 
 import httpx
 from pydantic import BaseModel, Field
-
 from yuxi.services.plane_auth_service import plane_config, system_plane_identity
 from yuxi.utils.logging_config import logger
 

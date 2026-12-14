@@ -52,6 +52,11 @@ Conversation 通过 `project_id` 绑定 Project；Project 拥有这项绑定和 
 
 `uploads/` 和 `outputs/` 在首次使用时创建。个人 Skill 位于 `/home/gem/user-data/agents/skills/<slug>`，不会复制到共享 projection。
 
+`outputs/large_tool_results/` 保存工具返回过大（超过智能体 `tool_token_limit`）时自动落盘的完整结果，文件名为
+`<工具名>--<tool_call_id>.json|txt`：工具名中的路径字符折叠为 `-`，后缀按内容是否为合法 JSON 决定；`execute` 的大输出在源头捕获为
+`execute--<tool_call_id>.txt`。模型收到的替换消息指向同一路径。上下文压缩时按内容去重的历史工具结果仍使用 `<工具名>-<摘要>.txt`。
+历史 `chatcmpl-tool-<id>` 文件保持原名。
+
 同一用户的 Sandbox 能看到整个 UserWorkspace，所以 Project A 可以读取 Project B。系统提示词要求 Agent 未经用户明确要求不要在当前 Workdir 外写入，但这只是行为约束，不是安全隔离；真正的边界由用户挂载、Workdir ownership 查询和工具路径校验提供。
 
 文件访问使用相对路径和 no-follow 原语，拒绝 `..`、符号链接、特殊文件和跨用户根目录。普通运行服务以 `1000:1000` 访问数据；storage migrator 只在停机迁移中承担一次性 root 文件操作。

@@ -19,7 +19,6 @@ from fastapi import HTTPException
 from sqlalchemy import and_, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-
 from yuxi.repositories.agent_run_repository import AgentRunRepository
 from yuxi.repositories.conversation_repository import ConversationRepository
 from yuxi.repositories.plane_account_link_repository import PlaneAccountLinkRepository
@@ -31,10 +30,9 @@ from yuxi.services.agent_request_service import AgentRequestInput, RunOrigin, su
 from yuxi.services.agent_run_service import create_resume_run_view, request_cancel_agent_run
 from yuxi.services.conversation_service import create_thread_view
 from yuxi.services.input_message_service import build_chat_input_message
-from yuxi.services.plane_auth_service import SYSTEM_PLANE_IDENTITY_PREFIX, plane_config
 from yuxi.services.plane_artifact_delivery import (
-    ArtifactDeliveryError,
     HTTP_PUT_MIN_BYTES,
+    ArtifactDeliveryError,
     content_type_for,
     kind_for,
     parse_mcp_json,
@@ -43,6 +41,17 @@ from yuxi.services.plane_artifact_delivery import (
     staged_artifact,
     upload_via_chunks,
     upload_via_http,
+)
+from yuxi.services.plane_auth_service import SYSTEM_PLANE_IDENTITY_PREFIX, plane_config
+from yuxi.services.plane_context_service import (
+    DATA_PROPOSAL_TOOL,
+    PlaneMcpRuntime,
+    ResearchContextError,
+    ResearchContextMetadata,
+    validate_plane_mcp_scope,
+    validate_plane_metadata_scope,
+    validate_research_context,
+    validate_system_runtime,
 )
 from yuxi.services.plane_data_backflow_service import (
     DATA_TOOL_NAMES,
@@ -56,18 +65,7 @@ from yuxi.services.plane_proposal_service import (
     parse_research_operation,
     research_operation_payload,
 )
-from yuxi.services.plane_context_service import (
-    DATA_PROPOSAL_TOOL,
-    PlaneMcpRuntime,
-    ResearchContextError,
-    ResearchContextMetadata,
-    validate_plane_mcp_scope,
-    validate_system_runtime,
-    validate_plane_metadata_scope,
-    validate_research_context,
-)
 from yuxi.services.run_queue_service import append_run_stream_event, list_run_stream_events, publish_cancel_signals
-from yuxi.storage.redis import get_async_redis_client
 from yuxi.storage.postgres.models_business import (
     AgentRun,
     Conversation,
@@ -77,6 +75,7 @@ from yuxi.storage.postgres.models_business import (
     User,
 )
 from yuxi.storage.postgres.models_business import PlaneCompatRun as PlaneCompatRunModel
+from yuxi.storage.redis import get_async_redis_client
 from yuxi.utils.datetime_utils import utc_now_naive
 from yuxi.utils.logging_config import logger
 
@@ -1144,17 +1143,13 @@ class PlaneSessionCompatService:
         try:
             input_asset_ids: list[str] = []
             mapping = (
-                await self.db.execute(
-                    select(PlaneCompatRunModel).where(PlaneCompatRunModel.v1_run_id == row.run_id)
-                )
+                await self.db.execute(select(PlaneCompatRunModel).where(PlaneCompatRunModel.v1_run_id == row.run_id))
             ).scalar_one_or_none()
             if mapping is not None and mapping.current_run_id:
                 messages = (
                     (
                         await self.db.execute(
-                            select(Message).where(
-                                Message.run_id == mapping.current_run_id, Message.role == "tool"
-                            )
+                            select(Message).where(Message.run_id == mapping.current_run_id, Message.role == "tool")
                         )
                     )
                     .scalars()
@@ -1268,9 +1263,7 @@ class PlaneSessionCompatService:
             if (message.extra_metadata or {}).get("tool_name") == DATA_PROPOSAL_TOOL:
                 await self._emit_research_operation(thread_id, v1_run_id, message, f"{source}:operation:{message.id}")
 
-    async def _emit_research_operation(
-        self, thread_id: str, v1_run_id: str, message: Message, source_key: str
-    ) -> None:
+    async def _emit_research_operation(self, thread_id: str, v1_run_id: str, message: Message, source_key: str) -> None:
         """把提案工具结果投影为 research/operation，供两端渲染提案卡。
 
         提案投影是工具结果之外的旁路：解析失败或落库异常只告警。``_append_event``
@@ -1296,4 +1289,3 @@ class PlaneSessionCompatService:
             raise
         except Exception as exc:  # noqa: BLE001 - 提案投影不能影响工具结果投影
             logger.warning(f"plane research operation projection skipped thread={thread_id} error={exc}")
-

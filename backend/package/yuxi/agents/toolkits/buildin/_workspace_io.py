@@ -46,9 +46,7 @@ def _resolve_runtime_scope(runtime: ToolRuntime) -> tuple[str, str, str, str]:
     Raises:
         ValueError: 任一 scope 值缺失时抛出。
     """
-    runtime_thread_id = _runtime_scope_value(runtime, "runtime_scope_id") or _runtime_scope_value(
-        runtime, "thread_id"
-    )
+    runtime_thread_id = _runtime_scope_value(runtime, "runtime_scope_id") or _runtime_scope_value(runtime, "thread_id")
     uid = _runtime_scope_value(runtime, "uid")
     workdir_rel = (_runtime_scope_value(runtime, "workdir_relative_path") or "").strip().strip("/")
     if not runtime_thread_id:
@@ -86,12 +84,11 @@ def resolve_virtual_path(relative_path: str, runtime: ToolRuntime) -> str:
     # 兼容三种前缀形态：runtime 绝对、持久化相对（projects/...）、带斜杠的持久化相对
     for prefix in (workdir_abs, workdir_rel, f"/{workdir_rel}"):
         if normalized.startswith(f"{prefix}/"):
-            return f"{workdir_abs}/{normalized[len(prefix) + 1:]}"
+            return f"{workdir_abs}/{normalized[len(prefix) + 1 :]}"
     if normalized.startswith("/"):
         # 其他绝对路径（其他 project、猜错前缀的 /home/gem/...）→ 拒绝
         raise ValueError(
-            "文件路径必须位于当前工作区内：请传工作区相对路径（如 uploads/a.txt）"
-            "或以当前 workdir 开头的完整路径"
+            "文件路径必须位于当前工作区内：请传工作区相对路径（如 uploads/a.txt）或以当前 workdir 开头的完整路径"
         )
     return f"{workdir_abs}/{normalized.lstrip('/')}"
 
@@ -106,9 +103,7 @@ def _make_backend(runtime_scope_id: str, uid: str, workdir_rel: str) -> Provisio
     )
 
 
-async def download_workspace_file(
-    relative_path: str, runtime: ToolRuntime, *, max_bytes: int
-) -> tuple[bytes, str]:
+async def download_workspace_file(relative_path: str, runtime: ToolRuntime, *, max_bytes: int) -> tuple[bytes, str]:
     """从当前 Run 工作区读取文件字节。
 
     Args:
@@ -126,14 +121,10 @@ async def download_workspace_file(
     virtual_path = resolve_virtual_path(relative_path, runtime)
     backend = _make_backend(runtime_scope_id, uid, workdir_rel)
     suffix = PurePosixPath(virtual_path).suffix
-    with tempfile.NamedTemporaryFile(
-        prefix="yuxi-plugin-source-", suffix=suffix, delete=False
-    ) as temp_file:
+    with tempfile.NamedTemporaryFile(prefix="yuxi-plugin-source-", suffix=suffix, delete=False) as temp_file:
         temp_path = temp_file.name
     try:
-        await asyncio.to_thread(
-            backend.download_authorized_file_to_path, virtual_path, temp_path, max_bytes
-        )
+        await asyncio.to_thread(backend.download_authorized_file_to_path, virtual_path, temp_path, max_bytes)
         with open(temp_path, "rb") as fh:
             return fh.read(), PurePosixPath(virtual_path).name
     finally:
@@ -168,4 +159,4 @@ async def upload_workspace_file(content: bytes, relative_path: str, runtime: Too
     finally:
         with suppress(FileNotFoundError):
             os.unlink(temp_path)
-    return virtual_path[len(workdir_abs) + 1:]
+    return virtual_path[len(workdir_abs) + 1 :]
