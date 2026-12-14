@@ -93,6 +93,33 @@ def test_model_cache_rebuild_preserves_private_owner(monkeypatch):
     assert saved_cache["u-user-a-model:private-chat"].owner_uid == "user-a"
 
 
+def test_model_cache_rebuild_preserves_context_length(monkeypatch):
+    saved_cache = {}
+
+    class Provider:
+        is_enabled = True
+        provider_id = "glm"
+        api_key = "sk-test"
+        api_key_env = None
+        provider_type = "openai"
+        base_url = "https://example.com/v1"
+        embedding_base_url = None
+        rerank_base_url = None
+        headers_json = {}
+        extra_json = {}
+        include_user_uid = False
+        enabled_models = [{"id": "glm-5.4", "type": "chat", "context_length": 1048576}]
+
+    cache = ModelCache()
+    monkeypatch.setattr(cache, "_save_cache", lambda data: saved_cache.update(data))
+
+    cache.rebuild([Provider()])
+
+    info = saved_cache["glm:glm-5.4"]
+    assert info.context_length == 1048576
+    assert ModelInfo.from_dict(info.to_dict()).context_length == 1048576
+
+
 def test_model_cache_loads_from_redis_and_uses_local_ttl(monkeypatch: pytest.MonkeyPatch):
     redis = _FakeRedis()
     _patch_redis(monkeypatch, redis)

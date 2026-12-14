@@ -46,6 +46,7 @@ export const useResearchSpaceStore = defineStore('researchSpace', () => {
   const fetchedAt = ref(0)
   const ownerUid = ref('')
   const showPendingStages = ref(false)
+  const showEmptyChains = ref(false)
   // 从 /workspace 批量引用跳到对话时，用共享 store 传递多条引用，避免 URL 过长。
   const pendingReferences = ref([])
   let generation = 0
@@ -71,6 +72,8 @@ export const useResearchSpaceStore = defineStore('researchSpace', () => {
     stale.value = false
     fetchedAt.value = 0
     ownerUid.value = ''
+    showPendingStages.value = false
+    showEmptyChains.value = false
     pendingReferences.value = []
   }
 
@@ -152,6 +155,7 @@ export const useResearchSpaceStore = defineStore('researchSpace', () => {
     fetchedAt,
     ownerUid,
     showPendingStages,
+    showEmptyChains,
     pendingReferences,
     viewer,
     scopes,

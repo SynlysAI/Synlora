@@ -7,6 +7,13 @@ from .poly_agent import (
     poly_silicon_bond,
     poly_tg_predict,
 )
+from .sciverse import (
+    sciverse_agentic_search,
+    sciverse_content,
+    sciverse_meta_catalog,
+    sciverse_meta_search,
+    sciverse_resource,
+)
 from .spec_agent import (
     spec_nmr_forward,
     spec_nmr_reverse,
@@ -16,13 +23,6 @@ from .spec_agent import (
     spec_task_lcms,
     spec_task_nmr,
     spec_task_raman,
-)
-from .sciverse import (
-    sciverse_agentic_search,
-    sciverse_content,
-    sciverse_meta_catalog,
-    sciverse_meta_search,
-    sciverse_resource,
 )
 from .tools import ask_user_question, ocr_parse_file, present_artifacts
 

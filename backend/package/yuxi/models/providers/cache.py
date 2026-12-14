@@ -49,6 +49,9 @@ class ModelInfo:
     # 私有模型所有者 UID；None 表示全局模型。授权判断由调用方按 uid 执行。
     owner_uid: str | None = None
 
+    # 模型上下文窗口（tokens）；用于展示与自动压缩阈值，None 表示未知。
+    context_length: int | None = None
+
     # Embedding 专属
     dimension: int | None = None
     batch_size: int = 40
@@ -71,6 +74,7 @@ class ModelInfo:
             "request_body_overrides": self.request_body_overrides,
             "include_user_uid": self.include_user_uid,
             "owner_uid": self.owner_uid,
+            "context_length": self.context_length,
             "dimension": self.dimension,
             "batch_size": self.batch_size,
         }
@@ -90,6 +94,7 @@ class ModelInfo:
             request_body_overrides=data.get("request_body_overrides", {}),
             include_user_uid=bool(data.get("include_user_uid", False)),
             owner_uid=data.get("owner_uid"),
+            context_length=data.get("context_length"),
             dimension=data.get("dimension"),
             batch_size=data.get("batch_size", 40),
         )
@@ -185,6 +190,7 @@ class ModelCache:
                     request_body_overrides=dict(model.get("request_body_overrides") or {}),
                     include_user_uid=bool(provider.include_user_uid),
                     owner_uid=getattr(provider, "owner_uid", None),
+                    context_length=model.get("context_length"),
                     dimension=model.get("dimension"),
                     batch_size=model.get("batch_size", 40),
                 )

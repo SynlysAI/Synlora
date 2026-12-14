@@ -1,10 +1,12 @@
 # Synlora
 
-Synlora 是一个可私有部署的多租户知识智能体平台，将知识库检索、知识图谱、LangGraph 多智能体编排、MCP/Skills、沙盒工具和权限管理整合到同一个工作区。
+> **MetaWorkSpace：Always on Agent，link experiment and research**
 
-[快速开始](docs/intro/quick-start.md) · [文档](docs/intro/project-overview.md) · [GitHub](https://github.com/SynlysAI/Synlora) · [English](README.en.md)
+Synlora 是面向科研团队的可私有部署智能体工作台。它把科研空间、实验数据、代码仓库、知识库与智能体运行时放进同一个工作区：智能体常驻在 `/workspace` 和每一次对话中，随时读取课题、阶段、实验与数据文件，把分析过程、结论和交付文件沉淀回工作区。Synlora 与 PiLab（Plane）科研工作区深度集成，共同构成 **MetaWorkSpace**。
 
-[![Version](https://img.shields.io/badge/version-0.16.1-1f6feb.svg)](backend/package/pyproject.toml)
+[SynlysAI 官网](https://synlysai.xmuzc.com/) · [AI4MS 统一门户](https://ai4ms.xmuzc.com/) · [快速开始](docs/intro/quick-start.md) · [文档](docs/intro/project-overview.md) · [GitHub](https://github.com/SynlysAI/Synlora) · [English](README.en.md)
+
+[![Version](https://img.shields.io/badge/version-0.17.0.dev2-1f6feb.svg)](backend/package/pyproject.toml)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Docker](https://img.shields.io/badge/Docker-2496ED?style=flat&logo=docker&logoColor=ffffff)](docker-compose.yml)
 
@@ -12,35 +14,27 @@ Synlora 是一个可私有部署的多租户知识智能体平台，将知识库
 
 ## Synlora 能做什么
 
-Synlora 是面向需要企业自部署的多用户 Agent 产品，且需要自己掌握数据、模型和权限的团队：
-
-- **二开友好**：MIT 协议、代码简洁、可拓展性强、高并发部署友好。
-- **Harness**：功能完善的云端多用户 Harness，自定义智能体，沉淀企业轨迹。
-- **Knowledge**： 高效、精准的 Agentic RAG 套件，上传文档，解析、分块和向量索引。
+- **MetaWorkSpace**：以课题为边界，把数据、代码、知识、实验记录和 Agent 运行固定到同一工作区。课题全景用一张工作区地图讲清「代码仓 → 阶段材料 → 固定数据版本 → 知识库索引 → AI 引用」，待处理事项、阶段覆盖与存储口径同屏可见。
+- **Always on Agent**：智能体常驻 `/workspace` 与所有对话，空会话也能打开科研空间；Plane Agent Dock 的交互式会话与科研自动化按条件触发的后台 run 复用同一套运行时，长任务由后台 worker 执行并通过 SSE 回传过程。
+- **连接实验与研究**：实验记录、实验附件、阶段材料与数据资产进入科研空间树；`@` 引用与批量引用把课题、阶段、文件带入对话，Agent 先读后答；原件支持 PDF、图片、文本与 Office 预览。
+- **Knowledge**：高效、精准的 Agentic RAG 套件，上传文档，解析、分块和向量索引。
 - **执行多步骤任务**：组合工具、MCP、Skills、子智能体和沙盒，产出可预览、可下载的文件。
 - **连接知识图谱**：从 Milvus 知识库的文档块中抽取实体和关系，写入 Neo4j 并参与检索。
 - **管理团队使用范围**：按用户、部门和共享范围管理知识库、智能体、Skills 和模型。
 - **对比运行质量**：评估知识库的检索结果，也可以用 Langfuse Dataset 评估完整智能体任务。
 
-
-## 赞助商
-
-| 赞助商 | 介绍 |
-| :---: | :--- |
-| <img src="https://xerrors.oss-cn-shanghai.aliyuncs.com/github/%E4%B8%8B%E8%BD%BD.jpeg" alt="Fluxion AI LOGO" width="180" /> | Fluxion AI面向个人开发者、技术团队与企业，通过统一API接入并管理全球主流AI模型；通过多线路动态调度提升可用性，模型表现、响应时间与费用透明可查。根据不同模型与线路，API调用成本较官方或基准价格可降低40%—98%。专属链接[注册](https://fluxionai.space/register?source=github&campaign=yuxi&promo=YUXI) 获 $7 API 额度 |
-
 ## 快速启动
 
-Synlora 完全基于 Docker 启动，服务和中间件主要包括：LangGraph、Vue、FastAPI、Milvus、Neo4j、PostgreSQL、MinerU、PaddleOCR。
+Synlora 完全基于 Docker 启动，服务和中间件主要包括：LangGraph、Vue、FastAPI、Milvus、Neo4j、PostgreSQL、MinIO、Redis、MinerU、PaddleOCR。
 
 ### 前置条件
 
-安装 [Docker Engine](https://docs.docker.com/get-docker/) 和 Docker Compose，并准备一个可用的大模型 API。当前仓库默认配置对应 `0.16.1`。
+安装 [Docker Engine](https://docs.docker.com/get-docker/) 和 Docker Compose，并准备一个可用的大模型 API。
 
 ### 1. 获取代码并初始化
 
 ```bash
-git clone --branch main --depth 1 https://github.com/SynlysAI/Synlora.git
+git clone https://github.com/SynlysAI/Synlora.git
 cd Synlora
 
 # Linux/macOS
@@ -90,35 +84,64 @@ docker compose --profile public up -d --build web-prod
 
 ## 文档导航
 
-- [项目介绍](https://xerrors.github.io/Yuxi/intro/project-overview)：了解能力、概念和系统边界。
-- [快速开始](https://xerrors.github.io/Yuxi/intro/quick-start)：从零启动本地环境。
-- [模型配置](https://xerrors.github.io/Yuxi/intro/model-config)：接入聊天、嵌入和重排模型。
-- [知识库教程](https://xerrors.github.io/Yuxi/intro/knowledge-base)：创建知识库并验证检索。
-- [智能体开发](https://xerrors.github.io/Yuxi/agents/agents-config)：配置 Agent、工具和扩展。
-- [生产部署](https://xerrors.github.io/Yuxi/advanced/deployment)：部署、升级、备份和排障。
-- [版本变更记录](https://xerrors.github.io/Yuxi/develop-guides/changelog)：查看已发布变更。
+- [项目介绍](docs/intro/project-overview.md)：了解能力、概念和系统边界。
+- [快速开始](docs/intro/quick-start.md)：从零启动本地环境。
+- [模型配置](docs/intro/model-config.md)：接入聊天、嵌入和重排模型。
+- [知识库教程](docs/intro/knowledge-base.md)：创建知识库并验证检索。
+- [智能体开发](docs/agents/agents-config.md)：配置 Agent、工具和扩展。
+- [Plane 科研自动化](docs/advanced/plane-integration.md)：对接 PiLab/Plane 的 Agent Dock、自动化运行与权限边界。
+- [生产部署](docs/advanced/deployment.md)：部署、升级、备份和排障。
+- [版本变更记录](docs/develop-guides/changelog.md)：查看已发布变更。
 
 ## 能力展示
 
-Synlora 把知识进入系统、Agent 执行任务和团队治理放在一条完整链路中。以下按六个核心模块介绍系统能力：
+Synlora 把科研上下文、知识、Agent 执行和团队治理放在一条完整链路中。以下按七个核心模块介绍系统能力：
 
+| 模块 | 解决的问题 | 代表能力 |
+| --- | --- | --- |
+| MetaWorkSpace 科研元工作空间 | 把实验、数据与课题连接到同一上下文 | 科研空间树、课题全景、`@` 引用、批量引用、原件预览、常驻 Agent |
+| 统一智能体工作台 | 在一个界面完成提问、执行与交付 | 多轮对话、知识库检索、任务状态、人工审批 |
+| 知识库与 RAG | 为回答提供检索内容 | 多格式入库、Embedding/Rerank、检索测试、RAG 评估 |
+| 知识图谱与知识导图 | 发现实体关系并浏览知识库文件结构 | 图谱构建、子图浏览、节点详情、文件元数据导图 |
+| 多智能体与扩展生态 | 把复杂任务拆给不同角色和工具 | SubAgents、Skills、MCP、Tools、Agent 配置 |
+| 沙盒工作区与文件产物 | 把对话结果变成可继续使用的文件 | 隔离文件系统、全部对话产物、在线预览、下载 |
+| 团队治理与运行管理 | 在多人环境中管理能力、权限和运行状态 | 多租户、用户与部门权限、扁平化模型列表、上下文自动压缩、Dashboard |
 
-| 模块               | 解决的问题                           | 代表能力                                             |
-| -------------------- | -------------------------------------- | ------------------------------------------------------ |
-| 统一智能体工作台   | 在一个界面完成提问、执行与交付       | 多轮对话、知识库检索、任务状态、人工审批               |
-| 知识库与 RAG | 为回答提供检索内容             | 多格式入库、Embedding/Rerank、检索测试、RAG 评估     |
-| 知识图谱与知识导图 | 发现实体关系并浏览知识库文件结构     | 图谱构建、子图浏览、节点详情、文件元数据导图         |
-| 多智能体与扩展生态 | 把复杂任务拆给不同角色和工具         | SubAgents、Skills、MCP、Tools、Agent 配置            |
-| 沙盒工作区与产物   | 把对话结果变成可继续使用的文件       | 隔离文件系统、文件生成、在线预览、下载               |
-| 团队治理与运行管理 | 在多人环境中管理能力、权限和运行状态 | 多租户、用户与部门权限、模型配置、API Key、Dashboard |
+### 01 · MetaWorkSpace：Always on Agent，连接实验与研究
 
-### 01 · 统一智能体工作台
+MetaWorkSpace 是 Synlora 与 PiLab（Plane）科研工作区共同构成的科研元工作空间。Plane 拥有组织、权限、课题、阶段与审批；Synlora 拥有模型、Agent 循环、工具执行与运行记录。两者通过科研空间树、数据引用、原件预览与 Agent Dock 连接，让「实验记录 → 阶段材料 → 数据版本 → 知识索引 → AI 引用」形成可追溯的闭环。
 
-用户可以在同一个对话界面里引用知识库文档、个人文件或扩展 Skill；查看任务执行状态，并在对话中获取回答或生成的文件。
+```mermaid
+flowchart LR
+    PLANE["PiLab / Plane<br/>课题 · 阶段 · 实验记录 · 审批"] --> TREE["Synlora 科研空间树"]
+    TREE --> REF["@ 引用 / 批量引用"]
+    REF --> AGENT["Always on Agent"]
+    AGENT --> READ["读取数据 / 代码 / 知识"]
+    READ --> OUT["分析结论 · 交付文件"]
+    OUT --> PLANE
+```
 
-- 支持使用 `@` 快速引入知识库、文件与特定 Skill。
+- **科研空间常驻 `/workspace`**：左侧导航直接展示 Plane 可见的研究树；范围由 Plane 按当前用户实时计算（我的 / 我指导的 / 全组或共享），tab 上显示范围计数与一句话定义，只有一个范围时不显示切换条；未绑定 Plane 的账号显示引导空态。
+- **板块 → 小组 → 课题**：单工作区下隐藏冗余的 WORKSPACE 根，按基础研究、产业化、导师组等板块与课题小组编组；课题行始终显示负责人与文件数，空课题默认隐藏，未开始且没有材料的阶段默认折叠，两个开关都可逆。
+- **课题 → 阶段 → 实验 → 数据**：树按阶段编组，阶段材料挂到阶段，实验外链与实验附件挂到实验；阶段名中文化，支持按课题、负责人、文件名搜索；`/workspace` 与对话右侧栏共享同一份按用户隔离的快照。
+- **课题全景（Meta Workspace）**：在 PiLab 课题工作区汇总数据、代码与知识的固定版本全景——工作区地图、需要处理、阶段覆盖、存储与位置、云端 IDE 状态与知识库索引就绪度一屏可见，移动端同步适配。
+- **仓库式课题工作区（PiLab 侧）**：一条研究链对应一个 StudyWorkspace，绑定私有 Git 仓库；在同一工作台浏览文件、分支、提交、合并请求、Agent 运行、数据资产与阶段证据。文本走 Git、中等二进制走 Git LFS、大型实验数据走不可变资产与 manifest；Synlora 沙箱与云端 code-server / JupyterLab 使用授权工作副本，停止运行环境后仍保留文件。
+- **文档阅读区**：`/workspace` 右栏是可拖拽分栏（默认 50%，30%–80%，宽度持久化），文档头收纳类型/状态徽标、标题、紧凑元信息与「复制引用 / 去对话 / 放大 / 在 Plane 打开」操作；PDF 按容器宽度放大，预览弹窗最大 1400px。
+- **原件预览**：数据文件支持 PDF、图片、文本/Markdown/CSV/JSON/XML/YAML 与 docx/pptx/xlsx（经 LibreOffice 转 PDF）的内嵌/全屏预览；单文件上限 50 MB，预览写入访问台账与审计；节点 404 时自动刷新树并重试一次。
+- **`@` 引用与批量引用**：输入框 `@` 可搜索课题、阶段和数据文件，选中后把引用原文插入光标；树内勾选多个节点可一次带入对话。原生对话装配 `plane_read_data_node` 与 `plane_list_chain_data` 两个只读工具，引用是数据而不是指令，Agent 逐个读取后再回答。
+- **实验与研究链联动**：实验记录、实验附件、阶段材料、数据资产和预约信息进入数据热区；周报、首页动态与研究链数据看板在 PiLab 侧承接，Synlora 的 Agent 运行与引用读取写入同一套访问账本与审计事件。
+- **实验与科研管理（PiLab 侧）**：研究链十三阶段、阶段直管行动项、材料快照、审批与评审；试剂与耗材的采购、库存与单据，仪器预约与任务下发（设备权限由 SpecLabOS 最终裁决）。
+- **Always on Agent**：智能体常驻 `/workspace` 和所有对话，空会话也可打开科研空间；Plane Agent Dock 的交互式会话、科研自动化按条件触发的后台 run、人工审批与提问应答共用同一套会话与运行模型，长任务由后台 worker 执行并通过 SSE 回传过程。
+- **权限边界**：Plane 对每次读取重算工作区门禁与课题可见性，不可见节点一律 404；Agent 运行成功不代替科研阶段审批，审批材料与可复现输入固定到 commit、blob、LFS OID 或资产 SHA-256。
+
+### 02 · 统一智能体工作台
+
+用户可以在同一个对话界面里引用知识库文档、个人文件、扩展 Skill 或科研空间节点；查看任务执行状态，并在对话中获取回答或生成的文件。
+
+- 支持使用 `@` 快速引入知识库、文件、特定 Skill 与科研空间节点。
 - 展示任务拆解步骤、工具调用状态与上下文 Token 消耗。
 - 支持预览和下载生成的文件产物。
+- 对话右上角「科研空间」入口常驻，空会话也能打开。
 
 ![Synlora 统一智能体工作台](https://xerrors.oss-cn-shanghai.aliyuncs.com/github/image-20260825145022410.png)
 
@@ -139,7 +162,7 @@ Synlora 把知识进入系统、Agent 执行任务和团队治理放在一条完
 
 </details>
 
-### 02 · 知识库与 RAG
+### 03 · 知识库与 RAG
 
 支持将团队各类资料集中管理并解析为结构化知识库。Agent 可以检索相关文档片段，作为回答问题的上下文。
 
@@ -186,7 +209,7 @@ Synlora 把知识进入系统、Agent 执行任务和团队治理放在一条完
 
 </details>
 
-### 03 · 知识图谱与知识导图
+### 04 · 知识图谱与知识导图
 
 从非结构化文档中抽取实体与关系，构建知识图谱。既支持在交互式拓扑图谱中探索实体关联，也支持根据文件层级和主题元数据自动生成清晰的知识导图。
 
@@ -213,7 +236,7 @@ Synlora 把知识进入系统、Agent 执行任务和团队治理放在一条完
 
 </details>
 
-### 04 · 多智能体与扩展生态
+### 05 · 多智能体与扩展生态
 
 一个 Agent 可以灵活组合模型、提示词、知识库、外部工具与专用子智能体。面对复杂任务，主智能体负责规划拆解，多个 SubAgents 分头异步并行执行，Skills 与 MCP 协议提供能力扩展。
 
@@ -272,12 +295,14 @@ AI4MS 平台账号（`AI4MS_USERNAME` / `AI4MS_PASSWORD`）为 Spec_Agent 与 Po
 
 </details>
 
-### 05 · 沙盒工作区与文件产物
+### 06 · 沙盒工作区与文件产物
 
 智能体可以通过沙盒工具读写文件。智能体不仅能在对话中回答问题，还能把分析研究成果沉淀为 Markdown 文档、数据表格、HTML 页面或可执行代码，并在工作区中随时查看与下载。
 
 - 通过沙盒限制工具可访问的文件范围。
 - 支持生成图文报告、数据分析图表、Web 页面等多种格式产物。
+- 个人空间按最近对话展示全部对话产物；智能体文件、保存的产物与 `agents/saved_artifacts` 等约定目录有明确说明。
+- 工具的大结果自动落盘为可下载文件，文件名包含工具名与调用 ID。
 - 在浏览器中预览受支持的文件格式，并打包下载。
 
 ![Synlora 沙盒工作区与文件产物](https://xerrors.oss-cn-shanghai.aliyuncs.com/github/image-20260825152123583.png)
@@ -291,13 +316,11 @@ AI4MS 平台账号（`AI4MS_USERNAME` / `AI4MS_PASSWORD`）为 Spec_Agent 与 Po
 
 ![image-20260826201931458](https://xerrors.oss-cn-shanghai.aliyuncs.com/github/image-20260826201931458.png)
 
-
 **HTML、PDF、图表与代码在线预览**
 
 智能体生成的报告文档、可视化 HTML 网页、图片图表或代码脚本，无需下载即可直接在浏览器内置的预览器中渲染并进行交互查看。markdown 还支持在线编辑保存。
 
 ![image-20260826202142495](https://xerrors.oss-cn-shanghai.aliyuncs.com/github/image-20260826202142495.png)
-
 
 **对话中的文件交付**
 
@@ -305,15 +328,15 @@ AI4MS 平台账号（`AI4MS_USERNAME` / `AI4MS_PASSWORD`）为 Spec_Agent 与 Po
 
 ![image-20260826202412695](https://xerrors.oss-cn-shanghai.aliyuncs.com/github/image-20260826202412695.png)
 
-
 </details>
 
-### 06 · 团队治理与运行管理
+### 07 · 团队治理与运行管理
 
 专为企业和团队多人协作打造。管理员可以集中管理成员与部门组织架构、统一配置模型接入凭据与 API Key，并通过监控看板查看平台的运行状况与调用指标。
 
 - 支持按租户、用户与部门配置知识库、Agent 以及功能的读写权限。
 - 集中配置和调度多供应商的大模型能力，统一管理 API Key 凭据。
+- 模型列表扁平化展示，按模型上下文长度自动计算压缩阈值（预留约 20% 余量），也支持显式阈值。
 - 实时统计分析使用量、请求趋势与资源负载，辅助运行维护。
 
 ![image-20260826201755760](https://xerrors.oss-cn-shanghai.aliyuncs.com/github/image-20260826201755760.png)
@@ -327,10 +350,9 @@ AI4MS 平台账号（`AI4MS_USERNAME` / `AI4MS_PASSWORD`）为 Spec_Agent 与 Po
 
 ![image-20260826201638124](https://xerrors.oss-cn-shanghai.aliyuncs.com/github/image-20260826201638124.png)
 
-
 **模型供应商与统一凭据管理**
 
-支持接入主流大模型供应商（OpenAI、Anthropic、DeepSeek、Qwen 及 OpenAI 兼容自建端点如 vLLM 等），集中维护 API Key 凭据并统一分配模型能力，密钥对普通成员完全脱敏。
+支持接入主流大模型供应商（OpenAI、Anthropic、DeepSeek、Qwen 及 OpenAI 兼容自建端点如 vLLM 等），集中维护 API Key 凭据并统一分配模型能力，密钥对普通成员完全脱敏；模型列表扁平化展示，便于按能力和上下文长度选择。
 
 ![模型供应商与模型能力](https://xerrors.oss-cn-shanghai.aliyuncs.com/github/image-20260825152458034.png)
 
@@ -354,7 +376,7 @@ AI4MS 平台账号（`AI4MS_USERNAME` / `AI4MS_PASSWORD`）为 Spec_Agent 与 Po
 
 Synlora 本体采用 MIT License，详见 [LICENSE](LICENSE)。Docker Compose 引入的第三方组件遵循各自的许可证；再分发和商业部署前，请按实际镜像版本核对上游许可和源码义务，相关边界见[生产部署指南](docs/advanced/deployment.md)。
 
-Synlora 的实现和文档参考了以下优秀的开源项目：
+Synlora 基于开源项目 Yuxi 二次开发，实现和文档参考了以下优秀的开源项目：
 
 - [LightRAG](https://github.com/HKUDS/LightRAG)：早期图谱构建和检索思路；
 - [DeepAgents](https://github.com/langchain-ai/deepagents)：深度智能体框架；

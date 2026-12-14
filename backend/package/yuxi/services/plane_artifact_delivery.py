@@ -21,7 +21,6 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 import httpx
-
 from yuxi.agents.backends.paths import runtime_path_for_workdir_scope, workspace_scope_from_runtime_path
 from yuxi.services.plane_mcp_client import PlaneUnifiedMcpClient
 from yuxi.workspace.errors import FileTransferLimitError

@@ -35,7 +35,9 @@ Plane 在切换页面 Route 时会清掉本地 thread 引用，并为新页面�
 
 新 Plane 会话的默认目录只包含本会话产生的文件，旧会话的摘要、工具结果与交付物不再进入模型上下文；Plane 会话在 Synlora 侧栏归入"最近"分组，而不是 `Plane · <工作区>` 项目分组。Synlora 侧 `POST /api/v1/sessions` 返回的 `project_id` 改为每个会话独立的 implicit 项目 id；Plane 不消费该字段。Plane 会话的系统提示词不再包含用户在 UserWorkspace 维护的 AGENTS.md / USER.md，需要长期约束时应写入 Plane 页面或智能体配置。
 
-Plane 会话改用 implicit Project 后，其 Workdir 不再出现在 Synlora Workspace 文件树（文件树只列出 selectable Project），产物经会话 artifacts 面板或 Plane 交付访问，与原生 implicit 会话一致。
+Plane 会话改用 implicit Project 后，其 Workdir 不再出现在 Synlora Workspace 文件树的 selectable 项目分组中，产物经会话 artifacts 面板或 Plane 交付访问，与原生 implicit 会话一致。此后
+[个人空间展示全部对话产物](./2026-12-14-workspace-conversation-artifacts-discoverability.md)
+把包括 implicit 在内的全部 active Project Workdir 以对话标题列入个人空间「对话产物」；每会话独立 Workdir 的隔离语义不变。
 
 沙箱仍按用户挂载整个 UserWorkspace：提示词不再引导，但模型若刻意用绝对路径进入本人的其他项目目录，平台不会阻止，这是既有的用户级隔离边界。子智能体 Run 不携带 `origin_metadata.plane`，仍会追加工作区 AGENTS.md / USER.md；让子智能体继承 Plane 运行时会同时向它开放 Plane MCP 工具，需要单独评估，不在本记录范围。
 

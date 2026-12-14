@@ -8,16 +8,18 @@
           type="button"
           class="plane-tree-scope"
           :class="{ active: scope === option.value }"
+          :title="planeScopeHint(option.value, option.label)"
           role="tab"
           :aria-selected="scope === option.value"
           @click="changeScope(option.value)"
         >
           {{ option.label }}
+          <span v-if="option.count !== undefined" class="plane-tree-scope-count">{{ option.count }}</span>
         </button>
       </div>
       <div v-else class="plane-tree-heading">
         {{ scopes.length > 0 ? `${scopes[0].label}课题` : '科研空间' }}
-        <span v-if="chainCount" class="plane-tree-heading-count">{{ chainCount }}</span>
+        <span v-if="scopeCount !== null" class="plane-tree-heading-count">{{ scopeCount }}</span>
       </div>
       <div class="plane-tree-actions">
         <button
@@ -38,7 +40,7 @@
           v-model="query"
           type="search"
           class="plane-tree-search"
-          placeholder="搜索课题、负责人或文件"
+          placeholder="搜索课题、小组、负责人或文件"
           aria-label="搜索科研空间"
           @keyup.esc="clearSearch"
         />
@@ -66,11 +68,44 @@
       </div>
     </div>
 
-    <div v-if="syncLine" class="plane-tree-subline">
-      <span>{{ syncLine }}</span>
+    <div v-if="syncLine || activeScopeHint" class="plane-tree-subline">
+      <span v-if="activeScopeHint" class="plane-tree-scope-hint">
+        {{ activeScopeLabel }} · {{ activeScopeHint }}
+      </span>
+      <a-popover v-if="scopes.length" placement="bottomLeft" trigger="click">
+        <template #content>
+          <div class="plane-scope-help">
+            <div class="plane-scope-help-title">范围说明</div>
+            <div v-for="item in scopeHelpItems" :key="item.label" class="plane-scope-help-row">
+              <b>{{ item.label }}</b>
+              <span>{{ item.hint }}</span>
+            </div>
+          </div>
+        </template>
+        <button type="button" class="plane-tree-info" aria-label="查看范围说明">
+          <Info :size="13" />
+        </button>
+      </a-popover>
+      <span class="plane-tree-subline-spacer"></span>
+      <span v-if="syncLine">{{ syncLine }}</span>
       <span v-if="stale" class="plane-tree-stale">已显示最新快照</span>
-      <button v-if="pendingStageCount > 0" type="button" class="plane-tree-link" @click="togglePendingStages">
-        {{ store.showPendingStages ? '收起未开始阶段' : `显示未开始阶段 (${pendingStageCount})` }}
+      <button
+        v-if="pendingStageCount > 0"
+        type="button"
+        class="plane-tree-link"
+        title="没有材料且状态为未开始的阶段"
+        @click="togglePendingStages"
+      >
+        {{ store.showPendingStages ? '隐藏未开始阶段' : `显示未开始阶段 (${pendingStageCount})` }}
+      </button>
+      <button
+        v-if="emptyChainCount > 0"
+        type="button"
+        class="plane-tree-link"
+        title="没有已开始阶段或数据文件的课题"
+        @click="toggleEmptyChains"
+      >
+        {{ store.showEmptyChains ? '隐藏空课题' : `显示空课题 (${emptyChainCount})` }}
       </button>
     </div>
 
@@ -80,7 +115,11 @@
     </div>
     <div v-else-if="loading && !hasData" class="plane-tree-empty">正在加载科研空间...</div>
     <div v-else-if="!treeData.length" class="plane-tree-empty">
-      {{ query ? '没有匹配的课题或文件' : scopeEmptyText }}
+      <template v-if="!query && hiddenContentText">
+        <div>{{ hiddenContentText }}</div>
+        <a-button type="link" size="small" @click="showAllHidden">显示全部</a-button>
+      </template>
+      <template v-else>{{ query ? '没有匹配的课题或文件' : scopeEmptyText }}</template>
     </div>
     <div v-else class="plane-tree-body">
       <!-- 刷新失败时保留上一次的树，只在顶部提示，避免整棵树消失。 -->
@@ -114,13 +153,15 @@
             />
             <span class="plane-node-name" :title="node.title">{{ node.title }}</span>
             <span
-              v-if="nodeMeta(node)"
+              v-if="planeNodeMeta(node, { compact })"
               class="plane-node-meta"
-              :class="`tone-${nodeMeta(node).tone}`"
-              :title="nodeMeta(node).title"
+              :class="`tone-${planeNodeMeta(node, { compact }).tone}`"
+              :title="planeNodeMeta(node, { compact }).title"
             >
-              <i v-if="nodeMeta(node).dot" class="plane-node-dot"></i>
-              <span v-if="nodeMeta(node).label">{{ nodeMeta(node).label }}</span>
+              <i v-if="planeNodeMeta(node, { compact }).dot" class="plane-node-dot"></i>
+              <span v-if="planeNodeMeta(node, { compact }).label">{{
+                planeNodeMeta(node, { compact }).label
+              }}</span>
             </span>
             <button
               v-if="referenceEnabled && !batchMode && planeNodeMention(node.planeNode)"
@@ -166,24 +207,29 @@ import {
   FlaskConical,
   FolderOpen,
   GitBranch,
+  Info,
   Link,
   ListChecks,
   Quote,
   RefreshCw,
   Search,
-  Upload
+  Upload,
+  Users
 } from '@lucide/vue'
 import FileTreeComponent from '@/components/FileTreeComponent.vue'
 import { useConfigStore } from '@/stores/config'
 import { useResearchSpaceStore } from '@/stores/researchSpace'
 import { usePlaneTreeBatch } from '@/composables/usePlaneTreeBatch'
 import {
+  countEmptyChains,
+  countPendingStages,
   buildResearchTree,
   filterResearchTree,
   isPlanePreviewableNode,
   planeNodeMention,
-  planeReadiness,
-  planeStageStatus
+  planeNodeMeta,
+  planeScopeHint,
+  planeScopeShortHint
 } from '@/utils/planeTree'
 
 const props = defineProps({
@@ -216,30 +262,47 @@ const stale = computed(() => store.stale)
 const hasData = computed(() => store.hasData)
 const hasReferenceableNodes = computed(() => store.nodes.some((node) => planeNodeMention(node)))
 
+// 搜索时临时包含已隐藏内容，避免搜不到空课题或未开始阶段。
 const fullTree = computed(() =>
-  buildResearchTree(store.nodes, { scope: scope.value, showPendingStages: store.showPendingStages })
+  buildResearchTree(store.nodes, {
+    scope: scope.value,
+    showPendingStages: store.showPendingStages || Boolean(query.value),
+    showEmptyChains: store.showEmptyChains || Boolean(query.value)
+  })
 )
 const filtered = computed(() => (query.value ? filterResearchTree(fullTree.value, query.value) : { tree: fullTree.value, expandKeys: [] }))
 const treeData = computed(() => filtered.value.tree)
 
-const chainCount = computed(() => {
-  const roots = fullTree.value
-  const containers = roots.flatMap((root) => [root, ...(root.children || [])])
-  return containers.filter((node) => node.kind === 'chain').length
-})
+const activeScope = computed(
+  () => scopes.value.find((item) => item.value === scope.value) || scopes.value[0] || null
+)
+const activeScopeLabel = computed(() => activeScope.value?.label || '科研空间')
+const activeScopeHint = computed(() => (scopes.value.length ? planeScopeShortHint(scope.value) : ''))
+const scopeHelpItems = computed(() =>
+  scopes.value.map((item) => ({ label: item.label, hint: planeScopeHint(item.value, item.label) }))
+)
 
-/** 折叠中的「未开始的阶段」总数，用于提供一次性展开入口。 */
-const pendingStageCount = computed(() =>
-  (function count(list) {
-    return (list || []).reduce(
-      (total, node) =>
-        total +
-        (node.kind === 'pending-stages' ? node.count || 0 : 0) +
-        count(node.children),
+const chainCount = computed(() => {
+  const count = (list) =>
+    (list || []).reduce(
+      (total, node) => total + (node.kind === 'chain' ? 1 : 0) + count(node.children),
       0
     )
-  })(fullTree.value)
-)
+  return count(fullTree.value)
+})
+const scopeCount = computed(() => activeScope.value?.count ?? chainCount.value)
+
+// 从原始节点计数：开关打开后树里的包装节点会消失，但计数必须保持稳定。
+const pendingStageCount = computed(() => countPendingStages(store.nodes))
+const emptyChainCount = computed(() => countEmptyChains(store.nodes))
+const hiddenContentText = computed(() => {
+  const parts = []
+  if (!store.showPendingStages && pendingStageCount.value > 0) {
+    parts.push(`${pendingStageCount.value} 个未开始阶段`)
+  }
+  if (!store.showEmptyChains && emptyChainCount.value > 0) parts.push(`${emptyChainCount.value} 个空课题`)
+  return parts.length ? `已隐藏 ${parts.join('、')}` : ''
+})
 
 const syncTime = computed(() => {
   const raw = store.raw?.generated_at
@@ -286,54 +349,53 @@ const nodeIcon = (node) => {
       return Building2
     default:
       switch (node?.kind) {
+        case 'division':
+          return Building2
+        case 'team':
+          return Users
         case 'group':
           return node.groupType === 'experiments' ? FlaskConical : FolderOpen
-        case 'pending-stages':
-          return ListChecks
         default:
           return Upload
       }
   }
 }
 
-const nodeMeta = (node) => {
-  const data = node.planeNode?.data || {}
-  if (node.kind === 'chain') {
-    const owner = String(data.owner_name || '')
-    const countTitle = `${node.count || 0} 个数据文件`
-    if (scope.value !== 'mine' && owner) return { label: owner, tone: 'gray', title: `${owner} · ${countTitle}` }
-    return node.count > 0 ? { label: `${node.count} 个文件`, tone: 'gray', title: countTitle } : null
-  }
-  if (node.kind === 'stage') {
-    const status = planeStageStatus(data.status)
-    if (!status.label && !(node.count > 0)) return null
-    return {
-      label: [status.label, node.count > 0 ? `${node.count}` : ''].filter(Boolean).join(' · '),
-      tone: status.tone,
-      dot: true,
-      title: `${status.label}${node.count > 0 ? ` · ${node.count} 份材料` : ''}`
+const rootKeys = (tree) => (tree || []).map((node) => node.key)
+/** 默认展开板块与小组；没有分组时退回展开根节点。 */
+const defaultExpandedKeys = (tree) => {
+  const keys = []
+  const walk = (list) => {
+    for (const node of list || []) {
+      if (node.kind === 'division' || node.kind === 'team') {
+        keys.push(node.key)
+        walk(node.children)
+      }
     }
   }
-  if (node.kind === 'pending-stages' || node.kind === 'group') {
-    return { label: `${node.count || 0}`, tone: 'gray', title: `${node.count || 0} 项` }
-  }
-  if (node.kind === 'data') {
-    const readiness = planeReadiness(data.readiness)
-    if (!readiness.label) return null
-    return { label: props.compact ? '' : readiness.label, tone: readiness.tone, dot: true, title: readiness.label }
-  }
-  return null
+  walk(tree)
+  return keys.length ? keys : rootKeys(tree)
 }
-
-const rootKeys = (tree) => (tree || []).map((node) => node.key)
 
 watch(
   () => store.scope,
   () => {
     selectedKeys.value = []
-    expandedKeys.value = rootKeys(fullTree.value)
+    expandedKeys.value = defaultExpandedKeys(fullTree.value)
     exit()
   }
+)
+
+// 首次拿到数据时展开板块与小组；日常刷新保留用户展开状态。
+const initialized = ref(false)
+watch(
+  fullTree,
+  (tree) => {
+    if (initialized.value || !tree.length) return
+    expandedKeys.value = defaultExpandedKeys(tree)
+    initialized.value = true
+  },
+  { immediate: true }
 )
 
 // 刷新后原选中可能已不在可见范围：清空并退出批量模式。
@@ -347,7 +409,7 @@ watch(query, (value, previous) => {
   if (value) {
     expandedKeys.value = [...new Set([...rootKeys(treeData.value), ...filtered.value.expandKeys])]
   } else if (previous) {
-    expandedKeys.value = rootKeys(fullTree.value)
+    expandedKeys.value = defaultExpandedKeys(fullTree.value)
   }
 })
 watch(
@@ -381,6 +443,15 @@ const togglePendingStages = () => {
   store.showPendingStages = !store.showPendingStages
 }
 
+const toggleEmptyChains = () => {
+  store.showEmptyChains = !store.showEmptyChains
+}
+
+const showAllHidden = () => {
+  if (pendingStageCount.value > 0) store.showPendingStages = true
+  if (emptyChainCount.value > 0) store.showEmptyChains = true
+}
+
 const toggleBatchMode = () => {
   if (batchMode.value) exit()
   else enter()
@@ -400,9 +471,13 @@ const quoteChecked = () => {
 const exitBatch = () => exit()
 
 const handleSelect = (_keys, info) => {
-  // 分组与「未开始的阶段」是展示用的包装节点，没有详情，也不触发选中。
+  // 板块、小组与空内容是展示用的包装节点，没有详情，也不触发选中。
   const data = info?.node?.data || info?.node
-  if (data?.planeNode) emit('select-node', data.planeNode)
+  if (data?.planeNode) {
+    emit('select-node', data.planeNode)
+    return
+  }
+  selectedKeys.value = []
 }
 </script>
 
@@ -427,9 +502,15 @@ const handleSelect = (_keys, info) => {
   display: flex;
   gap: 2px;
   min-width: 0;
+  overflow-x: auto;
   padding: 2px;
   border-radius: 6px;
   background: var(--gray-50);
+  scrollbar-width: none;
+}
+
+.plane-tree-scopes::-webkit-scrollbar {
+  display: none;
 }
 
 .plane-tree-scope {
@@ -452,6 +533,17 @@ const handleSelect = (_keys, info) => {
     color: var(--color-primary-700);
     font-weight: 600;
   }
+}
+
+.plane-tree-scope-count {
+  margin-left: 4px;
+  color: var(--gray-500);
+  font-size: 11px;
+  font-weight: 400;
+}
+
+.plane-tree-scope.active .plane-tree-scope-count {
+  color: var(--color-primary-700);
 }
 
 .plane-tree-heading {
@@ -517,11 +609,40 @@ const handleSelect = (_keys, info) => {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 4px 8px;
   padding: 0 10px 2px;
   color: var(--gray-500);
   font-size: 11px;
   line-height: 18px;
+}
+
+.plane-tree-scope-hint {
+  min-width: 0;
+  line-height: 18px;
+}
+
+.plane-tree-subline-spacer {
+  flex: 1;
+}
+
+.plane-tree-info {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--gray-500);
+  cursor: pointer;
+
+  &:hover {
+    background: var(--gray-100);
+    color: var(--color-primary-700);
+  }
 }
 
 .plane-tree-stale {
@@ -611,20 +732,22 @@ const handleSelect = (_keys, info) => {
 }
 
 .plane-node--chain .plane-node-name,
-.plane-node--workspace .plane-node-name {
+.plane-node--workspace .plane-node-name,
+.plane-node--division .plane-node-name {
   color: var(--gray-900);
   font-weight: 600;
 }
 
-.plane-node--pending-stages .plane-node-name {
-  color: var(--gray-500);
+.plane-node--team .plane-node-name {
+  color: var(--gray-800);
+  font-weight: 500;
 }
 
 .plane-node--group .plane-node-name {
   color: var(--gray-700);
 }
 
-.plane-node--pending-stages .plane-node-icon,
+.plane-node--team .plane-node-icon,
 .plane-node--group .plane-node-icon {
   color: var(--gray-500);
 }
@@ -634,7 +757,7 @@ const handleSelect = (_keys, info) => {
   flex: none;
   align-items: center;
   gap: 4px;
-  max-width: 46%;
+  max-width: 50%;
   overflow: hidden;
   color: var(--gray-500);
   font-size: 11px;
@@ -744,5 +867,37 @@ const handleSelect = (_keys, info) => {
   flex: 1;
   color: var(--gray-600);
   font-size: 12px;
+}
+</style>
+
+<style lang="less">
+/* 弹层渲染在 body 下，scoped 样式作用不到。 */
+.plane-scope-help {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 260px;
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.plane-scope-help-title {
+  color: var(--gray-900);
+  font-weight: 600;
+}
+
+.plane-scope-help-row {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr);
+  gap: 8px;
+}
+
+.plane-scope-help-row b {
+  color: var(--gray-800);
+  font-weight: 500;
+}
+
+.plane-scope-help-row span {
+  color: var(--gray-600);
 }
 </style>

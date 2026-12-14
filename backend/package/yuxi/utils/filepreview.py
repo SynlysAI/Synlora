@@ -11,7 +11,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
-MAX_BINARY_PREVIEW_SIZE_BYTES = 30 * 1024 * 1024
+MAX_BINARY_PREVIEW_SIZE_BYTES = 50 * 1024 * 1024
 MAX_TEXT_PREVIEW_CHARS = 250_000
 
 _MARKDOWN_EXTENSIONS = frozenset({".md", ".markdown", ".mdx"})
@@ -124,7 +124,7 @@ def preview_too_large() -> PreviewResult:
         content=None,
         preview_type="unsupported",
         supported=False,
-        message="文件过大，当前仅支持 30 MB 以内的文件预览",
+        message="文件过大，当前仅支持 50 MB 以内的文件预览",
         limit=MAX_BINARY_PREVIEW_SIZE_BYTES,
     )
 

@@ -17,11 +17,11 @@ from pydantic import BaseModel, Field
 from yuxi.agents.toolkits.buildin._workspace_io import upload_workspace_file
 from yuxi.agents.toolkits.registry import tool
 
-REQUEST_TIMEOUT_S = 120.0   # 读超时（智能检索/全文接口可能较慢）
-CONNECT_TIMEOUT_S = 10.0    # 连接超时（宿主不可达时快速失败）
-RENDER_MAX_CHARS = 40000    # 单次回给模型的 JSON 字符预算
-MAX_QUERY_CHARS = 4096      # 上游对 query 的长度上限
-MAX_RESOURCE_BYTES = 50 * 1024 * 1024   # 附件下载上限，防止超大文件占用内存
+REQUEST_TIMEOUT_S = 120.0  # 读超时（智能检索/全文接口可能较慢）
+CONNECT_TIMEOUT_S = 10.0  # 连接超时（宿主不可达时快速失败）
+RENDER_MAX_CHARS = 40000  # 单次回给模型的 JSON 字符预算
+MAX_QUERY_CHARS = 4096  # 上游对 query 的长度上限
+MAX_RESOURCE_BYTES = 50 * 1024 * 1024  # 附件下载上限，防止超大文件占用内存
 FRESHNESS_LEVELS = ("NONE", "MILD", "STRONG")
 
 # 测试注入 MockTransport 的钩子；None 时 httpx 使用默认传输
@@ -85,17 +85,15 @@ async def _call(
     """
     settings = _settings()
     if not settings["base_url"]:
-        return _error("sciverse_unconfigured",
-                      "Sciverse 未配置服务地址：请在部署配置中设置环境变量 SCIVERSE_BASE_URL")
+        return _error("sciverse_unconfigured", "Sciverse 未配置服务地址：请在部署配置中设置环境变量 SCIVERSE_BASE_URL")
     if not settings["api_token"]:
-        return _error("sciverse_unconfigured",
-                      "Sciverse 未配置访问凭证：请在部署配置中设置环境变量 SCIVERSE_API_TOKEN")
+        return _error("sciverse_unconfigured", "Sciverse 未配置访问凭证：请在部署配置中设置环境变量 SCIVERSE_API_TOKEN")
     headers = {"Authorization": f"Bearer {settings['api_token']}"}
     try:
         async with _make_client() as client:
             resp = await client.request(
-                method, f"{settings['base_url']}{path}", params=params, json=json_body,
-                headers=headers)
+                method, f"{settings['base_url']}{path}", params=params, json=json_body, headers=headers
+            )
     except httpx.TimeoutException as exc:
         return _error("timeout", f"Sciverse 服务响应超时: {exc}")
     except httpx.ConnectError as exc:
@@ -104,8 +102,7 @@ async def _call(
         return _error("http_error", f"Sciverse 服务请求失败: {exc}")
     if resp.status_code in (401, 403):
         # 凭证问题单列：对模型不可操作，提示走部署配置更新，而不是当成参数错误重试
-        return _error("unauthorized",
-                      "Sciverse 访问凭证无效或已过期：请核对部署配置中的 SCIVERSE_API_TOKEN")
+        return _error("unauthorized", "Sciverse 访问凭证无效或已过期：请核对部署配置中的 SCIVERSE_API_TOKEN")
     if resp.status_code == 404:
         return _error("not_found", f"Sciverse 资源不存在: {path}（{params or ''}）")
     if resp.status_code != 200:
@@ -128,8 +125,7 @@ def _render_body(body: Any) -> tuple[str, bool]:
     if total <= RENDER_MAX_CHARS:
         return text, False
     return (
-        text[:RENDER_MAX_CHARS]
-        + f"\n（响应过长已截断：全文 {total} 字符，可用分页/裁剪参数减少返回量）",
+        text[:RENDER_MAX_CHARS] + f"\n（响应过长已截断：全文 {total} 字符，可用分页/裁剪参数减少返回量）",
         True,
     )
 
@@ -161,8 +157,7 @@ async def _call_json(
     except ValueError:
         return _error(
             "upstream_error",
-            "Sciverse 返回非 JSON: "
-            + resp.content[:200].decode("utf-8", errors="replace"),
+            "Sciverse 返回非 JSON: " + resp.content[:200].decode("utf-8", errors="replace"),
         )
     text, truncated = _render_body(body)
     return {
@@ -207,15 +202,16 @@ class SciverseAgenticSearchInput(BaseModel):
 class SciverseContentInput(BaseModel):
     doc_id: str = Field(description="文献 ID（agentic-search 或 meta-search 返回）")
     offset: int | None = Field(default=None, ge=0, description="字符偏移；不传返回全文")
-    limit: int = Field(default=700, ge=1, le=50000,
-                       description="单次最大字符数（1-50000，默认 700，仅在传 offset 时生效）")
+    limit: int = Field(
+        default=700, ge=1, le=50000, description="单次最大字符数（1-50000，默认 700，仅在传 offset 时生效）"
+    )
 
 
 class SciverseResourceInput(BaseModel):
-    file_name: str = Field(
-        description="资源相对路径（不得包含反斜杠、不能以 / 开头、不含 ..）")
+    file_name: str = Field(description="资源相对路径（不得包含反斜杠、不能以 / 开头、不含 ..）")
     save_relative_path: str | None = Field(
-        default=None, description="保存到工作区的相对路径（可选，扩展名应匹配实际格式）")
+        default=None, description="保存到工作区的相对路径（可选，扩展名应匹配实际格式）"
+    )
 
 
 class SciverseMetaCatalogInput(BaseModel):
@@ -225,16 +221,18 @@ class SciverseMetaCatalogInput(BaseModel):
 class SciverseMetaSearchInput(BaseModel):
     query: str | None = Field(default=None, description="全文模糊检索词（与 sort 互斥）")
     filters: list[dict] | str | None = Field(
-        default=None, description="字段过滤条件列表，每项 {field, operator?, value}（可为 JSON 数组字符串）")
+        default=None, description="字段过滤条件列表，每项 {field, operator?, value}（可为 JSON 数组字符串）"
+    )
     sort: list[dict] | str | None = Field(
-        default=None, description="排序字段列表，每项 {field, order}（与 query 互斥）")
-    fields: list[str] | str | None = Field(
-        default=None, description="字段投影列表（只返回这些字段）")
+        default=None, description="排序字段列表，每项 {field, order}（与 query 互斥）"
+    )
+    fields: list[str] | str | None = Field(default=None, description="字段投影列表（只返回这些字段）")
     page: int = Field(default=1, ge=1, description="页码（≥1，默认 1）")
     page_size: int = Field(default=25, ge=1, le=200, description="每页条数（1-200，默认 25）")
     cursor: str | None = Field(default=None, description="游标翻页令牌（不与 page>1 同用）")
     freshness_boost: Literal["NONE", "MILD", "STRONG"] | str | None = Field(
-        default=None, description="新鲜度加权：NONE/MILD/STRONG")
+        default=None, description="新鲜度加权：NONE/MILD/STRONG"
+    )
 
 
 @tool(
@@ -292,9 +290,7 @@ async def sciverse_content(doc_id: str, offset: int | None = None, limit: int = 
     ),
     args_schema=SciverseResourceInput,
 )
-async def sciverse_resource(
-    file_name: str, save_relative_path: str | None = None, runtime: ToolRuntime = None
-) -> dict:
+async def sciverse_resource(file_name: str, save_relative_path: str | None = None, runtime: ToolRuntime = None) -> dict:
     """下载文献附件（二进制仅回传元信息，可选落盘到工作区）。"""
     if not file_name.strip():
         return _invalid("file_name 不能为空")
@@ -306,8 +302,12 @@ async def sciverse_resource(
     data = resp.content
     content_type = resp.headers.get("content-type") or ""
     if len(data) > MAX_RESOURCE_BYTES:
-        return _error("too_large", f"附件超过 {MAX_RESOURCE_BYTES // (1024 * 1024)}MB 上限",
-                      size=len(data), content_type=content_type)
+        return _error(
+            "too_large",
+            f"附件超过 {MAX_RESOURCE_BYTES // (1024 * 1024)}MB 上限",
+            size=len(data),
+            content_type=content_type,
+        )
     if not save_relative_path:
         return {
             "ok": True,
@@ -345,8 +345,7 @@ async def sciverse_resource(
 )
 async def sciverse_meta_catalog(include_sample_values: bool = False) -> dict:
     """查看 meta 结构化检索字段目录。"""
-    return await _call_json(
-        "GET", "/meta-catalog", params={"include_sample_values": include_sample_values})
+    return await _call_json("GET", "/meta-catalog", params={"include_sample_values": include_sample_values})
 
 
 @tool(
@@ -383,13 +382,11 @@ async def sciverse_meta_search(
     if query and sort_parsed:
         return _invalid("query 与 sort 互斥，请只传其中一个")
     if filters_parsed is not None and any(
-        not isinstance(item, dict) or not str(item.get("field") or "").strip()
-        for item in filters_parsed
+        not isinstance(item, dict) or not str(item.get("field") or "").strip() for item in filters_parsed
     ):
         return _invalid("filters 每项必须为对象 {field, operator?, value} 且 field 不能为空")
     if sort_parsed is not None and any(
-        not isinstance(item, dict) or not str(item.get("field") or "").strip()
-        for item in sort_parsed
+        not isinstance(item, dict) or not str(item.get("field") or "").strip() for item in sort_parsed
     ):
         return _invalid("sort 每项必须为对象 {field, order} 且 field 不能为空")
     if fields_parsed is not None and any(not isinstance(item, str) for item in fields_parsed):

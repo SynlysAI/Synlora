@@ -13,8 +13,10 @@ from langchain_core.exceptions import ContextOverflowError
 
 from yuxi.agents.middlewares.summary import (
     YuxiSummarizationMiddleware,
+    _resolve_summary_trigger_tokens,
     create_summary_middleware,
 )
+from yuxi.agents.middlewares import summary as summary_module
 from yuxi.agents.backends.paths import workdir_runtime_paths
 
 WORKDIR_PATH = "/home/gem/user-data/projects/11111111-1111-4111-8111-111111111111"
@@ -36,6 +38,46 @@ class _DummyModel:
 
     async def ainvoke(self, prompt: str, config: dict | None = None) -> SimpleNamespace:
         return self.invoke(prompt, config=config)
+
+
+@pytest.mark.parametrize(
+    ("threshold", "context_length", "expected"),
+    [
+        (100, 1048576, 100 * 1024),
+        (0, 1048576, 819 * 1024),
+        (0, None, 100 * 1024),
+        (0, 0, 100 * 1024),
+        (64, 1048576, 64 * 1024),
+    ],
+)
+def test_resolve_summary_trigger_tokens(
+    monkeypatch: pytest.MonkeyPatch,
+    threshold: int,
+    context_length: int | None,
+    expected: int,
+) -> None:
+    """显式阈值优先；0 时按模型上下文 80% 自动，未知上下文回退 100K。"""
+    monkeypatch.setattr(
+        summary_module.model_cache,
+        "get_model_info",
+        lambda _spec: SimpleNamespace(context_length=context_length),
+    )
+    context = SimpleNamespace(summary_threshold=threshold)
+
+    assert _resolve_summary_trigger_tokens(context, "provider:model") == expected
+
+
+def test_resolve_summary_trigger_tokens_defaults_to_auto_for_missing_threshold(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """未配置 summary_threshold 时按自动策略处理。"""
+    monkeypatch.setattr(
+        summary_module.model_cache,
+        "get_model_info",
+        lambda _spec: SimpleNamespace(context_length=1048576),
+    )
+
+    assert _resolve_summary_trigger_tokens(SimpleNamespace(), "provider:model") == 819 * 1024
 
 
 class _RecordingModel(_DummyModel):
