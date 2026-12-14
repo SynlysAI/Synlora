@@ -1,16 +1,21 @@
 <template>
   <Teleport to="body">
     <Transition name="search-modal" appear>
-      <div v-if="open" class="global-search-overlay" @mousedown.self="close">
+      <div
+        v-if="open"
+        class="global-search-overlay"
+        :class="{ 'global-search-overlay--full': isPhone }"
+        :style="viewportStyle"
+        @mousedown.self="close()"
+      >
         <section
+          ref="dialogRef"
           class="global-search-modal"
           role="dialog"
           aria-modal="true"
           :aria-label="activeMode === 'file' ? '搜索文件' : '搜索对话'"
-          @keydown.down.prevent="moveSelection(1)"
-          @keydown.up.prevent="moveSelection(-1)"
-          @keydown.enter.prevent="confirmSelection"
-          @keydown.esc.prevent="close"
+          @keydown.tab="keepFocusInside"
+          @keydown.esc.stop.prevent="close()"
         >
           <div class="global-search-input-row">
             <input
@@ -21,8 +26,11 @@
               :placeholder="inputPlaceholder"
               autocomplete="off"
               :aria-label="activeMode === 'file' ? '搜索文件' : '搜索对话'"
+              @keydown.down.prevent="moveSelection(1)"
+              @keydown.up.prevent="moveSelection(-1)"
+              @keydown.enter.prevent="confirmSelection"
             />
-            <button type="button" class="global-search-close" aria-label="关闭" @click="close">
+            <button type="button" class="global-search-close" aria-label="关闭" @click="close()">
               <X :size="20" />
             </button>
           </div>
@@ -185,6 +193,9 @@ import { File, MessageCircle, MessageCirclePlus, X } from '@lucide/vue'
 import { threadApi } from '@/apis'
 import dayjs, { parseToShanghai } from '@/utils/time'
 import FileTypeIcon from '@/components/common/FileTypeIcon.vue'
+import { useResponsiveLayout } from '@/composables/useResponsiveLayout'
+
+const { isPhone, viewportStyle } = useResponsiveLayout()
 
 const CONVERSATION_SEARCH_LIMIT = 20
 const RECENT_LIMIT = 30
@@ -225,6 +236,7 @@ const emit = defineEmits([
 ])
 
 const searchInputRef = ref(null)
+const dialogRef = ref(null)
 const resultListRef = ref(null)
 const searchText = ref('')
 const selectedIndex = ref(0)
@@ -307,8 +319,22 @@ const resetState = () => {
   selectedIndex.value = 0
 }
 
-const close = () => {
+let searchTrigger = null
+
+const close = (restoreFocus = true) => {
   emit('update:open', false)
+  if (restoreFocus) nextTick(() => searchTrigger?.focus({ preventScroll: true }))
+}
+
+const keepFocusInside = (event) => {
+  const controls = [...dialogRef.value.querySelectorAll('input, button:not(:disabled)')]
+    .filter((control) => control.getClientRects().length)
+  const first = controls[0]
+  const last = controls.at(-1)
+  if (event.shiftKey ? event.target !== first : event.target !== last) return
+  event.preventDefault()
+  const next = event.shiftKey ? last : first
+  next?.focus()
 }
 
 const switchMode = (mode) => {
@@ -322,26 +348,26 @@ const switchMode = (mode) => {
 
 const createThread = () => {
   emit('create-thread')
-  close()
+  close(false)
 }
 
 const selectRecentThread = (thread) => {
   if (!thread?.id) return
   emit('select-thread', thread)
-  close()
+  close(false)
 }
 
 const selectConversationResult = (item) => {
   if (!item?.id) return
   emit('thread-found', normalizeSearchThread(item))
   emit('select-thread', normalizeSearchThread(item))
-  close()
+  close(false)
 }
 
 const selectFileResult = (item) => {
   if (!item?.path) return
   emit('select-file', item)
-  close()
+  close(false)
 }
 
 const normalizeSearchThread = (item) => ({
@@ -530,6 +556,7 @@ watch(
   () => props.open,
   (nextOpen) => {
     if (!nextOpen) return
+    searchTrigger = document.activeElement
     activeMode.value = props.defaultMode
     resetState()
     nextTick(() => {
@@ -628,6 +655,38 @@ onUnmounted(() => {
   box-shadow:
     0 24px 60px var(--shadow-1),
     0 2px 12px var(--shadow-0);
+}
+
+.global-search-overlay.global-search-overlay--full {
+  bottom: auto;
+  height: var(--app-viewport-height, 100dvh);
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
+    env(safe-area-inset-left);
+  background: var(--gray-0);
+
+  .global-search-modal {
+    width: 100%;
+    height: 100%;
+    max-height: none;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
+
+  .global-search-input {
+    font-size: 16px;
+  }
+
+  .global-search-close {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .global-search-body {
+    flex: 1;
+    min-height: 0;
+    max-height: none;
+  }
 }
 
 .global-search-mode-tabs {

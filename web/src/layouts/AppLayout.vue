@@ -8,6 +8,7 @@ import {
   LibraryBig,
   Box,
   HardDrive,
+  Menu,
   PanelLeft,
   PanelLeftOpen,
   MessageCirclePlus,
@@ -29,8 +30,10 @@ import TaskCenterDrawer from '@/components/TaskCenterDrawer.vue'
 import SettingsModal from '@/components/SettingsModal.vue'
 import ConversationNavSection from '@/components/ConversationNavSection.vue'
 import GlobalSearchModal from '@/components/GlobalSearchModal.vue'
+import ResponsiveDrawer from '@/components/shared/ResponsiveDrawer.vue'
 import { searchWorkspaceFiles } from '@/apis/workspace_api'
 import { projectApi } from '@/apis/project_api'
+import { useResponsiveLayout } from '@/composables/useResponsiveLayout'
 
 const configStore = useConfigStore()
 const agentStore = useAgentStore()
@@ -51,11 +54,17 @@ const showSettingsModal = ref(false)
 const settingsInitialTab = ref('')
 
 const { sidebarCollapsed } = storeToRefs(chatUIStore)
+const { isPhone, isCompact, viewportStyle } = useResponsiveLayout()
+const navigationOpen = ref(false)
+const navigationTarget = ref(null)
+const navigationTrigger = ref(null)
+const desktopSidebarCollapsed = computed(() => !isCompact.value && sidebarCollapsed.value)
 const conversationSearchOpen = ref(false)
 const projectPendingId = ref(null)
 
 // Provide settings modal methods to child components
 const openSettingsModal = (tab) => {
+  navigationOpen.value = false
   settingsInitialTab.value = tab || (userStore.isAdmin ? 'base' : 'account')
   showSettingsModal.value = true
 }
@@ -108,7 +117,7 @@ const startThreadStatusSync = () => {
   if (threadStatusSyncTimer) return
   threadStatusSyncTimer = setInterval(() => {
     if (
-      sidebarCollapsed.value ||
+      (isCompact.value ? !navigationOpen.value : sidebarCollapsed.value) ||
       (typeof document !== 'undefined' && document.visibilityState !== 'visible')
     ) {
       return
@@ -185,6 +194,12 @@ const mainList = computed(() => {
 
 const primaryNavItem = computed(() => mainList.value[0] || null)
 const secondaryNavItems = computed(() => mainList.value.slice(1))
+const currentPageTitle = computed(() => {
+  if (route.path.startsWith('/agent/')) {
+    return threads.value.find((thread) => thread.id === route.params.thread_id)?.title || '对话'
+  }
+  return secondaryNavItems.value.find(isNavItemActive)?.name || '新建对话'
+})
 
 const isNavItemActive = (item) => {
   const activePaths = item.activePaths || [item.path]
@@ -203,7 +218,14 @@ const toggleSidebar = () => {
 }
 
 const openConversationSearch = () => {
+  navigationOpen.value = false
   conversationSearchOpen.value = true
+}
+
+const restoreNavigationFocus = () => {
+  if (!conversationSearchOpen.value && !showSettingsModal.value && !isDrawerOpen.value) {
+    navigationTrigger.value?.focus()
+  }
 }
 
 const initAgentNavigation = async () => {
@@ -228,6 +250,7 @@ const loadProjects = async () => {
 const handleSelectChat = (threadId) => {
   if (!threadId) return
   if (!chatThreadsStore.setCurrentThreadId(threadId)) return
+  navigationOpen.value = false
   router.push({ name: 'AgentCompWithThreadId', params: { thread_id: threadId } })
 }
 
@@ -248,6 +271,7 @@ const handleCreateConversationFromSearch = () => {
 
 const handleCreateProjectChat = async (projectId) => {
   if (!projectId || projectPendingId.value || threadCreationInFlight.value) return
+  navigationOpen.value = false
   await router.push({ name: 'AgentComp', query: { project_id: projectId } })
   chatThreadsStore.setCurrentThreadId(null)
 }
@@ -337,6 +361,10 @@ watch(
   { immediate: true }
 )
 
+watch([() => route.fullPath, isCompact], () => {
+  navigationOpen.value = false
+})
+
 // Provide settings modal methods to child components
 provide('settingsModal', {
   openSettingsModal
@@ -344,10 +372,63 @@ provide('settingsModal', {
 </script>
 
 <template>
-  <div class="app-layout" :class="{ 'sidebar-collapsed': sidebarCollapsed }">
-    <div class="header">
+  <div
+    class="app-layout"
+    :class="{ 'sidebar-collapsed': desktopSidebarCollapsed, 'app-layout--phone': isPhone }"
+    :style="viewportStyle"
+  >
+    <div v-if="isCompact" class="compact-navigation" :class="{ 'compact-navigation--rail': !isPhone }" :inert="navigationOpen">
+      <button
+        ref="navigationTrigger"
+        type="button"
+        class="compact-nav-control"
+        aria-label="打开导航"
+        title="打开导航"
+        :aria-expanded="navigationOpen"
+        @click="navigationOpen = true"
+      >
+        <Menu :size="20" />
+      </button>
+      <span v-if="isPhone" class="compact-page-title" :title="currentPageTitle">{{ currentPageTitle }}</span>
+      <button
+        type="button"
+        class="compact-nav-control"
+        aria-label="搜索"
+        title="搜索"
+        @click="openConversationSearch"
+      >
+        <Search :size="19" />
+      </button>
+      <template v-if="!isPhone">
+        <RouterLink
+          v-for="item in mainList"
+          :key="item.path"
+          :to="item.path"
+          :aria-label="item.name"
+          :title="item.name"
+          class="compact-nav-control"
+          :class="{ active: isNavItemActive(item) }"
+        >
+          <component :is="item.icon" :size="18" />
+        </RouterLink>
+      </template>
+    </div>
+    <ResponsiveDrawer
+      v-if="isCompact"
+      v-model:open="navigationOpen"
+      title="导航"
+      @after-close="restoreNavigationFocus"
+    >
+      <div ref="navigationTarget" class="navigation-target"></div>
+    </ResponsiveDrawer>
+    <Teleport :to="navigationTarget || 'body'" :disabled="!isCompact || !navigationTarget">
+    <div
+      v-show="!isCompact || !!navigationTarget"
+      class="header"
+      :class="{ 'header--drawer': isCompact }"
+    >
       <div class="sidebar-brand" @click.stop>
-        <router-link v-if="!sidebarCollapsed" to="/" class="brand-link">
+        <router-link v-if="!desktopSidebarCollapsed" to="/" class="brand-link" @click="navigationOpen = false">
           <img :src="infoStore.organization.avatar" class="brand-avatar" />
           <span class="brand-name">{{ organizationName }}</span>
         </router-link>
@@ -361,7 +442,7 @@ provide('settingsModal', {
           <img :src="infoStore.organization.avatar" class="brand-avatar brand-avatar-image" />
           <PanelLeftOpen class="brand-expand-icon" size="20" />
         </button>
-        <div v-if="!sidebarCollapsed" class="sidebar-header-actions" aria-label="侧边栏操作">
+        <div v-if="!isCompact && !desktopSidebarCollapsed" class="sidebar-header-actions" aria-label="侧边栏操作">
           <button
             type="button"
             class="sidebar-header-action"
@@ -388,9 +469,9 @@ provide('settingsModal', {
           class="nav-item"
           :class="{ active: isNavItemActive(primaryNavItem) }"
           :active-class="primaryNavItem.action ? '' : 'active'"
-          @click.stop
+          @click.stop="navigationOpen = false"
         >
-          <a-tooltip placement="right" :open="sidebarCollapsed ? undefined : false">
+          <a-tooltip placement="right" :open="desktopSidebarCollapsed ? undefined : false">
             <template #title>{{ primaryNavItem.name }}</template>
             <component
               class="icon"
@@ -404,7 +485,7 @@ provide('settingsModal', {
         </RouterLink>
 
         <button
-          v-if="sidebarCollapsed"
+          v-if="desktopSidebarCollapsed"
           type="button"
           class="nav-item"
           :class="{ active: conversationSearchOpen }"
@@ -424,9 +505,9 @@ provide('settingsModal', {
           class="nav-item"
           :class="{ active: isNavItemActive(item) }"
           :active-class="item.action ? '' : 'active'"
-          @click.stop
+          @click.stop="navigationOpen = false"
         >
-          <a-tooltip placement="right" :open="sidebarCollapsed ? undefined : false">
+          <a-tooltip placement="right" :open="desktopSidebarCollapsed ? undefined : false">
             <template #title>{{ item.name }}</template>
             <component
               class="icon"
@@ -439,7 +520,7 @@ provide('settingsModal', {
       </div>
       <div class="fill">
         <ConversationNavSection
-          v-if="!sidebarCollapsed"
+          v-if="!desktopSidebarCollapsed"
           class="sidebar-conversations"
           :current-chat-id="activeConversationThreadId"
           :chats-list="threads"
@@ -463,7 +544,7 @@ provide('settingsModal', {
       <div class="foo">
         <!-- 用户信息组件 -->
         <div class="nav-item user-info" @click.stop>
-          <UserInfoComponent :show-role="!sidebarCollapsed">
+          <UserInfoComponent :show-role="!desktopSidebarCollapsed">
             <template v-if="userStore.isAdmin" #actions>
               <a-tooltip placement="top" title="任务中心">
                 <button
@@ -471,7 +552,7 @@ provide('settingsModal', {
                   :class="{ active: isDrawerOpen }"
                   type="button"
                   aria-label="任务中心"
-                  @click.stop="taskerStore.openDrawer()"
+                  @click.stop="navigationOpen = false; taskerStore.openDrawer()"
                 >
                   <a-badge
                     :count="activeTaskCount"
@@ -488,7 +569,8 @@ provide('settingsModal', {
         </div>
       </div>
     </div>
-    <router-view v-slot="{ Component, route }" id="app-router-view">
+    </Teleport>
+    <router-view v-slot="{ Component, route }" id="app-router-view" :inert="navigationOpen">
       <keep-alive v-if="route.meta.keepAlive !== false">
         <component :is="Component" />
       </keep-alive>
@@ -545,7 +627,7 @@ provide('settingsModal', {
   flex-direction: row;
   width: 100%;
   height: 100vh;
-  min-width: var(--min-width);
+  height: var(--app-viewport-height, 100dvh);
 }
 
 div.header,
@@ -556,7 +638,83 @@ div.header,
 
 #app-router-view {
   flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
   overflow-y: auto;
+}
+
+.app-layout--phone {
+  position: relative;
+  flex-direction: column;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
+    env(safe-area-inset-left);
+
+  #app-router-view {
+    flex: 1 1 0;
+    width: 100%;
+  }
+}
+
+.compact-navigation {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  min-height: 48px;
+  gap: 4px;
+  padding: 2px 8px;
+  border-bottom: 1px solid var(--gray-150);
+  background: var(--main-5);
+}
+
+.compact-navigation--rail {
+  flex-direction: column;
+  width: @sidebar-collapsed-width;
+  padding: 4px;
+  border-bottom: 0;
+  border-right: 1px solid var(--gray-150);
+}
+
+.compact-nav-control {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--gray-800);
+  cursor: pointer;
+
+  &:hover,
+  &.active {
+    background: var(--gray-100);
+    color: var(--gray-1000);
+  }
+}
+
+.compact-page-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.navigation-target {
+  height: 100%;
+}
+
+.header.header--drawer {
+  width: 100%;
+  min-height: 410px;
+  border-right: 0;
+
+  .nav-item {
+    height: 44px;
+  }
 }
 
 .header {

@@ -295,6 +295,7 @@
         <a-button
           @click="handleSendOrStop"
           :disabled="sendButtonDisabled"
+          :aria-label="isLoading ? '停止回答' : '发送消息'"
           type="link"
           class="send-button"
         >

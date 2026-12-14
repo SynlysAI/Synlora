@@ -1121,11 +1121,17 @@ onUnmounted(() => {
     height: auto;
     max-height: none;
     width: 100%;
-    margin-top: 20px;
+    margin-top: 12px;
   }
 
   .card-side.is-form {
-    padding: 40px 20px;
+    min-width: 0;
+    padding: 24px 16px;
+  }
+
+  .login-navbar .navbar-content {
+    padding-left: max(16px, env(safe-area-inset-left));
+    padding-right: max(16px, env(safe-area-inset-right));
   }
 }
 </style>

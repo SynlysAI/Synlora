@@ -4,8 +4,8 @@
     <div v-else-if="!enabled" class="research-space-empty">
       科研空间未启用，请联系管理员开启 PLANE_WORKSPACE_TREE_ENABLED。
     </div>
-    <div v-else ref="bodyRef" class="research-space-body">
-      <div class="research-space-tree">
+    <div v-else ref="bodyRef" class="research-space-body" :class="{ 'is-compact': isCompact }">
+      <div ref="treeRef" class="research-space-tree" tabindex="-1" :inert="compactDetailOpen">
         <PlaneTreeComponent
           :uid="userStore.uid"
           @select-node="selectNode"
@@ -20,8 +20,10 @@
         class="research-space-detail"
         :class="{ 'is-resizing': isDetailResizing }"
         :style="detailStyle"
+        @keydown.esc="isCompact && selectNode(null)"
       >
         <div
+          v-if="!isCompact"
           class="detail-resizer"
           role="separator"
           aria-label="调整文档区宽度"
@@ -41,6 +43,16 @@
                 {{ statusBadge.label }}
               </span>
               <span class="detail-actions">
+                <a-button
+                  v-if="isCompact"
+                  ref="detailBack"
+                  type="text"
+                  aria-label="返回文件列表"
+                  title="返回文件列表"
+                  @click="selectNode(null)"
+                >
+                  <template #icon><ArrowLeft :size="18" /></template>
+                </a-button>
                 <a-button v-if="mention" type="primary" size="small" @click="copyReference">
                   <template #icon><Copy :size="13" /></template>
                   {{ isDataNode ? '复制引用' : '复制范围引用' }}
@@ -127,10 +139,12 @@
 </template>
 
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'
-import { Copy, ExternalLink, Maximize2, MessageSquare } from '@lucide/vue'
+import { ArrowLeft, Copy, ExternalLink, Maximize2, MessageSquare } from '@lucide/vue'
+import { useMediaQuery } from '@vueuse/core'
+import { COMPACT_VIEWPORT } from '@/composables/useResponsiveLayout'
 import PlaneTreeComponent from '@/components/PlaneTreeComponent.vue'
 import PlaneNodePreview from '@/components/workspace/PlaneNodePreview.vue'
 import PlaneNodePreviewModal from '@/components/workspace/PlaneNodePreviewModal.vue'
@@ -162,6 +176,30 @@ const referenceEnabled = computed(() => Boolean(configStore.config?.plane_data_r
 const previewEnabled = referenceEnabled
 
 const selectedNode = ref(null)
+const isCompact = useMediaQuery(COMPACT_VIEWPORT)
+const compactDetailOpen = computed(() => isCompact.value && Boolean(selectedNode.value))
+const treeRef = ref(null)
+const detailBack = ref(null)
+let detailTrigger = null
+
+watch(compactDetailOpen, (open) => {
+  if (open) {
+    const focused = document.activeElement
+    detailTrigger = treeRef.value?.contains(focused) ? focused : null
+  }
+  void nextTick(() => {
+    if (open !== compactDetailOpen.value) return
+    if (open) {
+      detailBack.value?.$el?.focus({ preventScroll: true })
+    } else {
+      if (isCompact.value) {
+        const target = detailTrigger?.isConnected ? detailTrigger : treeRef.value
+        target?.focus({ preventScroll: true })
+      }
+      detailTrigger = null
+    }
+  })
+})
 const previewModalNode = ref(null)
 
 const bodyRef = ref(null)
@@ -513,6 +551,26 @@ onMounted(() => {
 
 .research-space-detail.is-resizing {
   transition: none;
+}
+
+.research-space-body.is-compact .research-space-detail {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  width: 100% !important;
+  min-width: 0;
+  max-width: none;
+  border: 0;
+
+  .detail-actions {
+    width: 100%;
+    min-width: 0;
+    margin-left: 0;
+  }
+
+  .detail-actions :deep(.ant-btn) {
+    min-height: 44px;
+  }
 }
 
 @keyframes detail-pane-in {

@@ -1,5 +1,8 @@
 <template>
-  <div class="chat-container">
+  <div
+    class="chat-container"
+    :class="{ 'chat-container--compact': isCompact, 'chat-container--phone': isPhone }"
+  >
     <div
       class="chat"
       :class="{
@@ -9,7 +12,11 @@
       }"
       :style="{ '--file-panel-width': filePanelWidthStyle }"
     >
-      <div class="chat-header" :class="{ 'has-active-thread': !!currentChatId }">
+      <div
+        class="chat-header"
+        :class="{ 'has-active-thread': !!currentChatId }"
+        :inert="isCompact && !!sideActive"
+      >
         <div class="header__left">
           <slot name="header-left"></slot>
           <div
@@ -36,6 +43,7 @@
             class="agent-nav-btn agent-state-btn state-entry-btn"
             :class="{ active: statePanelOpen }"
             title="查看状态"
+            aria-label="状态"
             :aria-expanded="statePanelOpen"
             aria-controls="agent-state-panel"
             @click.stop="toggleStatePanel"
@@ -44,10 +52,12 @@
             <span class="hide-text">状态</span>
           </button>
           <button
-            v-if="showFileEntry && !isFilePanelOpen"
+            v-if="showFileEntry"
+            v-show="!isFilePanelOpen"
             type="button"
             class="agent-nav-btn agent-state-btn file-entry-btn"
             title="科研空间"
+            aria-label="科研空间"
             :aria-expanded="isFilePanelOpen"
             aria-controls="agent-file-panel"
             @click.stop="toggleAgentPanel"
@@ -76,7 +86,7 @@
         }"
       >
         <!-- Main Chat Area -->
-        <div class="chat-main" ref="chatMainRef">
+        <div class="chat-main" ref="chatMainRef" :inert="isCompact && !!sideActive">
           <div class="chat-box">
             <template v-for="row in conversationRows" :key="row.key">
               <div v-if="row.type === 'conversation'" class="conv-box">
@@ -345,7 +355,10 @@
 
         <div
           id="agent-state-panel"
+          ref="statePanelRef"
           class="side-panel side-panel--state"
+          :inert="!statePanelOpen || (isCompact && isFilePanelOpen)"
+          @keydown.esc="isCompact && (statePanelOpen = false)"
           :class="{
             'is-visible': statePanelOpen,
             'is-docked': statePanelDocked,
@@ -364,6 +377,17 @@
             <div class="side-panel__header state-panel-header">
               <span class="state-panel-title">状态</span>
               <div class="state-panel-header-actions">
+                <button
+                  v-if="isCompact"
+                  type="button"
+                  class="state-refresh-btn"
+                  data-panel-close
+                  aria-label="返回对话"
+                  title="返回对话"
+                  @click="statePanelOpen = false"
+                >
+                  <X :size="18" />
+                </button>
                 <button
                   type="button"
                   class="state-refresh-btn"
@@ -797,6 +821,8 @@
         id="agent-file-panel"
         class="side-panel side-panel--file"
         ref="panelWrapperRef"
+        :inert="!isFilePanelOpen"
+        @keydown.esc="isCompact && closeFilePanel()"
         :class="{
           'is-visible': isFilePanelOpen,
           'no-transition': isResizing
@@ -806,6 +832,7 @@
         }"
       >
         <AgentPanel
+          :compact="isCompact"
           :agent-state="currentAgentState"
           :thread-id="currentChatId"
           :active-run-id="currentThreadState?.activeRunId || null"
@@ -866,7 +893,8 @@ import {
   ListCollapse,
   Play,
   RefreshCw,
-  Trash2
+  Trash2,
+  X
 } from '@lucide/vue'
 import FileTypeIcon from '@/components/common/FileTypeIcon.vue'
 import { generatePixelAvatar } from '@/utils/pixelAvatar'
@@ -931,6 +959,8 @@ import { useAgentRequestQueue } from '@/composables/useAgentRequestQueue'
 import { useAgentMentionConfig } from '@/composables/useAgentMentionConfig'
 import AgentArtifactsCard from '@/components/AgentArtifactsCard.vue'
 import AgentPanel from '@/components/AgentPanel.vue'
+import { useMediaQuery } from '@vueuse/core'
+import { COMPACT_VIEWPORT, PHONE_VIEWPORT } from '@/composables/useResponsiveLayout'
 import AttachmentTmpUploadModal from '@/components/AttachmentTmpUploadModal.vue'
 import ProjectSelectionSection from '@/components/ProjectSelectionSection.vue'
 import FallbackAvatar from '@/components/common/FallbackAvatar.vue'
@@ -1123,10 +1153,30 @@ const localUIState = reactive({
 // Agent Panel State
 const isFilePanelOpen = ref(false)
 const statePanelOpen = ref(false)
+const isCompact = useMediaQuery(COMPACT_VIEWPORT)
+const isPhone = useMediaQuery(PHONE_VIEWPORT)
 const sideActive = computed(() => {
   if (isFilePanelOpen.value) return 'file'
   if (statePanelOpen.value) return 'state'
   return ''
+})
+const statePanelRef = ref(null)
+let panelTrigger = null
+
+watch(sideActive, (activePanel, previousPanel) => {
+  if (!isCompact.value) return
+  if (activePanel && !previousPanel) panelTrigger = document.activeElement
+
+  void nextTick(() => {
+    if (activePanel !== sideActive.value) return
+    if (activePanel) {
+      const panel = activePanel === 'file' ? panelWrapperRef.value : statePanelRef.value
+      panel?.querySelector('[data-panel-close]')?.focus({ preventScroll: true })
+    } else {
+      panelTrigger?.focus({ preventScroll: true })
+      panelTrigger = null
+    }
+  })
 })
 const isResizing = ref(false)
 const isAgentPanelMaximized = ref(false)
@@ -3738,6 +3788,7 @@ const handleAgentStateRefresh = async (threadId = null) => {
 
 const toggleStatePanel = async () => {
   const nextOpen = !statePanelOpen.value
+  if (isCompact.value && nextOpen) closeFilePanel()
   statePanelOpen.value = nextOpen
   if (nextOpen && currentChatId.value && !currentAgentState.value) {
     await handleAgentStateRefresh()
@@ -5747,7 +5798,132 @@ watch(currentChatId, (threadId, oldThreadId) => {
   }
 }
 
-/* AgentState 按钮有内容时的样式 */
+.chat-container--compact {
+  .chat-content-container {
+    min-height: 0;
+  }
+
+  .chat.has-file-panel .chat-header {
+    padding-right: 8px;
+  }
+
+  .chat-content-container .chat-main {
+    margin-right: 0;
+    min-width: 0;
+  }
+
+  .side-panel--file.is-visible,
+  .side-panel--state.is-visible {
+    position: absolute;
+    inset: 0;
+    width: 100% !important;
+    height: 100%;
+    margin: 0;
+    max-width: none;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
+
+  .side-panel--state.is-visible .state-panel {
+    width: 100%;
+    min-width: 0;
+    height: 100%;
+    max-height: none !important;
+  }
+
+  .state-panel-header-actions .state-refresh-btn {
+    width: 44px;
+    height: 44px;
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .chat-header,
+  .chat-header .agent-nav-btn {
+    min-height: 44px;
+  }
+}
+
+.chat-container--phone {
+  container: phone-chat / size;
+
+  .chat-header .conversation-title {
+    display: none;
+  }
+
+  .chat-header .header__right {
+    gap: 4px;
+  }
+
+  .chat-header .agent-nav-btn {
+    min-width: 44px;
+  }
+
+  .chat-box {
+    min-width: 0;
+    padding: 12px;
+  }
+
+  .bottom,
+  .bottom.start-screen {
+    position: sticky;
+    top: auto;
+    left: auto;
+    bottom: 0;
+    flex: 0 0 auto;
+    width: 100%;
+    margin: 0 auto;
+    padding: 6px 8px 2px;
+    transform: none;
+    background: var(--gray-0);
+  }
+
+  .chat-greeting-input {
+    margin: 0 0 4px;
+    padding: 0;
+
+    h1 {
+      font-size: 16px;
+    }
+  }
+
+  .mention-editor {
+    font-size: 16px;
+    max-height: clamp(44px, calc(var(--app-viewport-height, 100dvh) * 0.24), 120px);
+  }
+
+  .mention-popup {
+    max-height: clamp(54px, calc(var(--app-viewport-height, 100dvh) * 0.38), 260px);
+  }
+
+  .send-button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
+@media (orientation: landscape) and (max-height: 500px) {
+  .chat-container--phone .chat-greeting-input {
+    display: none;
+  }
+}
+
+@container phone-chat (max-height: 230px) {
+  .chat:has(.mention-editor:focus) {
+    .chat-header,
+    .chat-greeting-input,
+    .composer-extra-region,
+    .bottom .note {
+      display: none;
+    }
+
+    .chat-box {
+      padding-block: 0;
+    }
+  }
+}
+
 .agent-nav-btn.agent-state-btn.has-content:hover:not(.is-disabled) {
   color: var(--gray-900);
   background-color: var(--gray-100);
