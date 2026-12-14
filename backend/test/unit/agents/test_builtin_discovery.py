@@ -1,0 +1,336 @@
+"""内置定义发现与失败边界。"""
+
+from importlib import invalidate_caches
+import sys
+
+import pytest
+
+from yuxi.agents import buildin, presets
+from yuxi.agents.buildin.chatbot.graph import ChatbotAgent
+from yuxi.agents.buildin.subagent.graph import SubAgentBackend
+from yuxi.services.plane_context_service import DATA_AGENT_RULES
+from yuxi.services.skills import shared as skill_service
+
+
+@pytest.fixture(autouse=True)
+def clean_discovery_test_modules():
+    """临时模块不能影响其他发现测试。"""
+    before = set(sys.modules)
+    yield
+    for name in set(sys.modules) - before:
+        if name.startswith(("yuxi.agents.presets.", "yuxi.agents.buildin.test_")):
+            del sys.modules[name]
+
+
+def test_preset_discovery_includes_shipping_roles():
+    """发布内容完整，深度研究保持原有委派关系。"""
+    found = {preset.slug: preset for preset in presets.discover_agent_presets()}
+    assert set(found) == {
+        "default-chatbot",
+        "general-purpose",
+        "web-search",
+        "deep-research",
+        "research-explorer",
+        "fact-verifier",
+        "spec-agent",
+        "poly-agent",
+        "sciverse",
+        "academic-research",
+        "plane-alert-judge",
+        "plane-data-analyst",
+    }
+    assert found["deep-research"].context["subagents"] == ["research-explorer", "fact-verifier"]
+    assert found["general-purpose"].context == {"tools": [], "skills": []}
+    assert found["plane-alert-judge"].backend_id == "ChatbotAgent"
+    assert found["plane-alert-judge"].context["tools"] == []
+    assert found["plane-alert-judge"].context["skills"] == []
+    assert found["plane-alert-judge"].context["subagents"] == []
+    judge = found["plane-alert-judge"]
+    assert "不向用户提问" in judge.context["system_prompt"]
+    # 人设 v2：置信度口径与证据纪律随版本发布；旧版人设登记在 superseded 列表供已落库预置升级。
+    assert "置信度不得高于 0.6" in judge.context["system_prompt"]
+    assert "逐字复制任务给出的 evidence_ref" in judge.context["system_prompt"]
+    assert len(judge.superseded_system_prompts) == 3
+    assert all(prompt != judge.context["system_prompt"] for prompt in judge.superseded_system_prompts)
+    assert len(set(judge.superseded_system_prompts)) == 3
+    assert "判定语言使用中文，引用保留原始标识。" in judge.superseded_system_prompts[0]
+    assert all(not preset.superseded_system_prompts for slug, preset in found.items() if slug != "plane-alert-judge")
+    analyst = found["plane-data-analyst"]
+    assert analyst.backend_id == "ChatbotAgent"
+    assert analyst.context["tools"] == []
+    assert analyst.context["skills"] == []
+    assert analyst.context["subagents"] == []
+    # 数据纪律与运行时注入同源；没有提案工具时只给建议
+    assert DATA_AGENT_RULES in analyst.context["system_prompt"]
+    assert "没有该工具时只给建议" in analyst.context["system_prompt"]
+    assert "最多 10 个" in analyst.context["system_prompt"]
+    assert found["web-search"].context["tools"] == ["web_search"]
+    assert found["web-search"].context["skills"] == []
+    assert found["fact-verifier"].context["tools"] == ["web_search"]
+    assert found["fact-verifier"].context["skills"] == []
+    assert found["research-explorer"].context["tools"] == ["web_search"]
+    assert found["research-explorer"].context["skills"] == ["knowledge-base"]
+    assert found["spec-agent"].context["skills"] == ["spec-nmr", "spec-spectra"]
+    assert found["poly-agent"].context["skills"] == ["poly-prediction"]
+    assert found["sciverse"].context["skills"] == ["sciverse-search"]
+    assert found["default-chatbot"].backend_id == "ChatbotAgent"
+    assert found["fact-verifier"].backend_id == "SubAgentBackend"
+
+
+def test_new_preset_file_is_discovered_without_registry(tmp_path, monkeypatch):
+    """新增真实模块即可发现，不需要编辑启动入口。"""
+    monkeypatch.setattr(presets, "__file__", str(tmp_path / "__init__.py"))
+    monkeypatch.setattr(presets, "__path__", [str(tmp_path)])
+    (tmp_path / "test_new_role.py").write_text(
+        "from yuxi.agents.presets import AgentPreset\n"
+        'PRESET = AgentPreset(slug="new-role", name="新增角色", description="测试发现")\n'
+    )
+    invalidate_caches()
+    found = presets.discover_agent_presets()
+    assert [(item.slug, item.name) for item in found] == [("new-role", "新增角色")]
+
+
+@pytest.mark.parametrize(
+    ("source", "error", "message"),
+    [
+        ("PRESET = None\n", TypeError, "必须是 AgentPreset"),
+        ('raise RuntimeError("invalid definition")\n', RuntimeError, "invalid definition"),
+        ("OTHER = 1\n", AttributeError, "PRESET"),
+    ],
+)
+def test_invalid_preset_is_not_silently_skipped(tmp_path, monkeypatch, source, error, message):
+    """无效定义必须阻止发现成功。"""
+    monkeypatch.setattr(presets, "__file__", str(tmp_path / "__init__.py"))
+    monkeypatch.setattr(presets, "__path__", [str(tmp_path)])
+    (tmp_path / "test_invalid_role.py").write_text(source)
+    invalidate_caches()
+    with pytest.raises(error, match=message):
+        presets.discover_agent_presets()
+
+
+def test_duplicate_preset_slug_is_rejected(tmp_path, monkeypatch):
+    """相同 slug 不能由后加载的角色覆盖。"""
+    monkeypatch.setattr(presets, "__file__", str(tmp_path / "__init__.py"))
+    monkeypatch.setattr(presets, "__path__", [str(tmp_path)])
+    for name in ("test_duplicate_a", "test_duplicate_b"):
+        (tmp_path / f"{name}.py").write_text(
+            "from yuxi.agents.presets import AgentPreset\n"
+            'PRESET = AgentPreset(slug="duplicate", name="重复", description="测试")\n'
+        )
+    invalidate_caches()
+    with pytest.raises(ValueError, match="重复的预置 Agent slug: duplicate"):
+        presets.discover_agent_presets()
+
+
+@pytest.mark.parametrize(
+    ("context", "backend_id", "message"),
+    [
+        ({"tools": ["ask_user_question"]}, "ChatbotAgent", "不得配置内置能力"),
+        ({"skills": ["deep-research"]}, "ChatbotAgent", "不得配置内置能力"),
+        ({"subagents": ["general-purpose"]}, "ChatbotAgent", "不得配置内置能力"),
+        ({}, "SubAgentBackend", "非 Chatbot 后端"),
+    ],
+)
+def test_plane_automation_preset_rejects_builtin_capabilities(tmp_path, monkeypatch, context, backend_id, message):
+    """Plane 自动化包下的 preset 不得带提问、技能、子智能体或非 Chatbot 后端。"""
+    package = tmp_path / "plane_automation"
+    package.mkdir()
+    (package / "__init__.py").write_text("")
+    (package / "test_bad_automation.py").write_text(
+        "from yuxi.agents.presets import AgentPreset\n"
+        f"PRESET = AgentPreset(slug='bad-automation', name='坏定义', description='测试',"
+        f" backend_id={backend_id!r}, context={context!r})\n"
+    )
+    monkeypatch.setattr(presets, "__file__", str(tmp_path / "__init__.py"))
+    monkeypatch.setattr(presets, "__path__", [str(tmp_path)])
+    # 真实 plane_automation 包可能已被导入并指向仓库目录；先移除让发现走临时路径
+    for name in [name for name in sys.modules if name.startswith("yuxi.agents.presets.plane_automation")]:
+        del sys.modules[name]
+    invalidate_caches()
+    with pytest.raises(ValueError, match=message):
+        presets.discover_agent_presets()
+
+
+def test_explicit_backend_ids_create_independent_instances():
+    """后端工厂不共享可变实例状态。"""
+    assert buildin.BUILTIN_BACKENDS == {
+        "ChatbotAgent": ChatbotAgent,
+        "SubAgentBackend": SubAgentBackend,
+    }
+    for backend_id, expected_type in buildin.BUILTIN_BACKENDS.items():
+        first = buildin.get_agent_backend(backend_id)
+        second = buildin.get_agent_backend(backend_id)
+        assert type(first) is expected_type and type(second) is expected_type
+        assert first is not second
+        first.test_state = "first-run"
+        assert not hasattr(second, "test_state")
+
+
+def test_unregistered_backend_is_unavailable():
+    """未知后端使用明确领域错误，供调用入口映射响应。"""
+    with pytest.raises(buildin.AgentBackendNotFoundError, match="UnregisteredBackend"):
+        buildin.get_agent_backend("UnregisteredBackend")
+
+
+@pytest.mark.asyncio
+async def test_backend_info_uses_registry_id_after_class_rename(monkeypatch):
+    """类名改变不能影响公开的后端 ID。"""
+
+    class RenamedBackend(ChatbotAgent):
+        """使用不同 Python 类名模拟内部重命名。"""
+
+    monkeypatch.setattr(buildin, "BUILTIN_BACKENDS", {"stable-backend-id": RenamedBackend})
+    infos = await buildin.list_agent_backend_info()
+    assert len(infos) == 1
+    assert infos[0]["backend_id"] == "stable-backend-id"
+    assert "id" not in infos[0]
+    assert infos[0]["name"] == "智能助手"
+
+
+def test_backend_import_does_not_scan_or_create_instances():
+    """隔离进程中验证导入只声明能力，不扫描目录或创建后端。"""
+    import subprocess
+
+    code = """
+from importlib import reload
+from unittest.mock import patch
+from yuxi.agents import buildin
+with patch('pathlib.Path.iterdir', side_effect=AssertionError('directory scan')), \
+     patch.object(buildin.ChatbotAgent, '__init__', side_effect=AssertionError('eager instance')):
+    reload(buildin)
+assert set(buildin.BUILTIN_BACKENDS) == {'ChatbotAgent', 'SubAgentBackend'}
+"""
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backend_id", ["ChatbotAgent", "SubAgentBackend"])
+async def test_each_graph_uses_its_own_run_context(monkeypatch, backend_id):
+    """实际编译并执行两个图，后一个运行不能复用前一个模型或上下文。"""
+    from importlib import import_module
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from langchain_core.language_models.fake_chat_models import FakeListChatModel
+
+    backend = buildin.get_agent_backend(backend_id)
+    module = import_module(type(backend).__module__)
+    monkeypatch.setattr(module, "sync_agent_context_skills", AsyncMock())
+    monkeypatch.setattr(module, "resolve_configured_runtime_tools", AsyncMock(return_value=[]))
+    monkeypatch.setattr(module, "_build_middlewares", AsyncMock(return_value=[]))
+    monkeypatch.setattr(module, "create_agent_composite_backend", lambda _context: object())
+    monkeypatch.setattr(module, "resolve_chat_model_spec", lambda spec: spec)
+    monkeypatch.setattr(module, "build_prompt_with_context", lambda context: context.thread_id)
+    monkeypatch.setattr(
+        module,
+        "load_chat_model",
+        lambda fully_specified_name, session_id, uid: FakeListChatModel(responses=[session_id, uid]),
+    )
+    monkeypatch.setattr(backend, "_get_checkpointer", AsyncMock(return_value=None))
+    graphs = []
+    for thread_id, uid in [("first-thread", "first-uid"), ("second-thread", "second-uid")]:
+        context = SimpleNamespace(
+            _runtime_prepared=True,
+            model="test:model",
+            thread_id=thread_id,
+            uid=uid,
+        )
+        graph = await backend.get_graph(context=context)
+        result = await graph.ainvoke({"messages": [("user", "hello")]})
+        assert result["messages"][-1].content == thread_id
+        graphs.append(graph)
+    assert graphs[0] is not graphs[1]
+
+
+def test_shipping_skills_keep_required_dependencies():
+    """默认知识能力及研究依赖不能因发现重组缺失。"""
+    found = {spec["slug"]: spec for spec in skill_service.list_builtin_skill_specs()}
+    assert set(found) == {
+        "image-gen",
+        "html-preview",
+        "deep-research",
+        "knowledge-base",
+        "mysql-reporter",
+        "spec-nmr",
+        "spec-spectra",
+        "poly-prediction",
+        "sciverse-search",
+        "ars-deep-research",
+        "ars-academic-paper",
+        "ars-academic-paper-reviewer",
+        "ars-academic-pipeline",
+    }
+    assert found["knowledge-base"]["tool_dependencies"] == [
+        "list_kbs",
+        "query_kb",
+        "find_kb_document",
+        "open_kb_document",
+        "get_mindmap",
+        "search_file",
+        "download_kb_file",
+    ]
+    assert found["deep-research"]["skill_dependencies"] == []
+    assert found["mysql-reporter"]["mcp_dependencies"] == []
+    assert found["html-preview"]["version"] == "2026.07.23"
+    assert found["spec-nmr"]["tool_dependencies"] == [
+        "spec_nmr_forward",
+        "spec_nmr_reverse",
+        "spec_nmr_search",
+    ]
+    assert found["spec-spectra"]["tool_dependencies"] == [
+        "spec_task_nmr",
+        "spec_task_ir",
+        "spec_task_gpc",
+        "spec_task_raman",
+        "spec_task_lcms",
+    ]
+    assert found["poly-prediction"]["tool_dependencies"] == [
+        "poly_tg_predict",
+        "poly_electrolyte_predict",
+        "poly_raman_analyze",
+        "poly_reactivity_fit",
+        "poly_silicon_bond",
+    ]
+    assert found["sciverse-search"]["tool_dependencies"] == [
+        "sciverse_agentic_search",
+        "sciverse_content",
+        "sciverse_resource",
+        "sciverse_meta_catalog",
+        "sciverse_meta_search",
+    ]
+
+
+def test_builtin_skill_tool_dependencies_resolve():
+    """每个内置技能声明的工具依赖都必须是已注册的工具名。"""
+    from yuxi.agents.toolkits.registry import get_all_tool_instances
+
+    registered = {t.name for t in get_all_tool_instances()}
+    for spec in skill_service.list_builtin_skill_specs():
+        for tool_name in spec["tool_dependencies"]:
+            assert tool_name in registered, f"{spec['slug']} 依赖未注册的工具 {tool_name}"
+
+
+def test_synlora_tools_never_leak_into_default_buildin_category():
+    """Synlora 迁移工具用专属 category，不得进入默认 all 工具集。
+
+    一旦误改为 buildin，18 个谱图/文献工具会静默出现在所有普通智能体
+    的默认工具列表与前端工具选择器中。
+    """
+    from yuxi.agents.toolkits.service import get_tool_instances_by_category
+
+    buildin_names = {t.name for t in get_tool_instances_by_category("buildin")}
+    leaked = [name for name in buildin_names if name.startswith(("spec_", "poly_", "sciverse_"))]
+    assert leaked == [], f"以下工具泄漏进 buildin category: {leaked}"
+
+
+@pytest.mark.asyncio
+async def test_runtime_tools_always_register_present_artifacts(monkeypatch):
+    """交付工具不能依赖智能体手动勾选，否则模型会认为它不存在。"""
+    from types import SimpleNamespace
+
+    from yuxi.agents.toolkits.service import resolve_configured_runtime_tools
+
+    monkeypatch.setattr("yuxi.agents.skills.runtime.resolve_skill_gated_tools", lambda _context: [])
+    context = SimpleNamespace(tools=["ocr_parse_file"], mcps=[], plane_runtime=None, thread_id="thread-1")
+    tools = await resolve_configured_runtime_tools(context)
+    assert "present_artifacts" in {tool.name for tool in tools}
