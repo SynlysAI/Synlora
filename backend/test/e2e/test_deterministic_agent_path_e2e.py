@@ -1158,7 +1158,9 @@ async def test_resume_with_offloaded_tool_result_publishes_stream_owned_audit(
         assert metadata["output"]["content"] == audit["content"]
 
         sandbox = ProvisionerSandboxBackend(thread_id=thread_id, uid=uid, workdir_path=workdir_path)
-        offloaded = sandbox.read(f"/home/gem/user-data/{workdir_path}/outputs/large_tool_results/{LARGE_TOOL_CALL_ID}")
+        offloaded = sandbox.read(
+            f"/home/gem/user-data/{workdir_path}/outputs/large_tool_results/execute--{LARGE_TOOL_CALL_ID}.txt"
+        )
         assert offloaded.error is None, offloaded
         assert offloaded.file_data and audit["content"].startswith(offloaded.file_data["content"])
         assert offloaded.next_offset is not None
