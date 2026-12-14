@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { createServer } from 'vite'
 import { createSSRApp, h } from 'vue'
@@ -162,6 +163,63 @@ test('模型弹层的加载、关闭和失败重试', async (t) => {
           ['change', 'fixture:selected']
         ])
       }
+    })
+
+    await t.test('模型列表扁平化：仅重复或私有模型显示供应商副标题', async () => {
+      const component = await setup()
+      component.v2Models.value = {
+        'HW-LOCAL': {
+          models: [
+            { spec: 'HW-LOCAL:glm-5.3', id: 'glm-5.3', display_name: 'glm-5.3' },
+            { spec: 'HW-LOCAL:qwen3.8', id: 'qwen3.8', display_name: 'qwen3.8' }
+          ]
+        },
+        GLM: {
+          is_private: true,
+          models: [
+            {
+              spec: 'GLM:glm-5.3',
+              id: 'glm-5.3',
+              display_name: 'glm-5.3',
+              is_private: true
+            },
+            {
+              spec: 'GLM:glm-5.4',
+              id: 'glm-5.4',
+              display_name: 'glm-5.4',
+              is_private: true
+            }
+          ]
+        }
+      }
+
+      const flat = component.flatModels.value
+      assert.deepEqual(
+        flat.map((model) => model.spec),
+        ['HW-LOCAL:glm-5.3', 'HW-LOCAL:qwen3.8', 'GLM:glm-5.3', 'GLM:glm-5.4']
+      )
+      const bySpec = Object.fromEntries(flat.map((model) => [model.spec, model]))
+      assert.equal(bySpec['HW-LOCAL:glm-5.3'].showProvider, true)
+      assert.equal(bySpec['HW-LOCAL:qwen3.8'].showProvider, false)
+      assert.equal(bySpec['GLM:glm-5.3'].showProvider, true)
+      assert.equal(bySpec['GLM:glm-5.4'].showProvider, true)
+      assert.equal(bySpec['HW-LOCAL:glm-5.3'].providerName, 'HW-LOCAL')
+      assert.equal(bySpec['GLM:glm-5.4'].providerName, 'GLM')
+
+      component.modelSearchKeyword.value = 'qwen'
+      assert.deepEqual(
+        component.flatModels.value.map((model) => model.spec),
+        ['HW-LOCAL:qwen3.8']
+      )
+    })
+
+    await t.test('模板不再渲染供应商组标题', () => {
+      const source = readFileSync(
+        new URL('../../src/components/ModelSelectorComponent.vue', import.meta.url),
+        'utf8'
+      )
+      assert.doesNotMatch(source, /model-provider-title/)
+      assert.match(source, /v-for="model in flatModels"/)
     })
   } finally {
     await server.close()

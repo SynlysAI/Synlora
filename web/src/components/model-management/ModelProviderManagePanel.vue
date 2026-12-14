@@ -1455,6 +1455,22 @@ defineExpose({
           </label>
         </div>
 
+        <div v-if="editingModel.type === 'chat'" class="form-row">
+          <label class="form-label full-width">
+            <span>上下文长度 (tokens)</span>
+            <a-input-number
+              v-model:value="editingModel.context_length"
+              :min="1"
+              :step="1024"
+              placeholder="例如 1048576"
+              style="width: 100%"
+            />
+            <small class="form-help">
+              用于模型列表展示和自动压缩阈值；留空则使用模型目录或默认 100K。
+            </small>
+          </label>
+        </div>
+
         <label class="form-label full-width">
           <span>模型请求参数 JSON</span>
           <a-textarea
