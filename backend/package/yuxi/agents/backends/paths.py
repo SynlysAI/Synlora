@@ -2,12 +2,20 @@
 
 from __future__ import annotations
 
+import json
 import os
+import re
 from pathlib import PurePosixPath
+
+from deepagents.backends.utils import sanitize_tool_call_id
 
 from yuxi.workspace.paths import normalize_workdir_path
 
 _DEFAULT_VIRTUAL_PATH_PREFIX = "/home/gem/user-data"
+_TOOL_RESULT_UNSAFE_CHARS_RE = re.compile(r"[^A-Za-z0-9_.-]+")
+_TOOL_RESULT_JSON_SNIFF_LIMIT = 1024 * 1024
+# 工具名与调用 ID 各自截断，保证 `<工具名>--<调用ID>.<后缀>` 不超过常见 255 字节文件名上限。
+_TOOL_RESULT_NAME_PART_LIMIT = 96
 
 
 def _get_virtual_path_prefix() -> str:
@@ -92,6 +100,32 @@ def is_runtime_path(path: str) -> bool:
     return any(normalized == root or normalized.startswith(f"{root}/") for root in roots)
 
 
+def tool_result_filename(tool_name: str | None, tool_call_id: str | None, content: str) -> str:
+    """生成用户可读的工具结果落盘文件名：`<工具名>--<tool_call_id>.<json|txt>`。
+
+    工具名中的路径字符折叠为 `-`，空名回退 `tool`；调用 ID 由上游规则去除分隔符，
+    保证文件名仍能与消息中的 tool_call_id 对应。两段都截断到安全长度，避免超长工具名
+    让底层写入失败。
+    """
+    safe_tool_name = (
+        _TOOL_RESULT_UNSAFE_CHARS_RE.sub("-", str(tool_name or "").strip()).strip(".-")[:_TOOL_RESULT_NAME_PART_LIMIT]
+        or "tool"
+    )
+    safe_call_id = (sanitize_tool_call_id(tool_call_id) if tool_call_id else "unknown")[:_TOOL_RESULT_NAME_PART_LIMIT]
+    return f"{safe_tool_name}--{safe_call_id}.{_tool_result_extension(content)}"
+
+
+def _tool_result_extension(content: str) -> str:
+    """按内容判定后缀：可解析的 JSON 取 `.json`，其余取 `.txt`。"""
+    if len(content) > _TOOL_RESULT_JSON_SNIFF_LIMIT or content.lstrip()[:1] not in {"[", "{"}:
+        return "txt"
+    try:
+        json.loads(content)
+    except (RecursionError, ValueError):
+        return "txt"
+    return "json"
+
+
 __all__ = [
     "CONVERSATION_HISTORY_DIR_NAME",
     "LARGE_TOOL_RESULTS_DIR_NAME",
@@ -102,6 +136,7 @@ __all__ = [
     "runtime_path_for_workdir_scope",
     "runtime_user_data_path",
     "runtime_workdir_path",
+    "tool_result_filename",
     "workdir_scope_from_runtime_path",
     "workspace_scope_from_runtime_path",
     "workdir_runtime_paths",

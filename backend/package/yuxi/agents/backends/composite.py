@@ -4,12 +4,21 @@ from dataclasses import dataclass
 
 from deepagents.backends import CompositeBackend
 from deepagents.middleware.filesystem import (
+    NUM_CHARS_PER_TOKEN,
     TOOLS_EXCLUDED_FROM_EVICTION,
     FilesystemMiddleware,
     FsToolName,
 )
+from langchain_core.messages import ToolMessage
 
-from yuxi.agents.backends.paths import runtime_workdir_path
+from yuxi.agents.backends.paths import runtime_workdir_path, tool_result_filename
+from yuxi.agents.backends.tool_result_eviction import (
+    TOO_LARGE_TOOL_MSG,
+    build_evicted_content,
+    build_evicted_tool_message,
+    create_content_preview,
+    extract_text_from_message,
+)
 from yuxi.services.skills.projection import refresh_user_skill_projection_async
 
 from .sandbox import ProvisionerSandboxBackend
@@ -32,7 +41,11 @@ _AGENT_FS_TOOLS: tuple[FsToolName, ...] = (
 
 
 class YuxiFilesystemMiddleware(FilesystemMiddleware):
-    """Filesystem middleware that budgets large tool outputs before they hit model context."""
+    """Filesystem middleware that budgets large tool outputs before they hit model context.
+
+    大结果落盘文件名使用 `<工具名>--<tool_call_id>.<json|txt>`，让用户在对话目录中
+    看懂每个文件来自哪个工具；模型收到的读取路径与落盘路径保持一致。
+    """
 
     def wrap_tool_call(self, request, handler):
         tool_result = handler(request)
@@ -53,6 +66,54 @@ class YuxiFilesystemMiddleware(FilesystemMiddleware):
             return tool_result
 
         return await self._aintercept_large_tool_result(tool_result)
+
+    def _resolve_capture(self, resolved_backend, tool_call_id):
+        """execute 源头捕获沿用上游的后端路由判定，只把捕获文件名改为可读命名。"""
+        capture = super()._resolve_capture(resolved_backend, tool_call_id)
+        if capture is None:
+            return None
+        executor, _capture_path = capture
+        return executor, f"{self._large_tool_results_prefix}/{tool_result_filename('execute', tool_call_id, '')}"
+
+    def _process_large_message(self, message: ToolMessage, resolved_backend):
+        """同步淘汰：阈值判定与上游一致，落盘文件名改为可读命名。"""
+        if not self._tool_token_limit_before_evict:
+            return message, False
+        content = extract_text_from_message(message)
+        if len(content) <= NUM_CHARS_PER_TOKEN * self._tool_token_limit_before_evict:
+            return message, False
+        file_path = self._tool_result_path(message, content)
+        result = resolved_backend.write(file_path, content)
+        if result is None or result.error:
+            return message, False
+        return self._build_evicted_message(message, file_path, content), True
+
+    async def _aprocess_large_message(self, message: ToolMessage, resolved_backend):
+        """异步淘汰：与同步路径同一命名规则。"""
+        if not self._tool_token_limit_before_evict:
+            return message, False
+        content = extract_text_from_message(message)
+        if len(content) <= NUM_CHARS_PER_TOKEN * self._tool_token_limit_before_evict:
+            return message, False
+        file_path = self._tool_result_path(message, content)
+        result = await resolved_backend.awrite(file_path, content)
+        if result is None or result.error:
+            return message, False
+        return self._build_evicted_message(message, file_path, content), True
+
+    def _tool_result_path(self, message: ToolMessage, content: str) -> str:
+        """返回当前 Workdir 下该工具结果的可读落盘路径。"""
+        return f"{self._large_tool_results_prefix}/{tool_result_filename(message.name, message.tool_call_id, content)}"
+
+    @staticmethod
+    def _build_evicted_message(message: ToolMessage, file_path: str, content: str) -> ToolMessage:
+        """沿用上游的提示文本与首尾预览，保留原消息的身份字段。"""
+        replacement_text = TOO_LARGE_TOOL_MSG.format(
+            tool_call_id=message.tool_call_id,
+            file_path=file_path,
+            content_sample=create_content_preview(content),
+        )
+        return build_evicted_tool_message(message, build_evicted_content(message, replacement_text))
 
 
 @dataclass(frozen=True)
