@@ -244,6 +244,7 @@
     <PlaneNodePreviewModal
       :open="Boolean(planePreviewNode)"
       :node="planePreviewNode"
+      :on-not-found="refreshPlaneTreeForPreview"
       @close="planePreviewNode = null"
     />
   </div>
@@ -401,6 +402,9 @@ const deletingPaths = ref(new Set())
 const configStore = useConfigStore()
 const userStore = useUserStore()
 const researchSpaceStore = useResearchSpaceStore()
+const refreshPlaneTreeForPreview = async () => {
+  await researchSpaceStore.refresh({ uid: userStore.uid })
+}
 const researchSpaceEnabled = computed(() =>
   Boolean(configStore.config?.plane_workspace_tree_enabled)
 )

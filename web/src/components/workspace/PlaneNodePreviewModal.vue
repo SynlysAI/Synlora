@@ -2,9 +2,9 @@
   <a-modal
     :open="open"
     :footer="null"
-    :width="'92vw'"
-    :style="{ maxWidth: '1200px' }"
-    :bodyStyle="{ padding: '0', height: '82vh', overflow: 'hidden' }"
+    :width="'94vw'"
+    :style="{ maxWidth: '1400px' }"
+    :bodyStyle="{ padding: '0', height: '86vh', overflow: 'hidden' }"
     :destroy-on-close="true"
     centered
     @cancel="emit('close')"
@@ -13,6 +13,7 @@
       v-if="node"
       :node="node"
       :file-name="node.label"
+      :on-not-found="onNotFound"
       expanded
       @close="emit('close')"
     />
@@ -24,7 +25,8 @@ import PlaneNodePreview from './PlaneNodePreview.vue'
 
 defineProps({
   open: { type: Boolean, default: false },
-  node: { type: Object, default: null }
+  node: { type: Object, default: null },
+  onNotFound: { type: Function, default: null }
 })
 
 const emit = defineEmits(['close'])

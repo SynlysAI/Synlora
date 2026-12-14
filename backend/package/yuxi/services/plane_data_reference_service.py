@@ -37,7 +37,7 @@ MAX_CHARS = 16000
 CATALOG_LIMIT = 200
 REQUEST_TIMEOUT_SECONDS = 20.0
 PREVIEW_TIMEOUT_SECONDS = 60.0
-PREVIEW_MAX_BYTES = 20 * 1024 * 1024
+PREVIEW_MAX_BYTES = 50 * 1024 * 1024
 REFERENCE_TYPES = frozenset(
     {"ASSET", "DATA_PRODUCT", "STAGE_MATERIAL", "CHAIN_UPLOAD", "EXPERIMENT_ATTACHMENT", "EXTERNAL_ASSET"}
 )
@@ -287,7 +287,9 @@ async def _get_bytes(binding: PlaneResearchSpaceBinding, path: str, params: dict
     if response.status_code != 200:
         raise _preview_error(response)
     if len(response.content) > PREVIEW_MAX_BYTES:
-        raise PlaneDataReferenceError(413, "plane_data_node_too_large", "文件超过在线预览上限。")
+        raise PlaneDataReferenceError(
+            413, "plane_data_node_too_large", "文件超过 50 MB，无法在线预览；请在 Plane 中下载原件。"
+        )
     return response.content, response.headers
 
 
@@ -327,11 +329,16 @@ async def read_data_node_preview(db, user, *, node_id, version=None):
     params: dict[str, Any] = {}
     if version not in (None, ""):
         params["version"] = str(version)
-    content, headers = await _get_bytes(
-        binding,
-        f"/api/research/workspaces/{binding.workspace_id}/synlora/data-nodes/{quote(node, safe=':')}/content/",
-        params,
-    )
+    try:
+        content, headers = await _get_bytes(
+            binding,
+            f"/api/research/workspaces/{binding.workspace_id}/synlora/data-nodes/{quote(node, safe=':')}/content/",
+            params,
+        )
+    except PlaneDataReferenceError as exc:
+        if exc.code == "plane_data_node_not_found":
+            logger.info("plane preview node not found: node=%s workspace=%s", node, binding.workspace_id)
+        raise
     filename = _preview_filename(headers, node)
     content_hash = str(headers.get("x-plane-content-sha256") or "").strip() or hashlib.sha256(content).hexdigest()
     try:
@@ -363,11 +370,16 @@ def _plane_error(response: httpx.Response) -> PlaneDataReferenceError:
     if response.status_code == 404:
         if code == "research_workspace_not_found":
             return PlaneDataReferenceError(404, "plane_workspace_missing", "Plane 科研空间不存在或不可访问。")
-        return PlaneDataReferenceError(404, "plane_data_node_not_found", "数据节点不存在或不在可见范围。")
+        return PlaneDataReferenceError(404, "plane_data_node_not_found", "数据节点不存在或不在可见范围，请刷新后重试。")
     if response.status_code == 400:
         return PlaneDataReferenceError(422, "plane_reference_invalid", "数据引用参数不合法。")
     if response.status_code == 413:
-        return PlaneDataReferenceError(413, "plane_data_node_too_large", "文件超过在线预览上限。")
+        message = str(payload.get("message") or "").strip()
+        return PlaneDataReferenceError(
+            413,
+            "plane_data_node_too_large",
+            message or "文件超过 50 MB，无法在线预览；请在 Plane 中下载原件。",
+        )
     if response.status_code == 415:
         return PlaneDataReferenceError(422, "plane_data_node_unreadable", "该文件格式不支持在线预览。")
     reason = str(details.get("reason_code") or "")
