@@ -3,6 +3,16 @@
     <PageHeader :title="workspaceTitle" :loading="workspaceLoading" :show-border="true">
       <template #actions>
         <a-button
+          v-if="isCompact"
+          ref="sourceDrawerTrigger"
+          class="lucide-icon-btn"
+          :aria-expanded="sourceDrawerOpen"
+          @click="sourceDrawerOpen = true"
+        >
+          <template #icon><FolderTree :size="16" /></template>
+          文件来源
+        </a-button>
+        <a-button
           v-if="activeSourceKey !== 'research'"
           class="lucide-icon-btn"
           @click="fileSearchOpen = true"
@@ -38,9 +48,20 @@
       @select-file="handleFileSearchSelect"
     />
 
-    <div class="workspace-shell" :class="{ 'is-sidebar-collapsed': sidebarCollapsed }">
-      <div v-if="!sidebarCollapsed" class="workspace-sidebar-slot">
+    <ResponsiveDrawer
+      v-if="isCompact"
+      v-model:open="sourceDrawerOpen"
+      title="文件来源"
+      @after-close="restoreSourceFocus"
+    >
+      <div ref="sourceDrawerTarget" class="source-drawer-target"></div>
+    </ResponsiveDrawer>
+
+    <div class="workspace-shell" :class="{ 'is-sidebar-collapsed': sidebarCollapsed || isCompact }">
+      <Teleport :to="sourceDrawerTarget || 'body'" :disabled="!isCompact || !sourceDrawerTarget">
+      <div v-show="isCompact ? !!sourceDrawerTarget : !sidebarCollapsed" class="workspace-sidebar-slot">
         <button
+          v-if="!isCompact"
           type="button"
           class="sidebar-collapse-action"
           aria-label="收起侧边栏"
@@ -64,8 +85,9 @@
           @create-directory="openCreateDirectoryModal"
         />
       </div>
+      </Teleport>
       <button
-        v-else
+        v-if="!isCompact && sidebarCollapsed"
         type="button"
         class="sidebar-expand-action"
         aria-label="展开侧边栏"
@@ -105,31 +127,16 @@
             @download-entry="downloadEntry"
             @page-change="handleKnowledgePageChange"
           />
-          <Transition name="workspace-preview-slide" @after-leave="handlePreviewAfterLeave">
-            <aside
-              v-if="showInlinePreview"
-              class="workspace-preview-panel"
-              :class="{ 'is-resizing': isPreviewResizing }"
-              :style="workspacePreviewStyle"
-            >
-              <div
-                class="workspace-preview-resizer"
-                role="separator"
-                aria-label="调整预览宽度"
-                tabindex="0"
-                @pointerdown="startPreviewResize"
-              ></div>
-              <WorkspacePreviewPane
-                :file="previewFile"
-                :file-path="selectedPreviewPath"
-                :loading="loadingPreview"
-                :editable="!isReadonlyWorkspacePath"
-                :saving="savingPreviewFile"
-                @close="closePreview"
-                @save="handleSavePreviewFile"
-              />
-            </aside>
-          </Transition>
+          <aside v-if="showInlinePreview" class="workspace-preview-panel" :style="workspacePreviewStyle">
+            <div
+              class="workspace-preview-resizer"
+              role="separator"
+              aria-label="调整预览宽度"
+              tabindex="0"
+              @pointerdown="startPreviewResize"
+            ></div>
+            <div ref="inlinePreviewTarget" class="workspace-preview-target"></div>
+          </aside>
         </template>
 
         <div v-else class="workspace-placeholder">
@@ -192,40 +199,40 @@
     </a-modal>
 
     <a-modal
-      :open="previewModalVisible && !useInlinePreview"
+      :open="workspaceActive && Boolean(previewFile) && !useInlinePreview"
+      title="文件预览"
       width="880px"
-      :style="{ maxWidth: '92vw', top: '5vh' }"
-      :bodyStyle="{ height: '82vh', maxHeight: '90vh', padding: '0', overflow: 'hidden' }"
+      :style="isCompact ? viewportStyle : { maxWidth: '92vw', top: '5vh' }"
       :footer="null"
       :closable="false"
       wrapClassName="workspace-file-preview-modal"
       @cancel="closePreview"
     >
-      <AgentFilePreview
+      <div ref="modalPreviewTarget" class="workspace-preview-target"></div>
+    </a-modal>
+    <Teleport v-if="previewFile" :to="previewTarget || 'body'" :disabled="!previewTarget">
+      <WorkspacePreviewPane
+        v-show="!!previewTarget"
         :file="previewFile"
-        :filePath="selectedPreviewPath"
-        :showClose="true"
-        :showDownload="false"
-        :showFullscreen="true"
-        :full-height="true"
-        :editable="activeSourceKey === 'personal'"
+        :file-path="selectedPreviewPath"
+        :close-variant="useInlinePreview ? 'collapse-right' : 'close'"
+        :editable="!isReadonlyWorkspacePath"
         :saving="savingPreviewFile"
-        container-class="workspace-modal-preview-container"
-        content-class="workspace-modal-preview-content"
         @close="closePreview"
         @save="handleSavePreviewFile"
       />
-    </a-modal>
+    </Teleport>
   </div>
 </template>
 
 <script setup>
-import { computed, onActivated, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, onActivated, onDeactivated, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { message, Modal } from 'ant-design-vue'
-import { ChevronLeft, ChevronRight, CircleHelp, LibraryBig, Search } from '@lucide/vue'
+import { ChevronLeft, ChevronRight, CircleHelp, FolderTree, LibraryBig, Search } from '@lucide/vue'
+import { useResponsiveLayout } from '@/composables/useResponsiveLayout'
 import PageHeader from '@/components/shared/PageHeader.vue'
-import AgentFilePreview from '@/components/AgentFilePreview.vue'
+import ResponsiveDrawer from '@/components/shared/ResponsiveDrawer.vue'
 import WorkspaceFileList from '@/components/workspace/WorkspaceFileList.vue'
 import WorkspacePreviewPane from '@/components/workspace/WorkspacePreviewPane.vue'
 import WorkspaceSidebar from '@/components/workspace/WorkspaceSidebar.vue'
@@ -251,6 +258,23 @@ import { parseDownloadFilename } from '@/utils/file_utils'
 
 const userStore = useUserStore()
 const route = useRoute()
+const { isCompact, viewportStyle } = useResponsiveLayout()
+const sourceDrawerOpen = ref(false)
+const sourceDrawerTarget = ref(null)
+const sourceDrawerTrigger = ref(null)
+const workspaceActive = ref(true)
+
+const restoreSourceFocus = () => {
+  if (!createDirectoryModalVisible.value) sourceDrawerTrigger.value?.$el?.focus()
+}
+
+watch(isCompact, () => {
+  sourceDrawerOpen.value = false
+})
+onDeactivated(() => {
+  workspaceActive.value = false
+  sourceDrawerOpen.value = false
+})
 
 const activeSourceKey = ref('research')
 const currentPath = ref('/')
@@ -283,8 +307,8 @@ const selectedPaths = ref([])
 const selectionMode = ref(false)
 const previewFile = ref(null)
 const previewObjectUrl = ref('')
-const previewModalVisible = ref(false)
-const inlinePreviewVisible = ref(false)
+const inlinePreviewTarget = ref(null)
+const modalPreviewTarget = ref(null)
 const loadingTree = ref(false)
 const loadingPreview = ref(false)
 const savingPreviewFile = ref(false)
@@ -302,7 +326,6 @@ const uploadInputRef = ref(null)
 const deletingPaths = ref([])
 const sidebarCollapsed = ref(false)
 const previewWidthPercent = ref(50)
-const isPreviewResizing = ref(false)
 const previewRequestId = ref(0)
 const INLINE_PREVIEW_MIN_WIDTH = 960
 const MAX_WORKSPACE_UPLOAD_FILES = 50
@@ -328,7 +351,9 @@ const knowledgeFileBrowser = reactive({
   hasMore: false
 })
 
-const useInlinePreview = computed(() => workspaceMainWidth.value >= INLINE_PREVIEW_MIN_WIDTH)
+const useInlinePreview = computed(
+  () => !isCompact.value && workspaceMainWidth.value >= INLINE_PREVIEW_MIN_WIDTH
+)
 const isKnowledgeSource = computed(() => activeSourceKey.value.startsWith('database:'))
 const workspaceTitle = computed(() => {
   if (activeSourceKey.value === 'research') return '科研空间'
@@ -365,8 +390,9 @@ const selectedPreviewPath = computed(() =>
     ? selectedEntry.value.name || ''
     : selectedEntry.value?.path || ''
 )
-const showInlinePreview = computed(
-  () => useInlinePreview.value && inlinePreviewVisible.value && Boolean(previewFile.value)
+const showInlinePreview = computed(() => useInlinePreview.value && Boolean(previewFile.value))
+const previewTarget = computed(() =>
+  useInlinePreview.value ? inlinePreviewTarget.value : modalPreviewTarget.value
 )
 const workspacePreviewStyle = computed(() => ({
   width: `${previewWidthPercent.value}%`
@@ -429,8 +455,6 @@ const startPreviewRequest = (entry, baseFile = entry) => {
   selectedEntry.value = entry
   revokePreviewObjectUrl()
   previewFile.value = buildPreviewLoadingFile(entry, baseFile)
-  inlinePreviewVisible.value = true
-  previewModalVisible.value = !useInlinePreview.value
   loadingPreview.value = true
   return requestId
 }
@@ -623,6 +647,7 @@ const loadDatabases = async () => {
 }
 
 const selectPersonalWorkspace = async () => {
+  sourceDrawerOpen.value = false
   const wasKnowledgeSource = isKnowledgeSource.value
   activeSourceKey.value = 'personal'
   selectedDatabase.value = null
@@ -635,6 +660,7 @@ const selectPersonalWorkspace = async () => {
 }
 
 const selectResearchSpace = () => {
+  sourceDrawerOpen.value = false
   activeSourceKey.value = 'research'
   selectedDatabase.value = null
   knowledgeBreadcrumbItems.value = []
@@ -643,6 +669,7 @@ const selectResearchSpace = () => {
 }
 
 const selectWorkspacePath = async (path) => {
+  sourceDrawerOpen.value = false
   activeSourceKey.value = 'personal'
   selectedDatabase.value = null
   knowledgeBreadcrumbItems.value = []
@@ -674,6 +701,7 @@ const handleListBreadcrumbClick = async ({ item, index }) => {
 
 const selectDatabase = async (database) => {
   if (database?.supports_documents === false) return
+  sourceDrawerOpen.value = false
   closePreview()
   clearWorkspaceSelection()
   selectedDatabase.value = database
@@ -746,18 +774,7 @@ const handleSelectEntry = async (entry) => {
 
 const closePreview = () => {
   previewRequestId.value += 1
-  previewModalVisible.value = false
-  inlinePreviewVisible.value = false
   loadingPreview.value = false
-  if (!useInlinePreview.value) {
-    selectedEntry.value = null
-    previewFile.value = null
-    revokePreviewObjectUrl()
-  }
-}
-
-const handlePreviewAfterLeave = () => {
-  if (inlinePreviewVisible.value || previewModalVisible.value) return
   selectedEntry.value = null
   previewFile.value = null
   revokePreviewObjectUrl()
@@ -791,6 +808,7 @@ const handleSavePreviewFile = async (content) => {
 }
 
 const openCreateDirectoryModal = () => {
+  sourceDrawerOpen.value = false
   if (activeSourceKey.value !== 'personal' || isReadonlyWorkspacePath.value) return
   newDirectoryName.value = ''
   createDirectoryModalVisible.value = true
@@ -935,7 +953,6 @@ let resizePointerId = null
 
 const stopPreviewResize = () => {
   resizePointerId = null
-  isPreviewResizing.value = false
   document.body.style.cursor = ''
   document.body.style.userSelect = ''
   window.removeEventListener('pointermove', resizePreview)
@@ -955,7 +972,6 @@ const resizePreview = (event) => {
 const startPreviewResize = (event) => {
   if (!showInlinePreview.value) return
   resizePointerId = event.pointerId
-  isPreviewResizing.value = true
   document.body.style.cursor = 'col-resize'
   document.body.style.userSelect = 'none'
   window.addEventListener('pointermove', resizePreview)
@@ -988,6 +1004,7 @@ onMounted(async () => {
 })
 
 onActivated(async () => {
+  workspaceActive.value = true
   if (!workspaceMounted || activeSourceKey.value !== 'personal') return
   await loadWorkspaceEntries(currentPath.value)
   if (!selectedEntry.value?.path) return
@@ -1013,24 +1030,6 @@ onUnmounted(() => {
   revokePreviewObjectUrl()
 })
 
-watch(useInlinePreview, (isInline, wasInline) => {
-  if (!previewFile.value) {
-    previewModalVisible.value = false
-    inlinePreviewVisible.value = false
-    return
-  }
-
-  if (isInline) {
-    previewModalVisible.value = false
-    inlinePreviewVisible.value = true
-    return
-  }
-
-  if (wasInline) {
-    previewModalVisible.value = true
-    inlinePreviewVisible.value = false
-  }
-})
 </script>
 
 <style scoped lang="less">
@@ -1066,6 +1065,11 @@ watch(useInlinePreview, (isInline, wasInline) => {
 }
 
 .workspace-sidebar-slot :deep(.workspace-sidebar) {
+  height: 100%;
+}
+
+.source-drawer-target,
+.source-drawer-target .workspace-sidebar-slot {
   height: 100%;
 }
 
@@ -1131,47 +1135,12 @@ watch(useInlinePreview, (isInline, wasInline) => {
   flex-shrink: 0;
   min-width: 0;
   overflow: hidden;
-  will-change: width, opacity, transform;
-  transition:
-    width 0.28s cubic-bezier(0.16, 1, 0.3, 1),
-    opacity 0.22s ease,
-    transform 0.28s cubic-bezier(0.16, 1, 0.3, 1);
-
-  &.is-resizing {
-    transition: none !important;
-  }
-
-  :deep(.workspace-preview-pane) {
-    flex: 1 1 auto;
-    min-width: 280px;
-    height: 100%;
-  }
 }
 
-.workspace-preview-slide-enter-active {
-  transition:
-    width 0.28s cubic-bezier(0.16, 1, 0.3, 1),
-    opacity 0.22s ease,
-    transform 0.28s cubic-bezier(0.16, 1, 0.3, 1);
-  overflow: hidden;
-  min-width: 0 !important;
-}
-
-.workspace-preview-slide-leave-active {
-  transition:
-    width 0.24s cubic-bezier(0.16, 1, 0.3, 1),
-    opacity 0.18s ease,
-    transform 0.24s cubic-bezier(0.16, 1, 0.3, 1);
-  overflow: hidden;
-  min-width: 0 !important;
-}
-
-.workspace-preview-slide-enter-from,
-.workspace-preview-slide-leave-to {
-  width: 0 !important;
-  min-width: 0 !important;
-  opacity: 0;
-  transform: translateX(16px);
+.workspace-preview-target {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
 }
 
 .workspace-preview-resizer {
@@ -1278,22 +1247,33 @@ watch(useInlinePreview, (isInline, wasInline) => {
       overflow: hidden;
     }
 
-    .workspace-modal-preview-container {
-      height: 100%;
-      max-height: none;
+    .ant-modal-header {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+    }
+  }
+}
+
+@media (max-width: 1023.98px) {
+  .workspace-file-preview-modal .ant-modal {
+    top: 0;
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0;
+    padding: 0;
+
+    .ant-modal-content {
+      border: 0;
+      border-radius: 0;
     }
 
-    .workspace-modal-preview-content {
-      flex: 1 1 auto;
-      max-height: none;
-      min-height: 0;
-    }
-
-    .workspace-modal-preview-content .html-preview,
-    .workspace-modal-preview-content .pdf-preview {
-      display: block;
-      height: 100%;
-      min-height: 100%;
+    .ant-modal-body {
+      height: var(--app-viewport-height, 100dvh);
+      padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
+        env(safe-area-inset-left) !important;
     }
   }
 }

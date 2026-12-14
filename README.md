@@ -6,7 +6,7 @@ Synlora 是面向科研团队的可私有部署智能体工作台。它把科研
 
 [SynlysAI 官网](https://synlysai.xmuzc.com/) · [AI4MS 统一门户](https://ai4ms.xmuzc.com/) · [快速开始](docs/intro/quick-start.md) · [文档](docs/intro/project-overview.md) · [GitHub](https://github.com/SynlysAI/Synlora) · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-0.17.0.dev2-1f6feb.svg)](backend/package/pyproject.toml)
+[![Version](https://img.shields.io/badge/version-0.18.0.dev1-1f6feb.svg)](backend/package/pyproject.toml)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Docker](https://img.shields.io/badge/Docker-2496ED?style=flat&logo=docker&logoColor=ffffff)](docker-compose.yml)
 

@@ -137,6 +137,53 @@ function emitChange(item) {
   flex-shrink: 0;
 }
 
+@media (max-width: 767.98px), (orientation: landscape) and (max-width: 1023.98px) and (max-height: 500px) {
+  .page-header,
+  .page-header-left,
+  .page-header-right,
+  .page-header-tabs {
+    flex-wrap: wrap;
+    gap: 4px 8px;
+  }
+
+  .page-header {
+    position: relative;
+    z-index: 1;
+    height: auto;
+    min-height: 44px;
+    padding-top: 4px;
+    padding-bottom: 4px;
+  }
+
+  .page-header-left {
+    flex: 1 1 auto;
+  }
+
+  .page-header-title {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .page-header-right {
+    min-width: 0;
+    flex-shrink: 1;
+  }
+
+  .page-header-tabs {
+    height: auto;
+    max-width: 100%;
+    padding-left: 0;
+    margin-left: 0;
+    border-left: 0;
+    flex-shrink: 1;
+  }
+
+  .tab-item,
+  .page-header-right :deep(.ant-btn) {
+    min-height: 44px;
+  }
+}
+
 .page-header-loading-bar-wrapper {
   position: absolute;
   top: 0;

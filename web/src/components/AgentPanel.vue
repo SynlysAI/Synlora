@@ -1,6 +1,6 @@
 <template>
-  <div class="agent-panel" :class="{ resizing: isResizing, maximized }">
-    <div v-if="!maximized" class="resize-handle" @pointerdown="startResize"></div>
+  <div class="agent-panel" :class="{ resizing: isResizing, maximized, 'agent-panel--compact': compact }">
+    <div v-if="!maximized && !compact" class="resize-handle" @pointerdown="startResize"></div>
     <div v-if="hasExtraSections" class="panel-header side-panel__header">
       <div ref="sectionTabsRef" class="section-tabs" role="tablist" aria-label="侧边栏内容">
         <div
@@ -57,7 +57,8 @@
         <button
           class="header-action-btn"
           title="隐藏侧边栏"
-          aria-label="隐藏侧边栏"
+          :aria-label="compact ? '返回对话' : '隐藏侧边栏'"
+          data-panel-close
           @click="emitClose"
         >
           <PanelRight :size="15" />
@@ -119,7 +120,8 @@
               <button
                 class="header-action-btn"
                 title="隐藏侧边栏"
-                aria-label="隐藏侧边栏"
+                :aria-label="compact ? '返回对话' : '隐藏侧边栏'"
+                data-panel-close
                 @click="emitClose"
               >
                 <PanelRight :size="15" />
@@ -314,6 +316,7 @@ import { useResearchSpaceStore } from '@/stores/researchSpace'
 import { useUserStore } from '@/stores/user'
 
 const props = defineProps({
+  compact: { type: Boolean, default: false },
   runs: { type: Array, default: () => [] },
   agentState: {
     type: Object,
@@ -1244,6 +1247,22 @@ watch(
 </script>
 
 <style scoped lang="less">
+.agent-panel--compact {
+  .header-action-btn,
+  .tree-scope-tab {
+    min-height: 44px;
+  }
+
+  .header-action-btn {
+    min-width: 44px;
+  }
+
+  .tree-toolbar,
+  .tree-toolbar-actions {
+    flex-wrap: wrap;
+  }
+}
+
 .resize-handle {
   position: absolute;
   left: -2px;

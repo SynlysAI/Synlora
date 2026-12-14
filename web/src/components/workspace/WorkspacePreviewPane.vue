@@ -6,7 +6,7 @@
       :file-path="filePath"
       :show-download="false"
       :show-close="true"
-      close-variant="collapse-right"
+      :close-variant="closeVariant"
       :show-fullscreen="true"
       :full-height="true"
       :editable="editable"
@@ -37,7 +37,8 @@ defineProps({
   filePath: { type: String, default: '' },
   loading: { type: Boolean, default: false },
   editable: { type: Boolean, default: false },
-  saving: { type: Boolean, default: false }
+  saving: { type: Boolean, default: false },
+  closeVariant: { type: String, default: 'collapse-right' }
 })
 
 defineEmits(['close', 'save'])
@@ -45,6 +46,7 @@ defineEmits(['close', 'save'])
 
 <style scoped lang="less">
 .workspace-preview-pane {
+  height: 100%;
   min-width: 0;
   min-height: 0;
   background: var(--gray-0);

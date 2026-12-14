@@ -2,7 +2,8 @@
   <FileBrowserTable
     class="workspace-file-list"
     :rows="entries"
-    :columns="columns"
+    :columns="visibleColumns"
+    :class="{ 'workspace-file-list--phone': isPhone }"
     row-key="path"
     :selected-key="selectedPath"
     :row-class-name="rowClassName"
@@ -47,6 +48,9 @@
         <span class="entry-text">
           <span class="entry-name" :title="entryTooltip(row)">{{ row.title || row.name }}</span>
           <span v-if="entryDescription(row)" class="entry-description">{{ entryDescription(row) }}</span>
+          <span v-else-if="isPhone && !row.is_dir" class="entry-description">
+            {{ formatFileSize(row.size) }} · {{ formatRelativeTime(row.modified_at) }}
+          </span>
         </span>
       </span>
     </template>
@@ -98,10 +102,12 @@
 
 <script setup>
 import { computed } from 'vue'
+import { useMediaQuery } from '@vueuse/core'
 import { Download, ListChecks, MoreHorizontal, Trash2 } from '@lucide/vue'
 import FileBrowserTable from '@/components/common/FileBrowserTable.vue'
 import FileTypeIcon from '@/components/common/FileTypeIcon.vue'
 import { formatFileSize, formatRelativeTime } from '@/utils/file_utils'
+import { PHONE_VIEWPORT } from '@/composables/useResponsiveLayout'
 
 const props = defineProps({
   entries: { type: Array, default: () => [] },
@@ -148,6 +154,10 @@ const columns = [
   { title: '修改时间', dataIndex: 'modified_at', key: 'modified_at', width: 126 },
   { title: '操作', key: 'action', dataIndex: 'path', width: 58, align: 'center' }
 ]
+const isPhone = useMediaQuery(PHONE_VIEWPORT)
+const visibleColumns = computed(() =>
+  isPhone.value ? columns.filter(({ key }) => key === 'name' || key === 'action') : columns
+)
 
 const deletingPathSet = computed(() => new Set(props.deletingPaths))
 const entryPathSet = computed(() => new Set(props.entries.map((entry) => entry.path)))
@@ -218,6 +228,11 @@ const handleBreadcrumbClick = ({ item, index }) => {
 </script>
 
 <style scoped lang="less">
+.workspace-file-list--phone .more-action {
+  width: 44px;
+  height: 44px;
+}
+
 .workspace-file-list {
   min-width: 0;
   min-height: 0;

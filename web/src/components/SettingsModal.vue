@@ -3,7 +3,7 @@
     v-model:open="visible"
     :title="null"
     width="90%"
-    :style="{ maxWidth: '980px', minWidth: '320px', top: '5vh' }"
+    :style="{ maxWidth: '980px', top: '5dvh' }"
     :footer="null"
     :closable="false"
     @cancel="handleClose"
