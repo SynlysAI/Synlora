@@ -96,8 +96,7 @@ async def _validate_private_endpoint(url: str, *, field: str) -> None:
         # 不记录解析出的私网地址，避免把用户私有端点写入日志。
         logger.warning(f"私有模型地址校验失败: {field}: {type(exc).__name__}")
         raise ValueError(
-            f"{field} 不允许指向内网、回环或云元数据地址；"
-            f"内网部署可设置 {_PRIVATE_NETWORK_ENV}=true 放行"
+            f"{field} 不允许指向内网、回环或云元数据地址；内网部署可设置 {_PRIVATE_NETWORK_ENV}=true 放行"
         ) from exc
 
 
@@ -147,9 +146,7 @@ async def _validate_private_model_overrides(payload: dict[str, Any]) -> None:
             model["base_url_override"] = None
             continue
         if override:
-            await _validate_private_endpoint(
-                override, field=f"模型 {model.get('id')} 的 base_url_override"
-            )
+            await _validate_private_endpoint(override, field=f"模型 {model.get('id')} 的 base_url_override")
 
 
 def _normalize_include_user_uid(value: Any) -> bool:
@@ -462,9 +459,7 @@ async def create_provider_config(
         models_endpoint = str(data.get("models_endpoint") or "").strip()
         if models_endpoint.startswith(("http://", "https://")):
             await _validate_private_endpoint(models_endpoint, field="models_endpoint")
-        data["provider_id"] = await _generate_private_provider_id(
-            db, owner_uid, str(data.get("display_name") or "")
-        )
+        data["provider_id"] = await _generate_private_provider_id(db, owner_uid, str(data.get("display_name") or ""))
     payload = _normalize_payload(data)
     if owner_uid is not None:
         payload["owner_uid"] = owner_uid

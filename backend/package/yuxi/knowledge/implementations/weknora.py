@@ -144,7 +144,9 @@ class WeKnoraKB(ReadOnlyConnectors):
         headers = {"X-API-Key": api_key}
 
         try:
-            response_json = await self._request_weknora(client_payload=payload, request_url=request_url, headers=headers)
+            response_json = await self._request_weknora(
+                client_payload=payload, request_url=request_url, headers=headers
+            )
         except Exception as e:  # noqa: BLE001
             logger.error(f"WeKnora query failed for kb_id={kb_id}: {e}, {traceback.format_exc()}")
             return []

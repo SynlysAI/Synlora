@@ -46,8 +46,7 @@ class Ai4msTokenProvider:
             return token
         return None
 
-    async def ensure_token(self, client: httpx.AsyncClient, base_url: str,
-                           username: str, password: str) -> str:
+    async def ensure_token(self, client: httpx.AsyncClient, base_url: str, username: str, password: str) -> str:
         """取当前有效凭证（缓存命中直接用，否则登录并缓存；双重检查锁）。
 
         Args:
@@ -75,8 +74,7 @@ class Ai4msTokenProvider:
             self._cache["expires_at"] = expires_at
             return token
 
-    async def force_relogin(self, client: httpx.AsyncClient, base_url: str,
-                            username: str, password: str) -> str:
+    async def force_relogin(self, client: httpx.AsyncClient, base_url: str, username: str, password: str) -> str:
         """清空缓存并强制重登（401 后使用）。
 
         Args:
@@ -98,8 +96,7 @@ class Ai4msTokenProvider:
             return token
 
 
-async def _login(client: httpx.AsyncClient, base_url: str,
-                 username: str, password: str) -> tuple[str, float]:
+async def _login(client: httpx.AsyncClient, base_url: str, username: str, password: str) -> tuple[str, float]:
     """登录 AI4MS 平台服务换取访问凭证。
 
     Args:
@@ -114,9 +111,7 @@ async def _login(client: httpx.AsyncClient, base_url: str,
     Raises:
         RuntimeError: 上游拒绝登录或响应结构异常（message 为可读原因）。
     """
-    resp = await client.post(
-        f"{base_url}{LOGIN_PATH}",
-        json={"username": username, "password": password})
+    resp = await client.post(f"{base_url}{LOGIN_PATH}", json={"username": username, "password": password})
     if resp.status_code != 200:
         detail = ""
         try:
@@ -125,8 +120,7 @@ async def _login(client: httpx.AsyncClient, base_url: str,
             detail = str((err_data or {}).get("detail") or err_body.get("message") or "")
         except ValueError:
             pass
-        raise RuntimeError(
-            f"AI4MS 平台登录失败：{detail or f'上游返回 {resp.status_code} {resp.text[:200]}'}")
+        raise RuntimeError(f"AI4MS 平台登录失败：{detail or f'上游返回 {resp.status_code} {resp.text[:200]}'}")
     try:
         body = resp.json() or {}
     except ValueError as exc:

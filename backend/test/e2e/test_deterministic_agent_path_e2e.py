@@ -874,13 +874,14 @@ async def test_standard_user_run_uses_admin_execution_limit(e2e_client, e2e_head
             conn = await asyncpg.connect(postgres_dsn())
             try:
                 row = await conn.fetchrow(
-                    "SELECT status, error_message, manifest FROM agent_runs WHERE id = $1", run_id
+                    "SELECT status, error_type, error_message, manifest FROM agent_runs WHERE id = $1", run_id
                 )
                 assert row["status"] == expected_status
                 manifest = json.loads(row["manifest"]) if isinstance(row["manifest"], str) else row["manifest"]
                 assert manifest["limits"]["max_execution_steps"] == limit
                 if limit == 1:
-                    assert "Recursion limit of 1 reached" in row["error_message"]
+                    assert row["error_type"] == "max_steps"
+                    assert "达到最大执行步数" in row["error_message"]
                 else:
                     result = await e2e_client.get(f"/api/agent/runs/{run_id}/result", headers=headers)
                     assert result.status_code == 200, result.text

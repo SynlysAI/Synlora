@@ -64,8 +64,7 @@ def load_chat_model(
     }
 
     logger.debug(
-        f"Loading model {redact_model_spec_for_log(fully_specified_name or '')} "
-        f"with provider_type={info.provider_type}"
+        f"Loading model {redact_model_spec_for_log(fully_specified_name or '')} with provider_type={info.provider_type}"
     )
 
     if info.provider_type == "anthropic":
@@ -289,9 +288,7 @@ def select_model(model_spec: str, **kwargs) -> LangChainChatAdapter:
 
     info = _require_chat_model_info(model_spec)
 
-    logger.info(
-        f"Selecting model: {redact_model_spec_for_log(model_spec)} (provider_type={info.provider_type})"
-    )
+    logger.info(f"Selecting model: {redact_model_spec_for_log(model_spec)} (provider_type={info.provider_type})")
 
     model = load_chat_model(
         model_spec,

@@ -17,8 +17,8 @@ from urllib.parse import quote, unquote
 import httpx
 from langchain_core.tools import StructuredTool
 from pydantic import BaseModel, Field
-
 from yuxi.repositories.user_repository import UserRepository
+from yuxi.services.file_preview import render_file_preview
 from yuxi.services.plane_auth_service import plane_config
 from yuxi.services.plane_research_space_service import (
     PlaneResearchSpaceBinding,
@@ -26,7 +26,6 @@ from yuxi.services.plane_research_space_service import (
     resolve_research_space_binding,
 )
 from yuxi.services.plane_workspace_tree_service import PlaneWorkspaceTreeError
-from yuxi.services.file_preview import render_file_preview
 from yuxi.utils.filepreview import OfficePreviewConversionError
 from yuxi.utils.logging_config import logger
 

@@ -30,7 +30,6 @@ import httpx
 from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
-
 from yuxi.repositories.plane_account_link_repository import PlaneAccountLinkRepository
 from yuxi.repositories.user_repository import UserRepository
 from yuxi.storage.postgres.models_business import Department, PlaneAccountLink, User

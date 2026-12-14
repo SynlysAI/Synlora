@@ -12,7 +12,6 @@ from dataclasses import dataclass
 from datetime import datetime
 
 import httpx
-
 from yuxi.repositories.plane_account_link_repository import PlaneAccountLinkRepository
 from yuxi.services.plane_auth_service import plane_config
 from yuxi.services.plane_workspace_tree_service import PlaneWorkspaceTreeError
