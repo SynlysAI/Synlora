@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from io import BytesIO
 from types import SimpleNamespace
+from zipfile import ZipFile
 
 import pytest
 
@@ -103,6 +105,40 @@ async def test_read_data_node_preview_renders_text_and_uses_content_hash(monkeyp
 
 
 @pytest.mark.asyncio
+async def test_read_data_node_preview_renders_legacy_office_and_archive_with_real_pipeline(monkeypatch, tmp_path):
+    """旧版 .doc 进入 LibreOffice 转 PDF 分支，.zip 走 archive 清单，且不再经过 render 桩。"""
+    monkeypatch.setenv("YUXI_RUNTIME_DIR", str(tmp_path))
+    convert_calls = []
+
+    async def fake_convert(filename, _content):
+        convert_calls.append(filename)
+        return b"%PDF-1.4\nlegacy"
+
+    monkeypatch.setattr("yuxi.workspace.preview.convert_office_to_pdf", fake_convert)
+    archive = BytesIO()
+    with ZipFile(archive, "w") as container:
+        container.writestr("materials/run.csv", b"a,b\n1,2\n")
+    _install(
+        monkeypatch,
+        responses=[
+            FakeResponse(200, content=b"\xd0\xcf\x11\xe0", headers={"x-plane-node-label": "task.doc"}),
+            FakeResponse(200, content=archive.getvalue(), headers={"x-plane-node-label": "materials.zip"}),
+        ],
+    )
+
+    legacy = await service.read_data_node_preview(None, USER, node_id=NODE)
+    listing = await service.read_data_node_preview(None, USER, node_id=NODE)
+
+    assert convert_calls == ["task.doc"]
+    assert legacy.headers["x-yuxi-preview-type"] == "pdf"
+    assert legacy.headers["x-yuxi-preview-filename"] == "task.pdf"
+    assert listing["preview_type"] == "archive"
+    assert listing["supported"] is True
+    assert listing["filename"] == "materials.zip"
+    assert listing["entries"] == [{"name": "materials/run.csv", "size": 8, "is_dir": False}]
+
+
+@pytest.mark.asyncio
 async def test_read_data_node_preview_requires_flags_and_binding(monkeypatch):
     _install(monkeypatch, enabled=False)
     with pytest.raises(service.PlaneDataReferenceError) as disabled:
@@ -149,8 +185,8 @@ async def test_read_data_node_preview_rejects_oversized_content(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_read_data_node_preview_passes_plane_too_large_message(monkeypatch):
-    """Plane 侧上限可能不同：优先透传其实际 message。"""
+async def test_read_data_node_preview_keeps_plane_limit_and_guides_to_plane_download(monkeypatch):
+    """Plane 侧上限可能不同：保留其实际原因，并始终引导到 Plane 下载原件。"""
     _install(
         monkeypatch,
         responses=[FakeResponse(413, payload={"message": "文件超过 20 MB，无法在线预览。"})],
@@ -160,7 +196,15 @@ async def test_read_data_node_preview_passes_plane_too_large_message(monkeypatch
         await service.read_data_node_preview(None, USER, node_id=NODE)
 
     assert (exc.value.status_code, exc.value.code) == (413, "plane_data_node_too_large")
-    assert exc.value.message == "文件超过 20 MB，无法在线预览。"
+    assert exc.value.message == "文件超过 20 MB，无法在线预览。请在 Plane 中下载原件。"
+
+    _install(
+        monkeypatch,
+        responses=[FakeResponse(413, payload={"message": "文件超过 50 MB，请在 Plane 中下载原件。"})],
+    )
+    with pytest.raises(service.PlaneDataReferenceError) as guided:
+        await service.read_data_node_preview(None, USER, node_id=NODE)
+    assert guided.value.message == "文件超过 50 MB，请在 Plane 中下载原件。"
 
 
 @pytest.mark.asyncio

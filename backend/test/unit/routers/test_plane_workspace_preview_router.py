@@ -79,6 +79,36 @@ async def test_preview_streams_binary_response(monkeypatch):
     assert response.headers["cache-control"] == "private, no-store"
 
 
+async def test_preview_returns_archive_listing_json(monkeypatch):
+    async def fake_preview(*_args, **_kwargs):
+        return {
+            "content": None,
+            "preview_type": "archive",
+            "supported": True,
+            "message": "",
+            "truncated": True,
+            "limit": 500,
+            "entries": [{"name": "run.csv", "size": 8, "is_dir": False}],
+            "filename": "materials.zip",
+        }
+
+    monkeypatch.setattr(plane_workspace_router, "read_data_node_preview", fake_preview)
+
+    async with _client(SimpleNamespace(id=1, uid="u1")) as client:
+        response = await client.get(
+            "/api/v1/plane/data-nodes/asset:11111111-1111-4111-8111-111111111111/preview"
+        )
+
+    assert response.status_code == 200, response.content
+    payload = response.json()
+    assert payload["preview_type"] == "archive"
+    assert payload["entries"] == [{"name": "run.csv", "size": 8, "is_dir": False}]
+    assert payload["truncated"] is True and payload["limit"] == 500
+    assert payload["content"] is None
+    assert response.headers["x-yuxi-preview-filename"] == "materials.zip"
+    assert response.headers["cache-control"] == "private, no-store"
+
+
 async def test_preview_maps_business_errors(monkeypatch):
     async def fake_preview(*_args, **_kwargs):
         raise PlaneDataReferenceError(404, "plane_data_node_not_found", "数据节点不存在或不在可见范围。")

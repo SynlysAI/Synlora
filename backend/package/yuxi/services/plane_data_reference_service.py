@@ -374,10 +374,13 @@ def _plane_error(response: httpx.Response) -> PlaneDataReferenceError:
         return PlaneDataReferenceError(422, "plane_reference_invalid", "数据引用参数不合法。")
     if response.status_code == 413:
         message = str(payload.get("message") or "").strip()
+        if "Plane" not in message:
+            # Plane 的上限可能不同，保留其实际原因，但始终引导到 Plane 下载原件。
+            message = f"{message or '文件超过 50 MB，无法在线预览。'}请在 Plane 中下载原件。"
         return PlaneDataReferenceError(
             413,
             "plane_data_node_too_large",
-            message or "文件超过 50 MB，无法在线预览；请在 Plane 中下载原件。",
+            message,
         )
     if response.status_code == 415:
         return PlaneDataReferenceError(422, "plane_data_node_unreadable", "该文件格式不支持在线预览。")

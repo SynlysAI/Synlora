@@ -8,11 +8,16 @@ const IMAGE_EXTENSIONS = new Set([
   '.gif',
   '.bmp',
   '.webp',
-  '.svg'
+  '.svg',
+  '.tif',
+  '.tiff'
 ])
 const PDF_EXTENSIONS = new Set(['.pdf'])
 const HTML_EXTENSIONS = new Set(['.html', '.htm'])
-const OFFICE_EXTENSIONS = new Set(['.docx', '.pptx'])
+const ARCHIVE_EXTENSIONS = new Set(['.zip'])
+const OFFICE_EXTENSIONS = new Set(['.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx'])
+// 只有这些类型的正文能原样另存为文本；archive 清单没有可下载的文件。
+const DOWNLOADABLE_TEXT_TYPES = new Set(['text', 'markdown', 'html'])
 const TEXT_EXTENSIONS = new Set([
   '.txt',
   '.text',
@@ -134,6 +139,7 @@ export const getPreviewTypeByPath = (path) => {
   if (PDF_EXTENSIONS.has(extension)) return 'pdf'
   if (MARKDOWN_EXTENSIONS.has(extension)) return 'markdown'
   if (HTML_EXTENSIONS.has(extension)) return 'html'
+  if (ARCHIVE_EXTENSIONS.has(extension)) return 'archive'
   if (OFFICE_EXTENSIONS.has(extension)) return 'office'
   if (TEXT_EXTENSIONS.has(extension)) return 'text'
   return 'unsupported'
@@ -148,12 +154,20 @@ export const getPreviewTypeByContentType = (contentType) => {
   const normalized = String(contentType || '').toLowerCase()
   if (normalized.includes('application/pdf')) return 'pdf'
   if (normalized.startsWith('image/')) return 'image'
+  if (normalized.includes('application/zip')) return 'archive'
   if (normalized.includes('text/markdown')) return 'markdown'
   if (normalized.includes('text/html')) return 'html'
   if (normalized.startsWith('text/')) return 'text'
   if (normalized.includes('application/json')) return 'json'
   return 'unsupported'
 }
+
+/** 拿到原件字节，或拿到可另存为文本的正文时才允许下载；archive 清单没有对应的文件。 */
+export const canDownloadPreview = (file) =>
+  (file?.previewType !== 'archive' && Boolean(file?.previewUrl)) ||
+  (DOWNLOADABLE_TEXT_TYPES.has(file?.previewType) &&
+    typeof file?.content === 'string' &&
+    file.content.length > 0)
 
 const readPreviewFileName = (response) => {
   const raw = response?.headers?.get?.('x-yuxi-preview-filename') || ''

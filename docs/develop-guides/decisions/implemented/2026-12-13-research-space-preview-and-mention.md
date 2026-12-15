@@ -18,7 +18,8 @@ Synlora 0.15.0 的科研空间树点击数据文件只显示元数据，没有�
 token + `X-Plane-User-ID`，逐次重算工作区门禁、课题可见性、阶段 ACL 与实验记录 ACL。Synlora 后端
 新增 `GET /api/v1/plane/data-nodes/<node_id>/preview`，调用该端点后复用 `render_file_preview`：
 PDF/图片直接流式返回，文本/Markdown 返回 JSON，docx/pptx/xlsx 经 LibreOffice 转 PDF。单文件上限
-20 MB，按扩展名白名单；HTML/SVG/旧版 Office 不提供预览。每次预览在 Plane 写数据访问台账与
+20 MB，按扩展名白名单；HTML/SVG 不提供预览（旧版 Office、zip 清单与 TIFF 由
+[2026-12-15 记录](2026-12-15-research-space-preview-format-coverage.md)补齐）。每次预览在 Plane 写数据访问台账与
 `synlora.data.preview` 审计。
 
 **两个树都可预览。** `/workspace` 的详情面板内嵌 `PlaneNodePreview`，对话右侧栏在文件行提供预览
@@ -49,7 +50,8 @@ PDF/图片直接流式返回，文本/Markdown 返回 JSON，docx/pptx/xlsx 经 
 ## 后果
 
 - 读取面从有界正文扩大到原始字节；靠逐次 ACL、20 MB 上限、扩展名白名单与台账控制风险。
-- Office 转换依赖 LibreOffice；`.xlsx` 加入转换集合，旧版 Office 仍不支持。
+- Office 转换依赖 LibreOffice；`.xlsx` 加入转换集合，旧版 Office 由
+  [科研空间预览格式补齐](2026-12-15-research-space-preview-format-coverage.md)补齐。
 - 不改消息请求模型、消息持久化结构或 Plane 会话 grant；无数据库迁移。
 - 依赖 Plane 11.78.0 的内容端点；旧版 Plane 上预览返回明确的升级提示，`@` 引用仍可用。
 - `plane_data_reference_enabled` 关闭时隐藏预览、引用和批量入口；树本身仍由 `plane_workspace_tree_enabled` 控制。
