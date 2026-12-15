@@ -6,7 +6,7 @@ Synlora is a self-hostable agent workbench for research teams. It brings the res
 
 [SynlysAI](https://synlysai.xmuzc.com/) · [AI4MS Portal](https://ai4ms.xmuzc.com/) · [Quick start](docs/intro/quick-start.md) · [Docs](docs/intro/project-overview.md) · [GitHub](https://github.com/SynlysAI/Synlora) · [中文](README.md)
 
-[![Version](https://img.shields.io/badge/version-0.20.0.dev1-1f6feb.svg)](backend/package/pyproject.toml)
+[![Version](https://img.shields.io/badge/version-0.21.0.dev1-1f6feb.svg)](backend/package/pyproject.toml)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Docker](https://img.shields.io/badge/Docker-2496ED?style=flat&logo=docker&logoColor=ffffff)](docker-compose.yml)
 
