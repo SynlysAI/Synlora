@@ -129,6 +129,14 @@ const download = () => {
   gap: 2px;
 }
 
+// 紧凑布局下这些按钮是主要触控入口（放大弹窗只靠这里的「关闭」），不小于 40px。
+@media (max-width: 1023.98px) {
+  .preview-actions :deep(.ant-btn) {
+    min-height: 40px;
+    padding-inline: 10px;
+  }
+}
+
 .preview-body {
   height: 320px;
   min-height: 0;
