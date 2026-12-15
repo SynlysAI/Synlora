@@ -26,12 +26,11 @@ from langgraph.constants import TAG_NOSTREAM
 
 from yuxi.agents.context import (
     DEFAULT_SUMMARY_KEEP_MESSAGES,
-    DEFAULT_SUMMARY_THRESHOLD_K,
     DEFAULT_SUMMARY_TOOL_RESULT_TOKEN_LIMIT,
     DEFAULT_YUXI_SUMMARY_PROMPT,
 )
+from yuxi.agents.context_limits import resolve_context_limits
 from yuxi.models.chat import load_chat_model, resolve_chat_model_spec
-from yuxi.models.providers.cache import model_cache
 from yuxi.utils.logging_config import logger
 
 _APPROX_CHARS_PER_TOKEN = 4
@@ -55,13 +54,21 @@ class YuxiSummarizationMiddleware(SummarizationMiddleware):
     def __init__(
         self,
         *args,
+        max_input_tokens: int | None = None,
         tool_result_offload_token_limit: int | None = _DEFAULT_SUMMARY_TOOL_RESULT_LIMIT_TOKENS,
         tool_arg_max_length: int = _DEFAULT_TOOL_ARG_MAX_LENGTH,
         **kwargs,
     ) -> None:
         super().__init__(*args, **kwargs)
+        self.max_input_tokens = max_input_tokens
         self.tool_result_offload_token_limit = tool_result_offload_token_limit
         self.tool_arg_max_length = tool_arg_max_length
+
+    def _get_profile_limits(self) -> int | None:
+        """优先使用统一解析出的上下文窗口，再回退模型 profile。"""
+        if self.max_input_tokens and self.max_input_tokens > 0:
+            return self.max_input_tokens
+        return super()._get_profile_limits()
 
     def wrap_model_call(
         self,
@@ -453,6 +460,7 @@ def create_summary_middleware(
     backend,
     trigger: ContextSize | list[ContextSize] | None,
     keep: ContextSize | list[ContextSize] | None,
+    max_input_tokens: int | None = None,
     summary_prompt: str | None = None,
     trim_tokens_to_summarize: int | None = None,
     tool_result_offload_token_limit: int | None = _DEFAULT_SUMMARY_TOOL_RESULT_LIMIT_TOKENS,
@@ -463,6 +471,7 @@ def create_summary_middleware(
         "backend": backend,
         "trigger": trigger,
         "keep": keep,
+        "max_input_tokens": max_input_tokens,
         "token_counter": _count_tokens_for_summary_trigger,
         "trim_tokens_to_summarize": trim_tokens_to_summarize,
         "tool_result_offload_token_limit": tool_result_offload_token_limit,
@@ -475,12 +484,19 @@ def create_summary_middleware(
 def create_summary_middleware_from_context(context, *, backend) -> YuxiSummarizationMiddleware:
     """按 Agent 运行时配置创建自动与主动压缩共用的摘要器。"""
     model_spec = resolve_chat_model_spec(context.model)
-    trigger_tokens = _resolve_summary_trigger_tokens(context, model_spec)
+    model = load_chat_model(fully_specified_name=model_spec, session_id=context.thread_id, uid=context.uid)
+    limits = resolve_context_limits(
+        model_spec,
+        getattr(context, "summary_threshold", 0),
+        getattr(model, "profile", None),
+    )
+    trigger_tokens = limits.summary_trigger_tokens
     return create_summary_middleware(
-        model=load_chat_model(fully_specified_name=model_spec, session_id=context.thread_id, uid=context.uid),
+        model=model,
         backend=backend,
         trigger=("tokens", trigger_tokens),
         keep=("messages", getattr(context, "summary_keep_messages", DEFAULT_SUMMARY_KEEP_MESSAGES)),
+        max_input_tokens=limits.context_window,
         summary_prompt=getattr(context, "summary_prompt", None) or DEFAULT_YUXI_SUMMARY_PROMPT,
         trim_tokens_to_summarize=trigger_tokens,
         tool_result_offload_token_limit=getattr(
@@ -489,24 +505,6 @@ def create_summary_middleware_from_context(context, *, backend) -> YuxiSummariza
             DEFAULT_SUMMARY_TOOL_RESULT_TOKEN_LIMIT,
         ),
     )
-
-
-def _resolve_summary_trigger_tokens(context, model_spec: str) -> int:
-    """解析摘要触发 token 数：显式阈值优先，0 表示按模型上下文自动计算。"""
-    threshold_k = getattr(context, "summary_threshold", 0)
-    if isinstance(threshold_k, (int, float)) and threshold_k > 0:
-        return int(threshold_k * 1024)
-
-    context_length = None
-    try:
-        model_info = model_cache.get_model_info(model_spec)
-        context_length = getattr(model_info, "context_length", None)
-    except Exception:  # 模型缓存不可用时回退默认阈值，不阻塞对话
-        context_length = None
-    if isinstance(context_length, int) and context_length > 0:
-        # 预留约 20% 余量给输出与工具结果，避免贴着模型硬上限触发请求失败。
-        return max(1, int(context_length * 0.8 / 1024)) * 1024
-    return DEFAULT_SUMMARY_THRESHOLD_K * 1024
 
 
 def _emit_compression(status: str, **extra: Any) -> None:

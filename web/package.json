@@ -1,6 +1,6 @@
 {
   "name": "yuxi-web",
-  "version": "0.21.0.dev1",
+  "version": "0.21.0.dev2",
   "private": true,
   "type": "module",
   "scripts": {
@@ -18,7 +18,7 @@
     "@ant-design/icons-vue": "^7.0.1",
     "@antv/g6": "^5.1.1",
     "@lucide/vue": "^1.34.0",
-    "@opencode-ai/models": "0.0.55",
+    "@opencode-ai/models": "0.0.165",
     "@vscode/markdown-it-katex": "^1.1.2",
     "@vueuse/core": "^14.4.0",
     "ant-design-vue": "^4.2.6",

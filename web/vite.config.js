@@ -18,14 +18,13 @@ const modelMetadataPlugin = {
         providerId,
         {
           models: Object.fromEntries(
-            Object.entries(provider.models).map(([modelId, model]) => [
-              modelId,
-              {
-                modalities: { input: model.modalities?.input },
-                limit: { context: model.limit?.context },
-                cost: model.cost
-              }
-            ])
+            Object.entries(provider.models).map(([modelId, model]) => {
+              const entry = {}
+              if (model.modalities?.input?.length) entry.modalities = { input: model.modalities.input }
+              if (model.limit?.context) entry.limit = { context: model.limit.context }
+              if (model.cost) entry.cost = model.cost
+              return [modelId, entry]
+            })
           )
         }
       ])

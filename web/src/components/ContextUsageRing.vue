@@ -45,6 +45,14 @@ const props = defineProps({
     type: Number,
     default: null
   },
+  contextTokens: {
+    type: Number,
+    default: null
+  },
+  contextSource: {
+    type: String,
+    default: null
+  },
   ratio: {
     type: Number,
     default: null
@@ -75,6 +83,8 @@ const tooltipText = computed(() =>
   formatContextUsageTooltip({
     usedTokens: props.usedTokens,
     limitTokens: props.limitTokens,
+    contextTokens: props.contextTokens,
+    contextSource: props.contextSource,
     ratio: props.ratio,
     customTitle: props.title
   })

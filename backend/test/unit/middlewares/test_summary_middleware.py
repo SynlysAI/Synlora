@@ -5,19 +5,18 @@ import json
 from types import SimpleNamespace
 
 import pytest
-from langchain.agents.middleware.types import ExtendedModelResponse, ModelRequest, ModelResponse
 from deepagents.backends import CompositeBackend
 from deepagents.middleware.summarization import SummarizationMiddleware
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage, get_buffer_string
+from langchain.agents.middleware.types import ExtendedModelResponse, ModelRequest, ModelResponse
 from langchain_core.exceptions import ContextOverflowError
-
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage, get_buffer_string
+from yuxi.agents import context_limits as limits_module
+from yuxi.agents.backends.paths import workdir_runtime_paths
+from yuxi.agents.context_limits import resolve_context_limits
 from yuxi.agents.middlewares.summary import (
     YuxiSummarizationMiddleware,
-    _resolve_summary_trigger_tokens,
     create_summary_middleware,
 )
-from yuxi.agents.middlewares import summary as summary_module
-from yuxi.agents.backends.paths import workdir_runtime_paths
 
 WORKDIR_PATH = "/home/gem/user-data/projects/11111111-1111-4111-8111-111111111111"
 VIRTUAL_PATH_LARGE_TOOL_RESULTS, VIRTUAL_PATH_CONVERSATION_HISTORY = workdir_runtime_paths(WORKDIR_PATH)
@@ -50,7 +49,7 @@ class _DummyModel:
         (64, 1048576, 64 * 1024),
     ],
 )
-def test_resolve_summary_trigger_tokens(
+def test_resolve_context_limits_uses_configured_threshold(
     monkeypatch: pytest.MonkeyPatch,
     threshold: int,
     context_length: int | None,
@@ -58,26 +57,46 @@ def test_resolve_summary_trigger_tokens(
 ) -> None:
     """显式阈值优先；0 时按模型上下文 80% 自动，未知上下文回退 100K。"""
     monkeypatch.setattr(
-        summary_module.model_cache,
-        "get_model_info",
-        lambda _spec: SimpleNamespace(context_length=context_length),
+        limits_module,
+        "resolve_model_context",
+        lambda _spec, _profile=None: SimpleNamespace(
+            context_window=context_length or limits_module.DEFAULT_CONTEXT_WINDOW,
+            source="catalog" if context_length else "default",
+        ),
     )
-    context = SimpleNamespace(summary_threshold=threshold)
-
-    assert _resolve_summary_trigger_tokens(context, "provider:model") == expected
+    assert resolve_context_limits("provider:model", threshold).summary_trigger_tokens == expected
 
 
-def test_resolve_summary_trigger_tokens_defaults_to_auto_for_missing_threshold(
+def test_resolve_context_limits_defaults_to_auto_for_missing_threshold(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """未配置 summary_threshold 时按自动策略处理。"""
     monkeypatch.setattr(
-        summary_module.model_cache,
-        "get_model_info",
-        lambda _spec: SimpleNamespace(context_length=1048576),
+        limits_module,
+        "resolve_model_context",
+        lambda _spec, _profile=None: SimpleNamespace(context_window=1048576, source="catalog"),
     )
 
-    assert _resolve_summary_trigger_tokens(SimpleNamespace(), "provider:model") == 819 * 1024
+    assert resolve_context_limits("provider:model").summary_trigger_tokens == 819 * 1024
+
+
+def test_resolve_context_limits_uses_profile_context(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """模型目录未收录时使用 LangChain profile 的上下文窗口。"""
+    monkeypatch.setattr(
+        limits_module,
+        "resolve_model_context",
+        lambda _spec, profile=None: SimpleNamespace(
+            context_window=profile["max_input_tokens"],
+            source="profile",
+        ),
+    )
+
+    assert (
+        resolve_context_limits("provider:model", 0, {"max_input_tokens": 128000}).summary_trigger_tokens
+        == 100 * 1024
+    )
 
 
 class _RecordingModel(_DummyModel):
@@ -259,6 +278,31 @@ def test_create_summary_middleware_uses_deepagents_with_yuxi_outputs_root() -> N
     assert middleware._lc_helper.keep == ("tokens", 45_000)
     assert middleware._lc_helper.trim_tokens_to_summarize == 4000
     assert middleware.tool_result_offload_token_limit == 300
+
+
+@pytest.mark.unit
+def test_create_summary_middleware_uses_resolved_context_for_profile_limits() -> None:
+    middleware = create_summary_middleware(
+        model=_DummyModel(),
+        backend=_scoped_backend(),
+        trigger=("tokens", 90_000),
+        keep=("tokens", 45_000),
+        max_input_tokens=1_000_000,
+    )
+
+    assert middleware._get_profile_limits() == 1_000_000
+
+
+@pytest.mark.unit
+def test_create_summary_middleware_falls_back_to_model_profile_limits() -> None:
+    middleware = create_summary_middleware(
+        model=_DummyModel(),
+        backend=_scoped_backend(),
+        trigger=("tokens", 90_000),
+        keep=("tokens", 45_000),
+    )
+
+    assert middleware._get_profile_limits() == 128_000
 
 
 @pytest.mark.unit

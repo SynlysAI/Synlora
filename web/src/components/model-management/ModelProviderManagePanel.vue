@@ -24,6 +24,7 @@ import { useConfigStore } from '@/stores/config'
 import { useUserStore } from '@/stores/user'
 import { modelAvatars } from '@/utils/modelIcon'
 import {
+  formatModelContextSource,
   formatModelPriceDisplay,
   loadModelMetadataCatalog,
   resolveModelDisplayMetadata,
@@ -117,6 +118,7 @@ const remoteModelsMap = ref({})
 // Remote model loading state per provider
 const remoteModelsLoaded = ref({})
 const modelCatalogProviders = ref({})
+const v2ModelContextBySpec = ref({})
 
 // Remote model search state per provider
 const remoteModelSearch = ref({})
@@ -208,8 +210,57 @@ const getModelTestTitle = (providerId, model) => {
   return `${statusText}: ${result.message || '无详细信息'}`
 }
 
-const getProviderModelInfo = (providerId, model) =>
-  resolveModelDisplayMetadata(modelCatalogProviders.value, providerId, model)
+const getProviderModelInfo = (providerId, model) => {
+  const v2Model = v2ModelContextBySpec.value[buildModelSpec(providerId, model.id)]
+  return resolveModelDisplayMetadata(
+    modelCatalogProviders.value,
+    providerId,
+    v2Model ? { ...model, ...v2Model } : model
+  )
+}
+
+const getContextDisplay = (info) => {
+  const sourceLabel = formatModelContextSource(info.contextSource)
+  return {
+    label: info.contextLabel || '-',
+    source: info.contextSource,
+    sourceLabel,
+    title: info.contextLabel
+      ? `上下文 ${info.contextLabel}${sourceLabel ? `（${sourceLabel}）` : ''}`
+      : ''
+  }
+}
+
+const getProviderContextDisplay = (providerId, model) =>
+  getContextDisplay(getProviderModelInfo(providerId, model))
+
+const effectiveContextDisplay = computed(() => {
+  const providerId = currentProviderForModels.value?.provider_id
+  if (!providerId || !editingModel.value?.id) return null
+  return getProviderContextDisplay(providerId, editingModel.value)
+})
+
+const effectiveContextText = computed(() => {
+  const info = effectiveContextDisplay.value
+  if (!info?.label) return ''
+  return `当前生效：${info.label}${info.sourceLabel ? `（${info.sourceLabel}）` : ''}。`
+})
+
+const loadV2ModelContexts = async () => {
+  try {
+    const result = await modelProviderApi.getV2Models('chat', { includePrivate: true })
+    if (!result.success) return
+    const contextBySpec = {}
+    for (const provider of Object.values(result.data || {})) {
+      for (const model of provider.models || []) {
+        contextBySpec[model.spec] = model
+      }
+    }
+    v2ModelContextBySpec.value = contextBySpec
+  } catch (error) {
+    console.warn('Failed to load model context metadata:', error)
+  }
+}
 
 const getRemoteModelPriceDisplay = (providerId, model) =>
   formatModelPriceDisplay(getProviderModelInfo(providerId, model).price, priceCurrency.value)
@@ -311,6 +362,7 @@ const loadProviders = async () => {
     }
     const result = await modelProviderApi.getProviders()
     providers.value = result.data || []
+    await loadV2ModelContexts()
   } catch (error) {
     message.error(error.message || '加载模型供应商失败')
   } finally {
@@ -1224,11 +1276,24 @@ defineExpose({
                   <LayersPlus :size="12" />
                 </span>
               </span>
-              <span class="col-context">
+              <span
+                class="col-context"
+                :title="
+                  getProviderContextDisplay(currentProviderForModels.provider_id, model).title
+                "
+              >
                 {{
-                  getProviderModelInfo(currentProviderForModels.provider_id, model).contextLabel ||
-                  '-'
+                  getProviderContextDisplay(currentProviderForModels.provider_id, model).label
                 }}
+                <span
+                  v-if="
+                    getProviderContextDisplay(currentProviderForModels.provider_id, model)
+                      .source === 'default'
+                  "
+                  class="dim-warning"
+                  title="未配置且目录未收录，按 100K 估算"
+                  >⚠</span
+                >
               </span>
               <span class="col-dim">
                 <span
@@ -1467,6 +1532,7 @@ defineExpose({
             />
             <small class="form-help">
               用于模型列表展示和自动压缩阈值；留空则使用模型目录或默认 100K。
+              {{ effectiveContextText }}
             </small>
           </label>
         </div>

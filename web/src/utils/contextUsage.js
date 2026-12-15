@@ -48,6 +48,8 @@ export function calculateContextRatio(usedTokens, limitTokens, explicitRatio = n
  * @param {Object} options
  * @param {number|null} [options.usedTokens]
  * @param {number|null} [options.limitTokens]
+ * @param {number|null} [options.contextTokens]
+ * @param {string|null} [options.contextSource]
  * @param {number|null} [options.ratio]
  * @param {string} [options.customTitle]
  * @returns {string}
@@ -55,6 +57,8 @@ export function calculateContextRatio(usedTokens, limitTokens, explicitRatio = n
 export function formatContextUsageTooltip({
   usedTokens = 0,
   limitTokens = null,
+  contextTokens = null,
+  contextSource = null,
   ratio = null,
   customTitle = ''
 } = {}) {
@@ -67,7 +71,17 @@ export function formatContextUsageTooltip({
   const numericLimit = Number(limitTokens)
   if (Number.isFinite(numericLimit) && numericLimit > 0) {
     const limitText = formatContextToken(numericLimit)
-    return `${percentText} · ${usedText}/${limitText} 上下文已使用`
+    const defaultSuffix = contextSource === 'default' ? '（按默认 100K 估算）' : ''
+    const numericContext = Number(contextTokens)
+    if (
+      Number.isFinite(numericContext) &&
+      numericContext > 0 &&
+      numericContext !== numericLimit
+    ) {
+      const contextText = formatContextToken(numericContext)
+      return `${percentText} · ${usedText}/${contextText} 上下文，压缩阈值 ${limitText}${defaultSuffix}`
+    }
+    return `${percentText} · ${usedText}/${limitText} 上下文已使用${defaultSuffix}`
   }
 
   const numericUsed = Number(usedTokens)

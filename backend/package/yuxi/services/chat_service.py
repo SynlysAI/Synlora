@@ -27,6 +27,7 @@ from yuxi.agents.base import _json_safe
 from yuxi.agents.buildin import get_agent_backend
 from yuxi.agents.callbacks.model_request_timing import FirstModelRequestRecorder
 from yuxi.agents.context import BaseContext
+from yuxi.agents.context_limits import DEFAULT_CONTEXT_WINDOW, resolve_context_limits, resolve_summary_trigger
 from yuxi.agents.state import AgentStatePayload
 from yuxi.models.utils import parse_assistant_message_body
 from yuxi.repositories.agent_repository import AgentRepository
@@ -257,6 +258,71 @@ def _current_run_token_usage(agent_state: AgentStatePayload | dict | None, run_i
         if isinstance(run_usage, dict):
             return dict(run_usage)
     return {"available": False}
+
+
+def _positive_token_value(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def _enrich_token_usage_limits(token_usage: Any, latest_run: Any) -> Any:
+    """用同一 Run 的 manifest 补齐旧快照缺失的上下文字段。"""
+    if not isinstance(token_usage, dict):
+        return token_usage
+    has_context = _positive_token_value(token_usage.get("context_window"))
+    has_trigger = _positive_token_value(token_usage.get("summary_trigger_tokens"))
+    has_context_source = bool(token_usage.get("context_window_source"))
+    has_trigger_source = bool(token_usage.get("summary_trigger_source"))
+    if has_context and has_trigger and has_context_source and has_trigger_source:
+        return token_usage
+
+    run_id = getattr(latest_run, "id", None)
+    manifest = getattr(latest_run, "manifest", None)
+    if not run_id or token_usage.get("current_run_id") != run_id or not isinstance(manifest, dict):
+        return token_usage
+
+    latest_model = token_usage.get("latest")
+    latest_model = latest_model.get("model") if isinstance(latest_model, dict) else None
+    model_spec = (latest_model.get("configured_model_spec") if isinstance(latest_model, dict) else None) or (
+        manifest.get("model") or {}
+    ).get("spec")
+    if not isinstance(model_spec, str) or not model_spec:
+        return token_usage
+
+    updated = dict(token_usage)
+    threshold = (manifest.get("limits") or {}).get("summary_threshold", 0)
+    if has_context:
+        context_window = token_usage["context_window"]
+        if not has_trigger:
+            trigger, trigger_source = resolve_summary_trigger(context_window, threshold)
+            updated["summary_trigger_tokens"] = trigger
+            updated["summary_trigger_source"] = trigger_source
+        elif not has_trigger_source:
+            updated["summary_trigger_source"] = _infer_trigger_source(
+                token_usage["summary_trigger_tokens"],
+                threshold,
+            )
+        if not has_context_source:
+            updated["context_window_source"] = "default" if context_window == DEFAULT_CONTEXT_WINDOW else "profile"
+    else:
+        limits = resolve_context_limits(model_spec, threshold)
+        updated["context_window"] = limits.context_window
+        updated["context_window_source"] = limits.context_source
+        if not has_trigger:
+            updated["summary_trigger_tokens"] = limits.summary_trigger_tokens
+            updated["summary_trigger_source"] = limits.trigger_source
+        elif not has_trigger_source:
+            updated["summary_trigger_source"] = _infer_trigger_source(
+                token_usage["summary_trigger_tokens"],
+                threshold,
+            )
+    return updated
+
+
+def _infer_trigger_source(trigger_tokens: int, threshold: Any) -> str:
+    """为旧快照推断压缩阈值来源。"""
+    if isinstance(threshold, int | float) and not isinstance(threshold, bool) and threshold > 0:
+        return "explicit"
+    return "default" if trigger_tokens == DEFAULT_CONTEXT_WINDOW else "auto"
 
 
 def _metadata_namespace(metadata: dict | None) -> list[str]:
@@ -1596,12 +1662,12 @@ async def get_agent_state_view(
         )
         runtime_workdir = runtime_workdir_path(workdir_path)
         values, interrupt_info = await _read_checkpoint_state(uid=current_uid, thread_id=thread_id)
-        response = {
-            "agent_state": extract_agent_state(
-                values,
-                workdir_path=runtime_workdir,
-            )
-        }
+        agent_state = extract_agent_state(
+            values,
+            workdir_path=runtime_workdir,
+        )
+        agent_state["token_usage"] = _enrich_token_usage_limits(agent_state.get("token_usage"), latest_run)
+        response = {"agent_state": agent_state}
         if latest_run and latest_run.status == "interrupted" and interrupt_info:
             response["interrupt"] = {
                 **_build_pending_interrupt_payload(interrupt_info, thread_id),
