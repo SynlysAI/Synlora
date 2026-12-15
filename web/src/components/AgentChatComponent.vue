@@ -88,6 +88,9 @@
         <!-- Main Chat Area -->
         <div class="chat-main" ref="chatMainRef" :inert="isCompact && !!sideActive">
           <div class="chat-box">
+            <div v-if="isNewConversation && isPhone" class="chat-greeting-input">
+              <h1>{{ randomGreeting }}</h1>
+            </div>
             <template v-for="row in conversationRows" :key="row.key">
               <div v-if="row.type === 'conversation'" class="conv-box">
                 <div v-if="row.timeLabel" class="conversation-time">
@@ -175,7 +178,7 @@
               </div>
 
               <!-- 打招呼区域 - 在输入框上方 -->
-              <div v-if="isNewConversation" class="chat-greeting-input">
+              <div v-if="isNewConversation && !isPhone" class="chat-greeting-input">
                 <h1>{{ randomGreeting }}</h1>
               </div>
 
@@ -5880,7 +5883,7 @@ watch(currentChatId, (threadId, oldThreadId) => {
   }
 
   .chat-greeting-input {
-    margin: 0 0 4px;
+    margin: auto 0;
     padding: 0;
 
     h1 {
