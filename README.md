@@ -6,11 +6,11 @@ Synlora 是面向科研团队的可私有部署智能体工作台。它把科研
 
 [SynlysAI 官网](https://synlysai.xmuzc.com/) · [AI4MS 统一门户](https://ai4ms.xmuzc.com/) · [快速开始](docs/intro/quick-start.md) · [文档](docs/intro/project-overview.md) · [GitHub](https://github.com/SynlysAI/Synlora) · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-0.18.0.dev1-1f6feb.svg)](backend/package/pyproject.toml)
+[![Version](https://img.shields.io/badge/version-0.19.0.dev1-1f6feb.svg)](backend/package/pyproject.toml)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Docker](https://img.shields.io/badge/Docker-2496ED?style=flat&logo=docker&logoColor=ffffff)](docker-compose.yml)
 
-> Synlora 基于开源项目 Yuxi 二次开发，LICENSE 保留上游版权声明与 MIT 许可全文。[上游仓库](https://github.com/xerrors/Yuxi) · [许可证](LICENSE)
+> Synlora 基于开源项目 [Yuxi](https://github.com/xerrors/Yuxi) 二次开发，品牌与产品方向独立演进。整体改名前沿用 Python 包名、Compose 服务名和环境变量前缀等技术标识符。[许可证](LICENSE)保留上游版权声明和 MIT 许可全文。
 
 ## Synlora 能做什么
 
@@ -369,6 +369,12 @@ AI4MS 平台账号（`AI4MS_USERNAME` / `AI4MS_PASSWORD`）为 Spec_Agent 与 Po
 ## 参与贡献
 
 欢迎提交 Issue、改进文档、修复 Bug 和贡献功能。开发流程见 [CONTRIBUTING.md](CONTRIBUTING.md)，完整规范见 [文档参与指南](docs/develop-guides/contributing.md)。
+
+感谢所有贡献者的支持！
+
+<a href="https://github.com/SynlysAI/Synlora/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=SynlysAI/Synlora&max=100&columns=10" alt="Synlora 贡献者" />
+</a>
 
 ---
 
