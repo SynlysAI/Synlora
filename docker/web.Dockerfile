@@ -6,6 +6,10 @@ ENV TZ=Asia/Shanghai
 # 安装 pnpm（版本与 package.json 的 packageManager 字段对齐，避免 pnpm@latest 与旧 lockfile 不兼容）
 RUN npm install -g pnpm@11.24.0
 
+# 构建容器不走宿主机代理，直连镜像源时十余 MB 的包会超过 pnpm 默认 60 秒的请求限时，这里放宽到 5 分钟
+# （pnpm 11 只读取 pnpm_config_ 前缀的环境变量，npm_config_ 会被忽略）
+ENV pnpm_config_fetch_timeout=300000
+
 # 复制 pnpm 依赖声明与锁文件
 COPY ./web/package*.json ./
 COPY ./web/pnpm-lock.yaml* ./
@@ -28,6 +32,10 @@ WORKDIR /app
 
 # 安装 pnpm
 RUN npm install -g pnpm@11.24.0
+
+# 构建容器不走宿主机代理，直连镜像源时十余 MB 的包会超过 pnpm 默认 60 秒的请求限时，这里放宽到 5 分钟
+# （pnpm 11 只读取 pnpm_config_ 前缀的环境变量，npm_config_ 会被忽略）
+ENV pnpm_config_fetch_timeout=300000
 
 # 复制依赖文件
 COPY ./web/package*.json ./
