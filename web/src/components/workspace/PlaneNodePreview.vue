@@ -34,6 +34,7 @@ import { message } from 'ant-design-vue'
 import AgentFilePreview from '@/components/AgentFilePreview.vue'
 import { usePlaneNodePreview } from '@/composables/usePlaneNodePreview'
 import { copyTextToClipboard } from '@/utils/clipboard'
+import { canDownloadPreview } from '@/utils/file_preview'
 import { planeNodeMention } from '@/utils/planeTree'
 
 const props = defineProps({
@@ -58,9 +59,7 @@ const displayName = computed(
   () => preview.value?.previewFileName || props.fileName || props.node?.label || ''
 )
 const referenceText = computed(() => planeNodeMention(props.node))
-const canDownload = computed(
-  () => Boolean(preview.value?.previewUrl || typeof preview.value?.content === 'string')
-)
+const canDownload = computed(() => canDownloadPreview(preview.value))
 
 const copyReference = async () => {
   if (!referenceText.value) return
@@ -128,6 +127,14 @@ const download = () => {
   align-items: center;
   justify-content: flex-end;
   gap: 2px;
+}
+
+// 紧凑布局下这些按钮是主要触控入口（放大弹窗只靠这里的「关闭」），不小于 40px。
+@media (max-width: 1023.98px) {
+  .preview-actions :deep(.ant-btn) {
+    min-height: 40px;
+    padding-inline: 10px;
+  }
 }
 
 .preview-body {

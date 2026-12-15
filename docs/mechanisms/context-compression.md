@@ -66,18 +66,20 @@ checkpoint 只拥有模型继续运行所需的压缩视图；PostgreSQL Message
 
 `chat_service` 把它们映射为 SSE 的 `context_compression` 事件。SSE 只负责实时提示；可恢复的摘要状态以对应 Run 的 checkpoint 为准，历史内容以 Workdir 文件为准。内部摘要模型带有 `TAG_NOSTREAM`，不会作为用户可见的助手消息流出。
 
-状态面板使用下一轮模型输入的近似 token 与 `summary_threshold` 计算压力。达到阈值的 85% 时显示手动压缩建议；85% 只影响提示，不参与自动压缩。
+状态面板使用下一轮模型输入的近似 token 与解析后的压缩阈值计算压力。阈值按以下顺序解析：显式 `summary_threshold` 大于 0 时使用该值；否则按模型上下文的 80% 计算；模型上下文未知时回退 100K。达到阈值的 85% 时显示手动压缩建议；85% 只影响提示，不参与自动压缩。
+
+模型上下文按以下顺序解析：模型配置的 `context_length` > models.dev 目录的供应商精确匹配 > LangChain 模型 profile > models.dev 目录的 model id 全局最小正上下文 > 默认 100K。状态面板圆环按压缩阈值计算，悬浮提示同时展示完整上下文与阈值；来源为默认值时明确显示“按 100K 估算”。
 
 ## 配置字段
 
 | 字段 | 默认值 | 作用 |
 | --- | ---: | --- |
-| `summary_threshold` | `100` | 唯一压力阈值，单位 K，装配时换算为约 1024 倍 token |
+| `summary_threshold` | `0` | 唯一压力阈值，单位 K；`0` 表示按模型上下文自动计算（约 80%），大于 `0` 时使用该值 |
 | `summary_keep_messages` | `10` | 摘要后优先保留的最近消息数 |
 | `summary_prompt` | 内置中文模板 | 摘要提示词，必须包含 `{messages}` |
 | `summary_tool_result_token_limit` | `300` | 工具结果的近似 token 阈值和预览上限 |
 
-降低 `summary_threshold` 会更早进入压缩流程；增加保留消息数会增加摘要后的请求体。修改参数后用典型工具输出和目标模型上下文窗口做实际验证。
+降低 `summary_threshold` 会更早进入压缩流程；增加保留消息数会增加摘要后的请求体。模型上下文未知时，自动阈值固定为 100K；管理员可以在模型配置中填写 `context_length` 覆盖目录和默认值。修改参数后用典型工具输出和目标模型上下文窗口做实际验证。
 
 ## 文件、权限和用量
 

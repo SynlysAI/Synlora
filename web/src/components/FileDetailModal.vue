@@ -176,7 +176,10 @@ const sourcePreview = ref({
   content: '',
   type: '',
   message: '',
-  supported: true
+  supported: true,
+  entries: [],
+  truncated: false,
+  limit: null
 })
 
 let basicRequestSeq = 0
@@ -209,7 +212,10 @@ const resetSourcePreview = () => {
     content: '',
     type: '',
     message: '',
-    supported: true
+    supported: true,
+    entries: [],
+    truncated: false,
+    limit: null
   }
 }
 
@@ -273,6 +279,9 @@ const sourcePreviewFile = computed(() => {
     previewType: sourcePreviewDisplayType.value,
     previewUrl: sourcePreview.value.url,
     supported: sourcePreview.value.supported,
+    entries: sourcePreview.value.entries,
+    truncated: sourcePreview.value.truncated,
+    limit: sourcePreview.value.limit,
     status: sourcePreview.value.loading
       ? 'loading'
       : isError
@@ -508,6 +517,9 @@ const loadSourcePreview = async () => {
     sourcePreview.value.supported = preview.supported !== false
     sourcePreview.value.url = preview.previewUrl || ''
     sourcePreview.value.content = preview.content || ''
+    sourcePreview.value.entries = preview.entries || []
+    sourcePreview.value.truncated = Boolean(preview.truncated)
+    sourcePreview.value.limit = preview.limit ?? null
   } catch (error) {
     if (requestId !== sourceRequestSeq) return
     console.error('加载源文件预览失败:', error)

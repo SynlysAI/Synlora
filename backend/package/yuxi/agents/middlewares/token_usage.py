@@ -23,6 +23,7 @@ from langchain_core.messages.ai import UsageMetadata, add_usage
 from langchain_core.messages.utils import count_tokens_approximately
 from langgraph.types import Command
 
+from yuxi.agents.context_limits import resolve_context_limits
 from yuxi.models.providers.cache import model_cache
 
 TOKEN_USAGE_PROVIDER_BLACKLIST = frozenset({"siliconflow-cn", "siliconflow"})
@@ -45,11 +46,13 @@ TOKEN_USAGE_CONTEXT_FIELDS = frozenset(
         "tools_tokens",
         "tool_count",
         "context_window",
+        "context_window_source",
         "context_usage_ratio",
         "remaining_context_tokens",
         "summary_active",
         "summary_message_tokens",
         "summary_trigger_tokens",
+        "summary_trigger_source",
         "summary_pressure_ratio",
         "counter",
         "estimate",
@@ -77,11 +80,13 @@ class TokenUsagePayload(TypedDict, total=False):
     tools_tokens: int
     tool_count: int
     context_window: int | None
+    context_window_source: str
     context_usage_ratio: float | None
     remaining_context_tokens: int | None
     summary_active: bool
     summary_message_tokens: int
     summary_trigger_tokens: int | None
+    summary_trigger_source: str
     summary_pressure_ratio: float | None
     current_run_id: str
     latest: dict[str, Any] | None
@@ -186,27 +191,29 @@ class TokenUsageMiddleware(AgentMiddleware[TokenUsageState]):
             tools=tools,
         )
 
-        context_window = _model_context_window(request.model)
-        context_usage_ratio = None
-        remaining_context_tokens = None
-        if context_window:
-            context_usage_ratio = min(1.0, round(llm_input_tokens / context_window, 4))
-            remaining_context_tokens = max(context_window - llm_input_tokens, 0)
+        runtime_context = getattr(request.runtime, "context", None)
+        model_metadata = getattr(request.model, "metadata", None) or {}
+        model_spec = str(getattr(runtime_context, "model", None) or model_metadata.get("yuxi_model_spec") or "")
+        limits = resolve_context_limits(
+            model_spec,
+            getattr(runtime_context, "summary_threshold", 0),
+            getattr(request.model, "profile", None),
+        )
+        context_window = limits.context_window
+        summary_trigger_tokens = limits.summary_trigger_tokens
+        context_usage_ratio = min(1.0, round(llm_input_tokens / context_window, 4))
+        remaining_context_tokens = max(context_window - llm_input_tokens, 0)
 
         summary_message = llm_messages[0] if llm_messages and _is_summary_message(llm_messages[0]) else None
         llm_tool_messages = [message for message in llm_messages if _is_tool_message(message)]
         llm_content_messages = [
             message for message in llm_messages if not _is_tool_message(message) and not _is_summary_message(message)
         ]
-        summary_trigger_tokens = _summary_trigger_tokens(getattr(request.runtime, "context", None))
-        summary_pressure_ratio = (
-            round(next_llm_input_tokens / summary_trigger_tokens, 4) if summary_trigger_tokens else None
-        )
+        summary_pressure_ratio = round(next_llm_input_tokens / summary_trigger_tokens, 4)
         previous_snapshot = request.state.get("token_usage")
         previous_snapshot = previous_snapshot if isinstance(previous_snapshot, Mapping) else {}
         model_usage = _model_usage_from_response(response)
         identity = _model_identity(request, response)
-        runtime_context = getattr(request.runtime, "context", None)
         run_id = str(getattr(runtime_context, "run_id", None) or "")
         previous_run = previous_snapshot.get("run") if previous_snapshot.get("current_run_id") == run_id else None
         measured_at = datetime.now(UTC).isoformat()
@@ -265,11 +272,13 @@ class TokenUsageMiddleware(AgentMiddleware[TokenUsageState]):
             "tools_tokens": tools_tokens,
             "tool_count": len(tools),
             "context_window": context_window,
+            "context_window_source": limits.context_source,
             "context_usage_ratio": context_usage_ratio,
             "remaining_context_tokens": remaining_context_tokens,
             "summary_active": summary_message is not None,
             "summary_message_tokens": self._count_tokens([summary_message]) if summary_message else 0,
             "summary_trigger_tokens": summary_trigger_tokens,
+            "summary_trigger_source": limits.trigger_source,
             "summary_pressure_ratio": summary_pressure_ratio,
             "current_run_id": run_id,
             "latest": latest_usage,
@@ -457,23 +466,6 @@ def _add_call_to_aggregate(
 
     _recompute_aggregate_totals(result)
     return result
-
-
-def _model_context_window(model: Any) -> int | None:
-    """读取模型配置的上下文窗口大小，未配置或非法时返回 None。"""
-    profile = getattr(model, "profile", None)
-    if not isinstance(profile, Mapping):
-        return None
-    max_input_tokens = profile.get("max_input_tokens")
-    return max_input_tokens if isinstance(max_input_tokens, int) and max_input_tokens > 0 else None
-
-
-def _summary_trigger_tokens(runtime_context: Any) -> int | None:
-    """读取运行时上下文的摘要触发阈值并转换为 token 数，未配置时返回 None。"""
-    threshold = _safe_int(getattr(runtime_context, "summary_threshold", None))
-    if threshold is None or threshold <= 0:
-        return None
-    return threshold * 1024
 
 
 def _is_summary_message(message: AnyMessage) -> bool:

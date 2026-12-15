@@ -12,10 +12,10 @@ from yuxi.agents.backends.paths import runtime_workdir_path
 from yuxi.agents.backends.sandbox import ProvisionerSandboxBackend, get_sandbox_provider
 from yuxi.agents.buildin import AgentBackendNotFoundError, get_agent_backend
 from yuxi.agents.context import (
-    DEFAULT_SUMMARY_THRESHOLD_K,
     BaseContext,
     prepare_agent_runtime_context,
 )
+from yuxi.agents.context_limits import resolve_context_limits
 from yuxi.agents.middlewares import create_summary_middleware_from_context
 from yuxi.agents.middlewares.token_usage import TOKEN_USAGE_CONTEXT_FIELDS
 from yuxi.repositories.agent_repository import AgentRepository
@@ -176,13 +176,13 @@ async def _compress_agent_checkpoint(*, agent, context: BaseContext) -> dict[str
     values = await state_repository.get_values()
     update, result = await compressor.aforce_summarize(values)
     if update:
-        trigger_tokens = getattr(context, "summary_threshold", DEFAULT_SUMMARY_THRESHOLD_K) * 1024
+        limits = resolve_context_limits(context.model, getattr(context, "summary_threshold", 0))
         await state_repository.update(
             _with_compression_usage(
                 update,
                 previous_values=values,
                 result=result,
-                summary_trigger_tokens=trigger_tokens,
+                limits=limits,
             )
         )
     return result
@@ -193,7 +193,7 @@ def _with_compression_usage(
     *,
     previous_values: dict[str, Any],
     result: dict[str, Any],
-    summary_trigger_tokens: int,
+    limits,
 ) -> dict[str, Any]:
     """把主动压缩结果合并进下一轮上下文压力指标。"""
     previous_usage = previous_values.get("token_usage")
@@ -206,7 +206,10 @@ def _with_compression_usage(
         {
             "compression": dict(result),
             "summary_active": True,
-            "summary_trigger_tokens": summary_trigger_tokens,
+            "context_window": limits.context_window,
+            "context_window_source": limits.context_source,
+            "summary_trigger_tokens": limits.summary_trigger_tokens,
+            "summary_trigger_source": limits.trigger_source,
         }
     )
     return {**update, "token_usage": token_usage}

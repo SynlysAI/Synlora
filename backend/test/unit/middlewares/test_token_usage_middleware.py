@@ -5,14 +5,30 @@ from types import SimpleNamespace
 import pytest
 from langchain.agents.middleware.types import ExtendedModelResponse, ModelResponse
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
-
+from yuxi.agents.middlewares import token_usage as token_usage_module
 from yuxi.agents.middlewares.token_usage import TokenUsageMiddleware
 
 
-def _request(*, run_id: str, model_spec: str, state: dict | None = None, model_name: str = "model-a"):
+@pytest.fixture(autouse=True)
+def isolated_model_cache(monkeypatch: pytest.MonkeyPatch):
+    """测试不依赖 Redis；需要配置值的用例再单独覆盖。"""
+    fake_cache = SimpleNamespace(get_model_info=lambda _spec: None)
+    monkeypatch.setattr("yuxi.models.providers.cache.model_cache", fake_cache)
+    monkeypatch.setattr(token_usage_module, "model_cache", fake_cache)
+
+
+def _request(
+    *,
+    run_id: str,
+    model_spec: str,
+    state: dict | None = None,
+    model_name: str = "model-a",
+    model_profile: dict | None = {"max_input_tokens": 2000},
+    summary_threshold: int = 2,
+):
     return SimpleNamespace(
         model=SimpleNamespace(
-            profile={"max_input_tokens": 2000},
+            profile=model_profile,
             metadata={
                 "yuxi_provider_id": model_spec.split(":", 1)[0],
                 "yuxi_provider_type": "openai",
@@ -27,7 +43,9 @@ def _request(*, run_id: str, model_spec: str, state: dict | None = None, model_n
         ],
         system_message=SystemMessage(content="system prompt"),
         tools=[],
-        runtime=SimpleNamespace(context=SimpleNamespace(summary_threshold=2, model=model_spec, run_id=run_id)),
+        runtime=SimpleNamespace(
+            context=SimpleNamespace(summary_threshold=summary_threshold, model=model_spec, run_id=run_id)
+        ),
     )
 
 
@@ -88,6 +106,9 @@ async def test_token_usage_middleware_records_context_and_run_usage() -> None:
     assert token_usage["next_llm_input_tokens"] > token_usage["llm_input_tokens"]
     assert token_usage["summary_pressure_ratio"] == round(token_usage["next_llm_input_tokens"] / 2048, 4)
     assert token_usage["context_window"] == 2000
+    assert token_usage["context_window_source"] == "profile"
+    assert token_usage["summary_trigger_tokens"] == 2048
+    assert token_usage["summary_trigger_source"] == "explicit"
     assert token_usage["current_run_id"] == "run-1"
     assert token_usage["latest"]["bucket_key"] == "provider-a:model-a"
     assert token_usage["latest"]["usage"]["provider_label"] == "priority"
@@ -105,6 +126,59 @@ async def test_token_usage_middleware_records_context_and_run_usage() -> None:
     assert token_usage["run"]["complete"] is True
     assert token_usage["run"]["total"] == {"input_tokens": 12, "output_tokens": 5, "total_tokens": 17}
     assert token_usage["thread"] == token_usage["run"]
+
+
+@pytest.mark.asyncio
+async def test_token_usage_middleware_records_catalog_context(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "yuxi.models.providers.cache.model_cache",
+        SimpleNamespace(get_model_info=lambda _spec: None),
+    )
+    middleware = TokenUsageMiddleware()
+    request = _request(
+        run_id="run-1",
+        model_spec="provider-a:glm-5.4",
+        model_name="glm-5.4",
+        model_profile={},
+        summary_threshold=0,
+    )
+    initialized = middleware.before_agent(request.state, request.runtime)
+    request.state["token_usage"] = initialized["token_usage"]
+
+    async def handler(_request):
+        return _response(input_tokens=12, output_tokens=5, cache_read=8, response_model="glm-5.4")
+
+    result = await middleware.awrap_model_call(request, handler)
+    token_usage = result.command.update["token_usage"]
+
+    assert token_usage["context_window"] == 1_000_000
+    assert token_usage["context_window_source"] == "catalog"
+    assert token_usage["summary_trigger_tokens"] == 799_744
+    assert token_usage["summary_trigger_source"] == "auto"
+
+
+@pytest.mark.asyncio
+async def test_token_usage_middleware_records_default_context() -> None:
+    middleware = TokenUsageMiddleware()
+    request = _request(
+        run_id="run-1",
+        model_spec="provider-a:unknown-model",
+        model_profile={},
+        summary_threshold=0,
+    )
+    initialized = middleware.before_agent(request.state, request.runtime)
+    request.state["token_usage"] = initialized["token_usage"]
+
+    async def handler(_request):
+        return _response(input_tokens=12, output_tokens=5, cache_read=8, response_model="unknown-model")
+
+    result = await middleware.awrap_model_call(request, handler)
+    token_usage = result.command.update["token_usage"]
+
+    assert token_usage["context_window"] == 100 * 1024
+    assert token_usage["context_window_source"] == "default"
+    assert token_usage["summary_trigger_tokens"] == 100 * 1024
+    assert token_usage["summary_trigger_source"] == "default"
 
 
 @pytest.mark.asyncio

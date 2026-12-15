@@ -243,6 +243,7 @@ async def get_v2_models(
     返回数据供前端模型选择器使用。
     """
     from yuxi.models.providers.cache import model_cache
+    from yuxi.agents.context_limits import resolve_context_limits
 
     grouped = model_cache.get_specs_grouped_by_provider(
         model_type,
@@ -253,11 +254,10 @@ async def get_v2_models(
 
     result = {}
     for provider_id, models in grouped.items():
-        result[provider_id] = {
-            "provider_id": provider_id,
-            "provider_display_name": provider_name_by_id.get(provider_id, provider_id),
-            "is_private": any(m.owner_uid is not None for m in models),
-            "models": [
+        model_items = []
+        for m in models:
+            context = resolve_context_limits(m.spec, 0) if m.model_type == "chat" else None
+            model_items.append(
                 {
                     "spec": m.spec,
                     "model_id": m.model_id,
@@ -265,12 +265,49 @@ async def get_v2_models(
                     "dimension": m.dimension,
                     "batch_size": m.batch_size,
                     "is_private": m.owner_uid is not None,
+                    "context_length": context.context_window if context else None,
+                    "context_length_source": context.context_source if context else None,
+                    "auto_summary_trigger_tokens": context.summary_trigger_tokens if context else None,
+                    "auto_summary_trigger_source": context.trigger_source if context else None,
                 }
-                for m in models
-            ]
+            )
+        result[provider_id] = {
+            "provider_id": provider_id,
+            "provider_display_name": provider_name_by_id.get(provider_id, provider_id),
+            "is_private": any(m.owner_uid is not None for m in models),
+            "models": model_items,
         }
 
     return {"success": True, "data": result}
+
+
+@model_providers.get("/models/context")
+async def get_model_context(
+    spec: str,
+    current_user: User = Depends(get_admin_user),
+):
+    """返回模型上下文解析结果，供管理员核对来源和候选值。"""
+    from yuxi.agents.context_limits import resolve_context_limits
+    from yuxi.models.context import resolve_model_context
+    from yuxi.models.providers.cache import model_cache
+
+    info = model_cache.get_model_info(spec)
+    if info is not None and info.owner_uid is not None and info.owner_uid != str(current_user.uid):
+        raise HTTPException(status_code=404, detail=f"模型 {spec} 不存在")
+    model_context = resolve_model_context(spec)
+    limits = resolve_context_limits(spec, 0)
+    return {
+        "success": True,
+        "data": {
+            "spec": spec,
+            "context_window": model_context.context_window,
+            "context_source": model_context.source,
+            "auto_summary_trigger_tokens": limits.summary_trigger_tokens,
+            "auto_summary_trigger_source": limits.trigger_source,
+            "catalog_version": model_context.catalog_version,
+            "candidates": model_context.candidates,
+        },
+    }
 
 
 @model_providers.get("/models/status")

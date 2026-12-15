@@ -220,6 +220,13 @@
           <img :src="file.previewUrl" :alt="filePath" class="image-preview" />
         </div>
       </template>
+      <template v-else-if="file?.previewType === 'archive'">
+        <ArchivePreview
+          :entries="file?.entries || []"
+          :truncated="Boolean(file?.truncated)"
+          :limit="file?.limit"
+        />
+      </template>
       <template v-else-if="file?.previewType === 'pdf' && file?.previewUrl">
         <PdfPreview :url="file.previewUrl" class="pdf-preview" />
       </template>
@@ -335,6 +342,13 @@
                 <img :src="file.previewUrl" :alt="filePath" class="image-preview" />
               </div>
             </template>
+            <template v-else-if="file?.previewType === 'archive'">
+              <ArchivePreview
+                :entries="file?.entries || []"
+                :truncated="Boolean(file?.truncated)"
+                :limit="file?.limit"
+              />
+            </template>
             <template v-else-if="file?.previewType === 'pdf' && file?.previewUrl">
               <PdfPreview :url="file.previewUrl" class="pdf-preview fullscreen-embed-preview" />
             </template>
@@ -388,6 +402,7 @@ import {
   ZoomOut
 } from '@lucide/vue'
 import hljs from 'highlight.js/lib/common'
+import ArchivePreview from '@/components/common/ArchivePreview.vue'
 import MarkdownPreview from '@/components/common/MarkdownPreview.vue'
 import PdfPreview from '@/components/common/PdfPreview.vue'
 import FileTypeIcon from '@/components/common/FileTypeIcon.vue'

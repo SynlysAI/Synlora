@@ -10,6 +10,7 @@
     <div v-else-if="error" class="pdf-status-view pdf-error-view">
       <CircleAlert :size="24" class="pdf-error-icon" />
       <span class="pdf-status-text">{{ error }}</span>
+      <button type="button" class="pdf-retry-button" @click="loadPdf">重试</button>
     </div>
 
     <!-- PDF 页面列表 -->
@@ -82,9 +83,11 @@ const cancelOngoingRenders = () => {
 const getPdfjs = async () => {
   if (pdfjsLibInstance) return pdfjsLibInstance
 
+  // legacy 构建内置 Promise.withResolvers、Math.sumPrecise 等 polyfill：
+  // 手机自带浏览器的内核通常落后桌面 Chrome，现代构建会在渲染阶段失败并留下空白页。
   const [pdfjs, workerUrlModule] = await Promise.all([
-    import('pdfjs-dist'),
-    import('pdfjs-dist/build/pdf.worker.min.mjs?url')
+    import('pdfjs-dist/legacy/build/pdf.mjs'),
+    import('pdfjs-dist/legacy/build/pdf.worker.min.mjs?url')
   ])
 
   pdfjs.GlobalWorkerOptions.workerSrc = workerUrlModule.default || workerUrlModule
@@ -162,6 +165,8 @@ const renderSinglePage = async (pdfDoc, pageNum, seq) => {
   } catch (err) {
     if (err?.name !== 'RenderingCancelledException') {
       console.error(`渲染 PDF 第 ${pageNum} 页失败:`, err)
+      // 渲染失败必须可见且可重试，不能只留一张尺寸正确但空白的画布。
+      if (seq === loadSeq) error.value = 'PDF 页面渲染失败，请重试'
     }
   }
 }
@@ -174,7 +179,7 @@ const renderAllPages = async () => {
 
   lastRenderedWidth = getAvailableContainerWidth()
 
-  for (let i = 1; i <= pdfDoc.numPages && seq === loadSeq; i++) {
+  for (let i = 1; i <= pdfDoc.numPages && seq === loadSeq && !error.value; i++) {
     await renderSinglePage(pdfDoc, i, seq)
   }
 }
@@ -239,7 +244,7 @@ const loadPdf = async () => {
 }
 
 const handleResize = () => {
-  if (!currentPdfDoc || loading.value || totalPages.value === 0) return
+  if (!currentPdfDoc || loading.value || error.value || totalPages.value === 0) return
 
   clearTimeout(resizeTimer)
   resizeTimer = setTimeout(() => {
@@ -324,6 +329,24 @@ onBeforeUnmount(() => {
 
 .pdf-error-icon {
   opacity: 0.85;
+}
+
+.pdf-retry-button {
+  min-height: 40px;
+  padding: 0 18px;
+  border: 1px solid var(--gray-200, #e2e8f0);
+  border-radius: 6px;
+  background: var(--gray-0, #ffffff);
+  color: var(--gray-800, #1e293b);
+  font-size: 13px;
+  cursor: pointer;
+
+  &:hover,
+  &:focus-visible {
+    border-color: var(--gray-300, #cbd5e1);
+    color: var(--gray-1000, #0f172a);
+    outline: none;
+  }
 }
 
 .pdf-status-text {

@@ -99,7 +99,7 @@ def test_workspace_root_rejects_symlink_root(tmp_path: Path, monkeypatch) -> Non
     ("filename", "content"),
     [
         ("bad.txt", b"\xff\xfe\x00"),
-        ("sheet.doc", b"PK\x03\x04excel"),
+        ("sheet.opju", b"PK\x03\x04excel"),
     ],
 )
 @pytest.mark.asyncio

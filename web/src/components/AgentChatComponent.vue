@@ -320,6 +320,8 @@
                         v-if="showStateEntry"
                         :used-tokens="tokenUsagePressureTotal"
                         :limit-tokens="tokenUsageStackLimit"
+                        :context-tokens="toFiniteNumber(currentTokenUsage?.context_window)"
+                        :context-source="currentTokenUsage?.context_window_source || null"
                         :ratio="tokenUsageContextRatio"
                         @click="toggleStatePanel"
                       />
@@ -413,6 +415,7 @@
                 <button
                   type="button"
                   class="token-usage-context-card"
+                  :title="tokenUsageContextDetailLabel"
                   :aria-expanded="isStateSectionExpanded('tokenUsageDetails')"
                   aria-controls="token-usage-details"
                   @click="toggleStateSection('tokenUsageDetails')"
@@ -1618,8 +1621,8 @@ const toFiniteNumber = (value) => {
   const numeric = Number(value)
   return Number.isFinite(numeric) ? numeric : null
 }
-const TOKEN_COUNT_K_UNIT = 1024
-const TOKEN_COUNT_M_UNIT = TOKEN_COUNT_K_UNIT * 1000
+const TOKEN_COUNT_K_UNIT = 1000
+const TOKEN_COUNT_M_UNIT = 1_000_000
 const formatTokenCount = (value) => {
   const numeric = toFiniteNumber(value)
   if (numeric === null) return '-'
@@ -1792,10 +1795,21 @@ const tokenUsageContextTone = computed(() => {
   return ''
 })
 const tokenUsageContextAriaLabel = computed(() => {
+  if (currentTokenUsage.value?.context_window_source === 'default') {
+    return `上下文上限未知，按默认 100K 估算，当前估算 ${formatTokenCount(tokenUsagePressureTotal.value)}`
+  }
   if (tokenUsageContextRatio.value === null) {
     return `上下文上限未知，当前估算 ${formatTokenCount(tokenUsagePressureTotal.value)}`
   }
   return `上下文占用 ${tokenUsageHeaderPercentLabel.value}`
+})
+const tokenUsageContextDetailLabel = computed(() => {
+  const contextWindow = toFiniteNumber(currentTokenUsage.value?.context_window)
+  const summaryTriggerTokens = toFiniteNumber(currentTokenUsage.value?.summary_trigger_tokens)
+  if (!contextWindow || !summaryTriggerTokens) return ''
+  const defaultSuffix =
+    currentTokenUsage.value?.context_window_source === 'default' ? '（按默认 100K 估算）' : ''
+  return `上下文 ${formatTokenCount(contextWindow)}，压缩阈值 ${formatTokenCount(summaryTriggerTokens)}${defaultSuffix}`
 })
 const tokenUsageStackHeadLabel = computed(() => {
   const summaryTriggerTokens = toFiniteNumber(currentTokenUsage.value?.summary_trigger_tokens)

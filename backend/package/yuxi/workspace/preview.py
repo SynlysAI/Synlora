@@ -32,7 +32,8 @@ async def preview_workspace_file(
             filename=f"{PurePosixPath(path).stem or 'preview'}.pdf",
         )
 
-    return render_preview(path, raw_content)
+    # 文本解码、zip 目录解析与 TIFF 转码都是 CPU 密集操作，放到线程里避免阻塞事件循环。
+    return await asyncio.to_thread(render_preview, path, raw_content)
 
 
 async def _convert_office_to_pdf_cached(path: str, content: bytes, cache_key: str) -> bytes:

@@ -485,6 +485,24 @@ test('科研空间阅读区首次打开时占一半，之后恢复保存的宽�
   assert.equal(readDetailWidth(), 80)
 })
 
+test('科研 PDF 放大弹窗在紧凑布局占满视口，桌面保持居中限宽', () => {
+  const source = readFileSync(
+    new URL('../../src/components/workspace/PlaneNodePreviewModal.vue', import.meta.url),
+    'utf8'
+  )
+  assert.match(source, /const \{ isCompact, viewportStyle \} = useResponsiveLayout\(\)/)
+  assert.match(source, /:width="isCompact \? '100vw' : '94vw'"/)
+  assert.match(source, /:style="isCompact \? viewportStyle : \{ maxWidth: '1400px' \}"/)
+  assert.match(source, /:centered="!isCompact"/)
+  // 工具栏已有「关闭」：antd 自带的 X 在手机上会盖住它，必须关闭。
+  assert.match(source, /:closable="false"/)
+  assert.match(source, /isCompact\.value \? 'var\(--app-viewport-height, 100dvh\)' : '86vh'/)
+  assert.match(source, /wrapClassName="plane-node-preview-modal"/)
+  const compact = source.slice(source.indexOf('@media (max-width: 1023.98px)'))
+  assert.match(compact, /\.plane-node-preview-modal \.ant-modal \{[\s\S]*?width: 100% !important;/)
+  assert.match(compact, /\.ant-modal-content \{[\s\S]*?padding: 0;/)
+})
+
 test('科研空间 store 复用快照、按 viewer 回退范围并记住手动选择', async () => {
   const { createServer } = await import('vite')
   const memory = new Map()

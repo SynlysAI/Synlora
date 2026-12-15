@@ -10,14 +10,14 @@ import httpx
 import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-
-from server.main import app
-from server.routers import chat_router, model_provider_router
-from server.utils.auth_middleware import get_db, get_required_user
 from yuxi.models.providers.cache import ModelInfo
 from yuxi.models.providers.repository import get_model_provider
 from yuxi.storage.postgres.manager import PostgresManager
 from yuxi.storage.postgres.models_business import ModelProvider, User
+
+from server.main import app
+from server.routers import chat_router, model_provider_router
+from server.utils.auth_middleware import get_admin_user, get_db, get_required_user
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
 
@@ -137,6 +137,7 @@ async def private_model_env(monkeypatch):
             current_user=current_user,
             session_factory=session_factory,
             fake_cache=fake_cache,
+            provide_user=provide_user,
         )
     finally:
         app.dependency_overrides.clear()
@@ -229,6 +230,10 @@ async def test_private_provider_is_only_visible_and_usable_by_owner(private_mode
             if model["spec"] == spec
         )
         assert private_model["is_private"] is True
+        assert private_model["context_length"] == 100 * 1024
+        assert private_model["context_length_source"] == "default"
+        assert private_model["auto_summary_trigger_tokens"] == 100 * 1024
+        assert private_model["auto_summary_trigger_source"] == "default"
         assert owner_v2.json()["data"]["global-provider"]["provider_display_name"] == "Global Provider"
 
         default_v2 = await client.get("/api/system/model-providers/models/v2?model_type=chat")
@@ -243,6 +248,20 @@ async def test_private_provider_is_only_visible_and_usable_by_owner(private_mode
             "/api/system/model-providers/models/v2?model_type=chat&include_private=true"
         )
         assert spec not in _spec_set(admin_v2.json())
+
+        app.dependency_overrides[get_admin_user] = env.provide_user
+        try:
+            debug_context = await client.get(
+                "/api/system/model-providers/models/context?spec=global-provider:global-chat"
+            )
+            assert debug_context.status_code == 200, debug_context.text
+            debug_data = debug_context.json()["data"]
+            assert debug_data["context_window"] == 100 * 1024
+            assert debug_data["context_source"] == "default"
+            assert debug_data["auto_summary_trigger_tokens"] == 100 * 1024
+            assert debug_data["candidates"]["default"] == 100 * 1024
+        finally:
+            app.dependency_overrides.pop(get_admin_user, None)
 
         assert (await client.get(f"/api/system/model-providers/{provider_id}")).status_code == 404
         assert (

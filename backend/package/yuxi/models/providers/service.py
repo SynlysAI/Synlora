@@ -156,6 +156,27 @@ def _normalize_include_user_uid(value: Any) -> bool:
     raise ValueError("include_user_uid 必须是布尔值")
 
 
+def _normalize_context_length(value: Any) -> int | None:
+    """上下文窗口只接受正整数或空值。"""
+    if value in (None, ""):
+        return None
+    if isinstance(value, bool):
+        raise ValueError("context_length 必须是正整数")
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    if not isinstance(value, int) or value <= 0:
+        raise ValueError("context_length 必须是正整数")
+    return value
+
+
+def _remote_context_length(value: Any) -> int | None:
+    """远端目录中的非法上下文值只丢弃，不阻断模型拉取。"""
+    try:
+        return _normalize_context_length(value)
+    except ValueError:
+        return None
+
+
 def _normalize_model_item(model: dict[str, Any]) -> dict[str, Any]:
     """规范化模型配置对象，校验运行所需字段。"""
     model_id = str(model.get("id") or "").strip()
@@ -177,6 +198,8 @@ def _normalize_model_item(model: dict[str, Any]) -> dict[str, Any]:
     normalized["source"] = source
     normalized["display_name"] = str(model.get("display_name") or model.get("name") or model_id)
     normalized["extra"] = _normalize_dict(model.get("extra"))
+    if "context_length" in model:
+        normalized["context_length"] = _normalize_context_length(model.get("context_length"))
     if "request_body_overrides" in model:
         overrides = model.get("request_body_overrides")
         if not isinstance(overrides, dict):
@@ -365,6 +388,9 @@ def _normalize_remote_model(raw_model: dict[str, Any], model_type: str = "chat")
     top_provider = _normalize_dict(raw_model.get("top_provider"))
     raw_type = raw_model.get("type")
     normalized_type = raw_type if raw_type in VALID_MODEL_TYPES else model_type
+    context_length = _remote_context_length(raw_model.get("context_length"))
+    if context_length is None:
+        context_length = _remote_context_length(top_provider.get("context_length"))
     normalized = {
         "id": model_id,
         "object": raw_model.get("object"),
@@ -373,7 +399,7 @@ def _normalize_remote_model(raw_model: dict[str, Any], model_type: str = "chat")
         "type": normalized_type,
         "display_name": raw_model.get("name") or model_id,
         "description": raw_model.get("description"),
-        "context_length": raw_model.get("context_length") or top_provider.get("context_length"),
+        "context_length": context_length,
         "max_completion_tokens": top_provider.get("max_completion_tokens"),
         "input_modalities": architecture.get("input_modalities") or [],
         "output_modalities": architecture.get("output_modalities") or [],
