@@ -15,8 +15,10 @@ from yuxi.models.providers.service import (
     check_credential_status,
     create_provider_config,
     fetch_remote_models,
-    test_model_status_by_spec as model_status_by_spec,
     update_provider_config,
+)
+from yuxi.models.providers.service import (
+    test_model_status_by_spec as model_status_by_spec,
 )
 
 _ACTOR = ModelProviderActor(uid="tester", is_admin=True)
@@ -809,6 +811,59 @@ def test_normalize_remote_model_uses_endpoint_model_type():
 
     assert model["id"] == "BAAI/bge-m3"
     assert model["type"] == "embedding"
+
+
+@pytest.mark.parametrize(
+    ("context_length", "expected"),
+    [
+        (1048576, 1048576),
+        (1048576.0, 1048576),
+        (None, None),
+        ("", None),
+    ],
+)
+def test_normalize_payload_accepts_valid_context_length(context_length, expected):
+    payload = _normalize_payload(
+        {
+            "provider_id": "context-provider",
+            "display_name": "Context Provider",
+            "base_url": "https://example.com/v1",
+            "enabled_models": [{"id": "chat-model", "type": "chat", "context_length": context_length}],
+        }
+    )
+
+    assert payload["enabled_models"][0]["context_length"] == expected
+
+
+@pytest.mark.parametrize("context_length", ["1048576", True, 0, -1, 1.5])
+def test_normalize_payload_rejects_invalid_context_length(context_length):
+    with pytest.raises(ValueError, match="context_length 必须是正整数"):
+        _normalize_payload(
+            {
+                "provider_id": "context-provider",
+                "display_name": "Context Provider",
+                "base_url": "https://example.com/v1",
+                "enabled_models": [{"id": "chat-model", "type": "chat", "context_length": context_length}],
+            }
+        )
+
+
+def test_normalize_remote_model_drops_invalid_context_length():
+    model = _normalize_remote_model({"id": "glm-5.4", "context_length": "not-a-number"})
+
+    assert "context_length" not in model
+
+
+def test_normalize_remote_model_falls_back_to_top_provider_context():
+    model = _normalize_remote_model(
+        {
+            "id": "glm-5.4",
+            "context_length": "not-a-number",
+            "top_provider": {"context_length": 1048576},
+        }
+    )
+
+    assert model["context_length"] == 1048576
 
 
 @pytest.mark.asyncio

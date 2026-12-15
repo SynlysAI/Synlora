@@ -32,6 +32,7 @@ globalThis.__modelProviderActionsTestDeps = {
   useUserStore: () => ({ isAdmin: true }),
   modelProviderApi: {
     getProviders: async () => ({ data: [provider] }),
+    getV2Models: async () => ({ success: true, data: {} }),
     updateProvider: (id, payload) => {
       requests.push([id, payload])
       return updateProvider(id, payload)
@@ -154,6 +155,33 @@ test('模型配置 payload 保留 context_length', () => {
 
     assert.equal(payload.id, 'glm-5.4')
     assert.equal(payload.context_length, 1048576)
+  } finally {
+    unmount()
+  }
+})
+
+test('模型配置 payload 允许留空 context_length', () => {
+  const { panel, unmount } = mountPanel()
+  try {
+    panel.editingModel = {
+      id: 'glm-5.4',
+      display_name: 'GLM-5.4',
+      type: 'chat',
+      source: 'remote',
+      protocol_override: null,
+      base_url_override: null,
+      request_body_overrides: {},
+      request_body_overrides_text: '{}',
+      context_length: null,
+      dimension: null,
+      batch_size: null,
+      supported_parameters: [],
+      extra: {}
+    }
+
+    const payload = panel.buildModelConfigPayload()
+
+    assert.equal(payload.context_length, null)
   } finally {
     unmount()
   }

@@ -1,15 +1,12 @@
 from __future__ import annotations
 
-from yuxi.agents.context import BaseContext
-
 import asyncio
 from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
-
+from yuxi.agents.context import BaseContext
 from yuxi.services import context_compression_service as service
-
 
 _Context = BaseContext
 
@@ -228,11 +225,59 @@ async def test_compresses_checkpoint_through_canonical_graph(monkeypatch: pytest
                     "thread": {"total": {"total_tokens": 500}},
                     "compression": {"status": "completed", "after_tokens": 300},
                     "summary_active": True,
+                    "context_window": 100 * 1024,
+                    "context_window_source": "default",
                     "summary_trigger_tokens": 2048,
+                    "summary_trigger_source": "explicit",
                 },
             },
         )
     ]
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_compression_usage_uses_resolved_auto_context(monkeypatch: pytest.MonkeyPatch) -> None:
+    graph = _Graph({"messages": ["old"], "token_usage": {}})
+
+    class Agent:
+        context_schema = _Context
+
+        async def get_graph(self, *, context):
+            return graph
+
+    class Compressor:
+        async def aforce_summarize(self, values):
+            return {"_summarization_event": {"cutoff_index": 1}}, {"status": "completed"}
+
+    monkeypatch.setattr(service, "create_agent_composite_backend", lambda _context: object())
+    monkeypatch.setattr(
+        service,
+        "create_summary_middleware_from_context",
+        lambda _context, *, backend: Compressor(),
+    )
+
+    result = await service._compress_agent_checkpoint(
+        agent=Agent(),
+        context=BaseContext(
+            **{
+                "uid": "user-1",
+                "thread_id": "thread-1",
+                "model": "u-test:glm-5.4",
+                "summary_threshold": 0,
+            }
+        ),
+    )
+
+    assert result == {"status": "completed"}
+    assert graph.writes[0][1]["token_usage"] == {
+        "compression": {"status": "completed"},
+        "summary_active": True,
+        "context_window": 1_000_000,
+        "context_window_source": "catalog",
+        "summary_trigger_tokens": 799_744,
+        "summary_trigger_source": "auto",
+    }
 
 
 @pytest.mark.unit

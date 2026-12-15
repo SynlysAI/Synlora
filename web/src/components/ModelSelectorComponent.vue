@@ -120,10 +120,11 @@
             ><Eye :size="13"
           /></span>
           <span
-            v-if="getModelInfo(model).isOneMillionContext"
+            v-if="modelType === 'chat' && getModelInfo(model).contextLabel"
             class="model-context-badge"
-            title="约 1M tokens 上下文窗口"
-            >1M</span
+            :class="{ 'is-one-million': getModelInfo(model).isOneMillionContext }"
+            :title="getModelContextTitle(getModelInfo(model))"
+            >{{ getModelInfo(model).contextLabel }}</span
           >
           <Check
             v-if="model.spec === props.model_spec"
@@ -173,7 +174,11 @@ import { modelProviderApi } from '@/apis/system_api'
 import { Eye, RefreshCw, X, Check } from '@lucide/vue'
 import { useModelStatus } from '@/composables/useModelStatus'
 import { useUserStore } from '@/stores/user'
-import { loadModelMetadataCatalog, resolveModelDisplayMetadata } from '@/utils/modelMetadata'
+import {
+  formatModelContextSource,
+  loadModelMetadataCatalog,
+  resolveModelDisplayMetadata
+} from '@/utils/modelMetadata'
 
 const props = defineProps({
   modelType: {
@@ -292,7 +297,9 @@ const flatModels = computed(() => {
 
 const hasFilteredModels = computed(() => flatModels.value.length > 0)
 
-const hasModelMetadata = computed(() => Object.keys(modelMetadataBySpec.value).length > 0)
+const hasModelMetadata = computed(() =>
+  Object.values(modelMetadataBySpec.value).some((info) => info.matched)
+)
 
 const getProviderDisplayName = (providerId, providerData = {}) => {
   return (
@@ -345,13 +352,19 @@ const buildModelMetadataBySpec = (modelsByProvider, providers) => {
   return Object.entries(modelsByProvider).reduce((result, [providerId, providerData]) => {
     for (const model of providerData.models || []) {
       const info = resolveModelDisplayMetadata(providers, providerId, model)
-      if (info.matched) result[model.spec] = info
+      if (info.matched || info.context) result[model.spec] = info
     }
     return result
   }, {})
 }
 
 const getModelInfo = (model) => modelMetadataBySpec.value[model.spec] || {}
+
+const getModelContextTitle = (info) => {
+  if (!info.contextLabel) return ''
+  const source = formatModelContextSource(info.contextSource)
+  return `上下文 ${info.contextLabel}${source ? `（${source}）` : ''}`
+}
 
 /** 先展开再加载，关闭后完成请求不会重新打开弹层。 */
 const handleOpenChange = (open) => {
@@ -627,6 +640,11 @@ const handleClear = () => {
   background: var(--gray-100);
   font-size: 10px;
   font-weight: 600;
+}
+
+.model-context-badge.is-one-million {
+  color: var(--main-700);
+  background: var(--main-50);
 }
 
 .model-private-badge {

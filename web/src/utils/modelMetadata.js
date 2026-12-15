@@ -11,8 +11,40 @@ const getModelMetadata = (providers, providerId, modelId) => {
   return providers?.[providerId]?.models?.[modelId] || null
 }
 
+const MODEL_CONTEXT_SOURCE_LABELS = {
+  configured: '模型配置',
+  profile: '模型 profile',
+  catalog: '模型目录',
+  default: '默认'
+}
+
+let globalContextIndex = null
+let globalContextProviders = null
+
+const getGlobalContextIndex = (providers) => {
+  if (!providers) return null
+  if (globalContextProviders === providers) return globalContextIndex
+
+  const index = new Map()
+  for (const provider of Object.values(providers)) {
+    for (const [modelId, model] of Object.entries(provider.models || {})) {
+      const context = model?.limit?.context
+      if (!Number.isFinite(context) || context <= 0) continue
+      const key = modelId.toLowerCase()
+      const previous = index.get(key)
+      if (previous === undefined || context < previous) index.set(key, context)
+    }
+  }
+  globalContextIndex = index
+  globalContextProviders = providers
+  return index
+}
+
+export const formatModelContextSource = (source) => MODEL_CONTEXT_SOURCE_LABELS[source] || ''
+
 export const resolveModelDisplayMetadata = (providers, providerId, model = {}) => {
-  const catalogModel = getModelMetadata(providers, providerId, model.id || model.model_id)
+  const modelId = model.id || model.model_id
+  const catalogModel = getModelMetadata(providers, providerId, modelId)
   const returnedInputModalities =
     model.input_modalities ||
     model.architecture?.input_modalities ||
@@ -21,14 +53,29 @@ export const resolveModelDisplayMetadata = (providers, providerId, model = {}) =
   const inputModalities = returnedInputModalities.length
     ? returnedInputModalities
     : catalogModel?.modalities?.input || []
-  const context = model.context_length || catalogModel?.limit?.context || null
+  const configuredContext = Number(model.context_length)
+  const hasConfiguredContext = Number.isFinite(configuredContext) && configuredContext > 0
+  const providerCatalogContext = catalogModel?.limit?.context
+  const globalCatalogContext = modelId
+    ? getGlobalContextIndex(providers)?.get(String(modelId).toLowerCase())
+    : null
+  const context = hasConfiguredContext
+    ? configuredContext
+    : providerCatalogContext || globalCatalogContext || null
+  const contextSource = hasConfiguredContext
+    ? model.context_length_source || 'configured'
+    : providerCatalogContext || globalCatalogContext
+      ? 'catalog'
+      : null
   const cost = normalizeRemotePrice(model.pricing) || catalogModel?.cost
 
   return {
-    matched: !!catalogModel,
+    matched: !!catalogModel || !!globalCatalogContext,
     inputModalities,
     context,
     contextLabel: formatModelTokenCount(context),
+    contextSource,
+    contextSourceLabel: formatModelContextSource(contextSource),
     isOneMillionContext: context >= 1_000_000 && context < 1_500_000,
     vision: inputModalities.includes('image'),
     price: cost

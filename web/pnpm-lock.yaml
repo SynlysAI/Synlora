@@ -32,8 +32,8 @@ importers:
         specifier: ^1.34.0
         version: 1.34.0(vue@3.5.47)
       '@opencode-ai/models':
-        specifier: 0.0.55
-        version: 0.0.55
+        specifier: 0.0.165
+        version: 0.0.165
       '@vscode/markdown-it-katex':
         specifier: ^1.1.2
         version: 1.1.2
@@ -576,8 +576,8 @@ packages:
     resolution: {integrity: sha512-/SaLcvlqGWdm0HSCWMgHu7cjJiQXfP8/mOY+6dUyV9flQz7sPBBZ+ed2zYtoukojPmxOaL7bm+d/G4GeWWoN7g==}
     engines: {node: '>= 10'}
 
-  '@opencode-ai/models@0.0.55':
-    resolution: {integrity: sha512-dJTGe3XMq0T/UYVmwjyWly4xsGuVbWaAqCMTTxjWYbLBuos6c+46SQjFnnXk+nzOkJu5guuGJl7gvW5q1Z0pGA==}
+  '@opencode-ai/models@0.0.165':
+    resolution: {integrity: sha512-l0imDCDooVfGibShwbyFSsZPSgHlQEKkIMjTmtNYPqcWEsULoAe3K335l71kRF3qkUvl4+kakWhtqQ2cuW2EXw==}
     engines: {node: '>=18'}
     peerDependencies:
       effect: 4.0.0-beta.83
@@ -2682,7 +2682,7 @@ snapshots:
       '@napi-rs/canvas-win32-x64-msvc': 1.0.8
     optional: true
 
-  '@opencode-ai/models@0.0.55': {}
+  '@opencode-ai/models@0.0.165': {}
 
   '@oxc-project/types@0.160.0': {}
 

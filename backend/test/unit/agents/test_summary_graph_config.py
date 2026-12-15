@@ -4,7 +4,6 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-
 from yuxi.agents.buildin.chatbot import graph as chatbot_graph
 from yuxi.agents.buildin.subagent import graph as subagent_graph
 from yuxi.agents.middlewares import summary as summary_module
@@ -116,6 +115,16 @@ def test_shared_summary_factory_uses_one_threshold(monkeypatch: pytest.MonkeyPat
         return object()
 
     monkeypatch.setattr(summary_module, "load_chat_model", load_model)
+    monkeypatch.setattr(
+        summary_module,
+        "resolve_context_limits",
+        lambda _spec, _threshold, _profile=None: SimpleNamespace(
+            context_window=1_000_000,
+            context_source="catalog",
+            summary_trigger_tokens=96 * 1024,
+            trigger_source="explicit",
+        ),
+    )
 
     def create_summary_middleware(**kwargs):
         captured.update(kwargs)
@@ -134,6 +143,7 @@ def test_shared_summary_factory_uses_one_threshold(monkeypatch: pytest.MonkeyPat
     assert captured["uid"] == "summary-uid"
     assert captured["trigger"] == ("tokens", 96 * 1024)
     assert captured["trim_tokens_to_summarize"] == 96 * 1024
+    assert captured["max_input_tokens"] == 1_000_000
     assert "l1_l2_trigger_ratio" not in captured
 
 

@@ -68,6 +68,27 @@ test('formatContextUsageTooltip: 生成规范的上下文使用提示文本', ()
 
   assert.equal(
     formatContextUsageTooltip({
+      usedTokens: 9630,
+      limitTokens: 799744,
+      contextTokens: 1_000_000,
+      ratio: 9630 / 799744
+    }),
+    '1.2% · 9.63K/1M 上下文，压缩阈值 800K'
+  )
+
+  assert.equal(
+    formatContextUsageTooltip({
+      usedTokens: 9630,
+      limitTokens: 100_000,
+      contextTokens: 100_000,
+      contextSource: 'default',
+      ratio: 9630 / 100_000
+    }),
+    '9.6% · 9.63K/100K 上下文已使用（按默认 100K 估算）'
+  )
+
+  assert.equal(
+    formatContextUsageTooltip({
       customTitle: '自定义提示'
     }),
     '自定义提示'
