@@ -199,6 +199,15 @@ async (page, screenshot = async () => {}) => {
   await composer.fill('横屏前输入的草稿')
   await page.setViewportSize({ width: 390, height: 844 })
   await assertComposerFits()
+  const greetingOffset = await page.locator('.chat-greeting-input h1').evaluate((heading) => {
+    const title = heading.getBoundingClientRect()
+    const content = heading.closest('.chat-main').getBoundingClientRect()
+    const dock = heading.closest('.chat-main').querySelector('.bottom').getBoundingClientRect()
+    return title.top + title.height / 2 - (content.top + dock.top) / 2
+  })
+  if (Math.abs(greetingOffset) > 8) {
+    throw new Error('手机欢迎语偏离正文中心：' + Math.round(greetingOffset) + 'px')
+  }
   await screenshot('phone-chat')
   const streamRequest = page.waitForRequest('**/api/agent/runs/' + runId + '/events?*')
   await page.getByRole('button', { name: '发送消息' }).click()

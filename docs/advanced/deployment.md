@@ -166,7 +166,19 @@ worker 的 Compose 健康检查通过 `python -m yuxi.services.worker_health` �
 
 ## 日常更新代码
 
-本节说明拉取新代码后，让变更在开发 Compose（`docker-compose.yml`）或生产 Compose（`docker-compose.prod.yml`）中生效的步骤。开发 Compose 把后端源码挂载进容器并热重载；生产 Compose 把代码打包在镜像里，需要重建镜像和容器。
+不涉及 schema 变更的日常更新用仓库入口脚本，环境必须显式给出：
+
+```bash
+./scripts/deploy.sh test            # 测试环境：拉取后热重载
+./scripts/deploy.sh prod            # 生产环境：拉取、重建镜像、重启 web
+./scripts/deploy.sh prod --web      # 只更新前端
+./scripts/deploy.sh prod --backend  # 只更新后端
+./scripts/deploy.sh prod --skip-pull  # 部署当前检出，不拉远端
+```
+
+脚本会先比对源码要求的 schema 版本与数据库记录，不一致就拒绝执行。下面两节是脚本实际执行的步骤，供排查时对照；schema 变更不走脚本，见「包含 schema 变更的更新」。
+
+开发 Compose 把后端源码挂载进容器并热重载；生产 Compose 把代码打包在镜像里，需要重建镜像和容器。
 
 先更新代码：
 

@@ -6,11 +6,11 @@ Synlora is a self-hostable agent workbench for research teams. It brings the res
 
 [SynlysAI](https://synlysai.xmuzc.com/) · [AI4MS Portal](https://ai4ms.xmuzc.com/) · [Quick start](docs/intro/quick-start.md) · [Docs](docs/intro/project-overview.md) · [GitHub](https://github.com/SynlysAI/Synlora) · [中文](README.md)
 
-[![Version](https://img.shields.io/badge/version-0.18.0.dev1-1f6feb.svg)](backend/package/pyproject.toml)
+[![Version](https://img.shields.io/badge/version-0.19.0.dev1-1f6feb.svg)](backend/package/pyproject.toml)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Docker](https://img.shields.io/badge/Docker-2496ED?style=flat&logo=docker&logoColor=ffffff)](docker-compose.yml)
 
-> Synlora is built on the open-source Yuxi project. The upstream copyright and MIT license are retained in LICENSE. [Upstream repository](https://github.com/xerrors/Yuxi) · [License](LICENSE)
+> Synlora is built on the open-source [Yuxi](https://github.com/xerrors/Yuxi) project and has its own brand and product direction. Technical identifiers such as Python package names, Compose service names, and environment variable prefixes stay in use until the overall rename. The [license file](LICENSE) retains the upstream copyright notice and full MIT license.
 
 ## What Synlora Can Do
 
@@ -379,6 +379,12 @@ Operational dashboards display request volumes, token usage, knowledge base retr
 ## Contributing
 
 Issues, documentation improvements, bug fixes, and new features are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for the development workflow and the [contribution guide](docs/develop-guides/contributing.md) for the full guidelines.
+
+Thanks to all contributors for supporting this project!
+
+<a href="https://github.com/SynlysAI/Synlora/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=SynlysAI/Synlora&max=100&columns=10" alt="Synlora contributors" />
+</a>
 
 ---
 
