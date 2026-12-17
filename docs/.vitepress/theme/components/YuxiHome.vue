@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { withBase } from 'vitepress'
 
-const GITHUB = 'https://github.com/xerrors/Yuxi'
+const GITHUB = 'https://github.com/SynlysAI/Synlora'
 const DEMO = 'https://www.bilibili.com/video/BV1erE26iEgv/'
 const OSS_ASSET_BASE = 'https://xerrors.oss-cn-shanghai.aliyuncs.com/github/yuxi/docs/home'
 const MASCOT_IMAGE = `${OSS_ASSET_BASE}/yuxi-mascot-cutout.png`
@@ -715,10 +715,8 @@ docker compose up --build -d</code></pre>
             rel="noreferrer"
           >
             <img
-              src="https://contrib.rocks/image?repo=xerrors/Yuxi&max=60&columns=12"
-              alt="Yuxi 贡献者头像墙"
-              width="812"
-              height="268"
+              src="https://contrib.rocks/image?repo=SynlysAI/Synlora&max=60&columns=12"
+              alt="Synlora 贡献者头像墙"
               loading="lazy"
             >
           </a>
@@ -726,7 +724,7 @@ docker compose up --build -d</code></pre>
           <div v-reveal class="yx-community__footer">
             <div>
             <h2>继续探索，也欢迎一起构建</h2>
-            <p>查看演示、提交 Issue，或从贡献指南开始参与 Yuxi。</p>
+            <p>查看演示、提交 Issue，或从贡献指南开始参与 Synlora。</p>
             </div>
             <div class="yx-community__actions">
               <a class="yx-button yx-button--primary" :href="DEMO" target="_blank" rel="noreferrer">观看演示</a>
@@ -1551,8 +1549,10 @@ docker compose up --build -d</code></pre>
 }
 
 .yx-contributors img {
-  width: 100%;
+  width: auto;
+  max-width: 100%;
   height: auto;
+  margin: 0 auto;
   display: block;
 }
 
