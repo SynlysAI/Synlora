@@ -86,7 +86,12 @@
         }"
       >
         <!-- Main Chat Area -->
-        <div class="chat-main" ref="chatMainRef" :inert="isCompact && !!sideActive">
+        <!-- 审批/提问弹窗位于 chat-main 内，移动端侧栏打开时也必须保持可交互。 -->
+        <div
+          class="chat-main"
+          ref="chatMainRef"
+          :inert="isCompact && !!sideActive && !currentApprovalModalVisible"
+        >
           <div class="chat-box">
             <div v-if="isNewConversation && isPhone" class="chat-greeting-input">
               <h1>{{ randomGreeting }}</h1>
@@ -1179,7 +1184,10 @@ watch(sideActive, (activePanel, previousPanel) => {
       const panel = activePanel === 'file' ? panelWrapperRef.value : statePanelRef.value
       panel?.querySelector('[data-panel-close]')?.focus({ preventScroll: true })
     } else {
-      panelTrigger?.focus({ preventScroll: true })
+      // 审批/提问弹窗出现时由弹窗接管焦点，不把焦点还给侧栏触发按钮。
+      if (!currentApprovalModalVisible.value) {
+        panelTrigger?.focus({ preventScroll: true })
+      }
       panelTrigger = null
     }
   })
@@ -1285,6 +1293,7 @@ const setPanelRatioForViewMode = () => {
 }
 
 const showFilePanel = (mode = 'tree') => {
+  if (sidePanelBlockedByApproval.value) return
   isFilePanelOpen.value = true
   statePanelOpen.value = false
   agentPanelViewMode.value =
@@ -1293,6 +1302,7 @@ const showFilePanel = (mode = 'tree') => {
 }
 
 const showFileTreePanel = () => {
+  if (sidePanelBlockedByApproval.value) return
   isFilePanelOpen.value = true
   statePanelOpen.value = false
   agentPanelActiveSectionKey.value = FILE_TREE_SECTION.key
@@ -1987,6 +1997,7 @@ const currentSubagentOptionBySlug = computed(() => {
 
 const openSubagentThread = (run) => {
   if (!run?.child_thread_id) return
+  if (sidePanelBlockedByApproval.value) return
   const threadId = String(run.child_thread_id)
   const key = `subagent:${run.run_id || threadId}`
   const section = {
@@ -2008,6 +2019,7 @@ const openSubagentThread = (run) => {
 provide('openSubagentThread', openSubagentThread)
 
 const toggleMessageDebugPanel = () => {
+  if (sidePanelBlockedByApproval.value) return
   if (isFilePanelOpen.value && agentPanelActiveSectionKey.value === MESSAGE_DEBUG_SECTION.key) {
     closeFilePanel()
     return
@@ -2130,6 +2142,9 @@ const currentApprovalQuestions = computed(() =>
 )
 const currentToolApprovalVisible = computed(
   () => currentApprovalModalVisible.value && approvalState.kind === 'tool_approval'
+)
+const sidePanelBlockedByApproval = computed(
+  () => isCompact.value && currentApprovalModalVisible.value
 )
 
 const shouldSuppressRefsForApproval = () =>
@@ -3804,6 +3819,7 @@ const handleAgentStateRefresh = async (threadId = null) => {
 }
 
 const toggleStatePanel = async () => {
+  if (sidePanelBlockedByApproval.value) return
   const nextOpen = !statePanelOpen.value
   if (isCompact.value && nextOpen) closeFilePanel()
   statePanelOpen.value = nextOpen
@@ -4002,6 +4018,13 @@ watch(showFileEntry, (visible) => {
   if (!visible && isFilePanelOpen.value) {
     closeFilePanel()
   }
+})
+
+// 审批/提问是阻塞操作；移动端侧栏会遮住 chat-main 内的弹窗，出现时先收起并禁止重开。
+watch([currentApprovalModalVisible, isCompact], ([visible, compact]) => {
+  if (!visible || !compact) return
+  statePanelOpen.value = false
+  closeFilePanel()
 })
 
 watch(
