@@ -1,5 +1,6 @@
 """Plane 科研自动化判定智能体（零内置能力，只读工具由 Plane grant 运行时注入）。"""
 
+from yuxi.agents.manifest import parse_agent_manifest
 from yuxi.agents.presets import AgentPreset
 
 # 人设 v2：只定义角色、纪律与置信度口径；任务问题、分事件判定准则与输出 schema 由 Plane 在每条消息中给出。
@@ -69,4 +70,15 @@ PRESET = AgentPreset(
         "subagents": [],
     },
     superseded_system_prompts=PREVIOUS_SYSTEM_PROMPTS,
+    manifest=parse_agent_manifest(
+        {
+            "schema": "synlora-agent-manifest.v1",
+            "surfaces": ["schedule"],
+            "task": {
+                "roles": ["research_alert.action_match"],
+                "requires_tools": ["research.read"],
+                "result_kind": "findings",
+            },
+        }
+    ),
 )

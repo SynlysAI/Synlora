@@ -825,7 +825,7 @@ def test_system_mcp_must_bind_the_signed_grant_and_exact_research_endpoint():
     """SYSTEM 只接受同一 grant、目标工作区与只读科研 MCP 入口。"""
     context = _context(
         subject={"plane_user_id": "p1", "scope_kind": "SYSTEM_AUTOMATION"},
-        policy={"allowed_tools": ["list_research_node_tasks"]},
+        policy={"policy_id": "automation:research_alert.action_match", "allowed_tools": ["list_research_node_tasks"]},
     )
     mcp = PlaneMcpRuntime(
         url="http://plane.test/api/research/workspaces/ws-slug/agent-access/mcp/",
@@ -838,13 +838,31 @@ def test_system_mcp_must_bind_the_signed_grant_and_exact_research_endpoint():
             context_service.validate_plane_mcp_scope(mcp.model_copy(update=update), context)
 
     from yuxi.services.plane_auth_service import system_plane_identity
+    from yuxi.storage.postgres.models_business import Agent
 
-    kwargs = {"agent_slug": "plane-alert-judge", "context_token": "scope", "mcp_token": "scope", "plane_mcp": mcp}
+    trusted = {
+        "slug": "plane-alert-judge",
+        "backend_id": "ChatbotAgent",
+        "is_subagent": False,
+        "created_by": None,
+        "config_json": {"context": {}},
+    }
+    agent = Agent(**trusted)
     scoped_uid = f"plane:{system_plane_identity('ws-1', 'p1')}"
-    context_service.validate_system_runtime(context, uid=scoped_uid, **kwargs)
+    context_service.validate_system_agent(context, uid=scoped_uid, agent=agent)
     for uid in ("plane:p1", f"plane:{system_plane_identity('ws-other', 'p1')}"):
         with pytest.raises(ResearchContextError):
-            context_service.validate_system_runtime(context, uid=uid, **kwargs)
+            context_service.validate_system_agent(context, uid=uid, agent=agent)
+    for changes in (
+        {"backend_id": "SubAgentBackend"},
+        {"created_by": "member"},
+        {"is_subagent": True},
+        {"config_json": {"context": {"tools": ["ask_user_question"]}}},
+    ):
+        with pytest.raises(ResearchContextError):
+            context_service.validate_system_agent(context, uid=scoped_uid, agent=Agent(**{**trusted, **changes}))
+    with pytest.raises(ResearchContextError):
+        context_service.validate_system_agent(context, uid=scoped_uid, agent=None)
 
 
 def test_plane_metadata_scope_validation():

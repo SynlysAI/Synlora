@@ -19,6 +19,11 @@ from yuxi.agents.backends.paths import runtime_workdir_path
 from yuxi.agents.buildin import get_agent_backend
 from yuxi.agents.context import BaseContext, prepare_agent_runtime_context
 from yuxi.repositories.agent_repository import AgentRepository
+from yuxi.services.plane_context_service import (
+    ResearchContextMetadata,
+    system_automation_context,
+    validate_system_agent,
+)
 from yuxi.services.skills.personal import PERSONAL_SKILL_SOURCE_TYPE
 from yuxi.services.workdir_service import AuthorizedWorkdir
 from yuxi.storage.postgres.models_business import AgentRun, User
@@ -145,10 +150,20 @@ async def prepare_run_execution(
     )
     if agent_item is None:
         raise ValueError("智能体不存在或无权限访问")
+    plane_runtime = (getattr(run, "origin_metadata", None) or {}).get("plane") or None
+    if (system_context := system_automation_context(plane_runtime)) is not None:
+        # 入队后配置仍可能变化，以真正执行的记录为准。
+        validate_system_agent(ResearchContextMetadata.model_validate(system_context), uid=user.uid, agent=agent_item)
     backend = get_agent_backend(agent_item.backend_id)
 
     context = backend.context_schema()
     configured = (agent_item.config_json or {}).get("context") or {}
+    if system_context is not None:
+        # 清单的无人值守约束把省略能力解释为空，不能继承 ChatbotContext 的交互式默认值。
+        configured = {
+            **configured,
+            **{name: [] for name in type(context).get_resource_fields()},
+        }
     configurable_fields = {item.name for item in fields(context) if item.metadata.get("configurable", True)}
     context.update_config(configured)
     payload = run.input_payload
@@ -170,7 +185,6 @@ async def prepare_run_execution(
         context.tool_approval_mode = payload["tool_approval_mode"]
     # Plane 兼容层运行时数据（research/page 上下文与 MCP 描述）：
     # 非 schema 可配置字段，仅本次执行可见，不进入 manifest
-    plane_runtime = dict(getattr(run, "origin_metadata", None) or {}).get("plane") or None
     if plane_runtime:
         context.plane_runtime = plane_runtime
     elif run.run_type != "subagent":

@@ -374,21 +374,23 @@ class PlaneSessionCompatService:
                 if plane_meta_store.get("plane_mcp")
                 else None
             )
-            validate_system_runtime(
+            await validate_system_runtime(
                 effective_context,
-                uid=user.uid,
+                db=self.db,
+                user=user,
                 agent_slug=conversation.agent_id,
                 context_token=context_token,
                 mcp_token=mcp_token,
                 plane_mcp=effective_mcp,
             )
             if effective_mcp is not None:
-                try:
-                    validate_plane_mcp_scope(effective_mcp, effective_context)
-                except ResearchContextError as exc:
-                    raise HTTPException(exc.status_code, exc.message)
-                if not mcp_token:
-                    raise HTTPException(401, "缺少 Plane MCP 令牌")
+                if not effective_context.is_system_automation:
+                    try:
+                        validate_plane_mcp_scope(effective_mcp, effective_context)
+                    except ResearchContextError as exc:
+                        raise HTTPException(exc.status_code, exc.message) from exc
+                    if not mcp_token:
+                        raise HTTPException(401, "缺少 Plane MCP 令牌")
                 await store_plane_mcp_token(thread_id, mcp_token)
             if plane_meta is not None:
                 try:

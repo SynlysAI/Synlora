@@ -1,9 +1,12 @@
 """预置角色定义；每个模块导出一个 PRESET。"""
 
 from dataclasses import dataclass, field
+from functools import cache
 from importlib import import_module
 from pathlib import Path
 from typing import Any
+
+from yuxi.agents.manifest import AgentManifest, validate_headless_agent
 
 
 @dataclass(frozen=True)
@@ -18,20 +21,12 @@ class AgentPreset:
     # Shipped earlier and now replaced. A persisted agent whose system_prompt still equals one of
     # these is upgraded on the next ensure_preset; administrator edits are left untouched.
     superseded_system_prompts: tuple[str, ...] = ()
+    manifest: AgentManifest | None = None
 
 
-# Plane 自动化 preset 只能使用 grant 运行时注入的只读工具；任何内置能力都会让无人应答的
-# 自动化 run 进入 interrupted，或在 Plane 治理之外产生副作用。
-AUTOMATION_PRESET_PACKAGE = "plane_automation"
-
-
-def _validate_automation_preset(module_name: str, preset: AgentPreset) -> None:
-    """拒绝带内置能力的 Plane 自动化 preset。"""
-    if not module_name.startswith(f"{AUTOMATION_PRESET_PACKAGE}."):
-        return
-    capabilities = {key: preset.context.get(key) for key in ("tools", "skills", "subagents") if preset.context.get(key)}
-    if preset.backend_id != "ChatbotAgent" or capabilities:
-        raise ValueError(f"Plane 自动化预置 Agent 不得配置内置能力或非 Chatbot 后端: {preset.slug} {capabilities}")
+def get_agent_preset(slug: str) -> AgentPreset | None:
+    """按 slug 读取代码拥有的预置定义。"""
+    return _presets_by_slug().get(slug)
 
 
 def discover_agent_presets() -> list[AgentPreset]:
@@ -46,8 +41,15 @@ def discover_agent_presets() -> list[AgentPreset]:
         preset = module.PRESET
         if not isinstance(preset, AgentPreset):
             raise TypeError(f"{module.__name__}.PRESET 必须是 AgentPreset")
-        _validate_automation_preset(module_name, preset)
+        if preset.manifest is not None and "schedule" in preset.manifest.surfaces:
+            validate_headless_agent(backend_id=preset.backend_id, context=preset.context)
         if preset.slug in presets:
             raise ValueError(f"重复的预置 Agent slug: {preset.slug}")
         presets[preset.slug] = preset
     return list(presets.values())
+
+
+@cache
+def _presets_by_slug() -> dict[str, AgentPreset]:
+    """缓存代码定义；实际 Agent 配置和共享权限仍从数据库读取。"""
+    return {preset.slug: preset for preset in discover_agent_presets()}

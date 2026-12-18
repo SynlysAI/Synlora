@@ -61,7 +61,10 @@ PLANE_FIXTURE_CONTEXT = {
         "chain_node_id": "f5876e27-0f39-4afd-bca7-344b79271210",
     },
     "subject": {"scope_kind": "SYSTEM_AUTOMATION", "plane_user_id": "c5e3c848-aae9-4b58-ad84-5a673fac41e2"},
-    "policy": {"allowed_tools": ["list_research_node_tasks"]},
+    "policy": {
+        "policy_id": "automation:research_alert.action_match",
+        "allowed_tools": ["list_research_node_tasks"],
+    },
 }
 PLANE_DATA_CONTEXT = {
     "schema_version": "plane-agent-context.v3",

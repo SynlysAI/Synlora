@@ -6,6 +6,15 @@
 
 ## v0.21.0.dev2
 
+### 功能
+
+- 智能体清单：`GET /api/agent` 为每个可见智能体返回 `manifest`，声明对话或后台任务入口、所需的只读工具档位和预置任务角色。预置 `plane-alert-judge` 发布 `research_alert.action_match` 角色；自建智能体目前只能声明对话入口，`config_json.manifest` 中的后台任务声明在保存时返回 422，存量声明按对话入口发布。预置 `slug` 由代码保留，自建智能体使用预置 `slug` 时改用其他 `slug`。
+- 科研后台授权按清单角色匹配：`SYSTEM_AUTOMATION` 会话在创建、提交和 worker 准备执行时，要求实际智能体是声明了 grant 对应角色的可信预置，且配置满足无人值守约束（`ChatbotAgent` 主智能体，工具、技能、预加载技能、子智能体、MCP、知识库为空或缺省）。跨工作区、同名自建记录和让预置不再满足约束的配置都会被拒绝；worker 校验失败时 run 以 `failed` 收尾，`error_type` 为 `manifest_persist_failed`。
+
+### 边界
+
+- 任务输入输出、判定 JSON 和只读工具装配不变。本版不包含 Agent Dock 的目录发现、定时任务绑定和自建后台任务，决策见 [发布 Plane 可发现的智能体清单](./decisions/implemented/2026-12-18-plane-agent-manifest.md)。
+
 ### 修复
 
 - 统一模型上下文窗口解析：模型配置 `context_length` > models.dev 供应商目录 > LangChain profile > 全局目录 > 100K。自动压缩阈值、Token 用量快照、overflow 裁剪、模型列表和状态面板使用同一结果；自定义供应商模型（如 GLM 5.4）留空时按目录值生效，不再显示“--”或空圆环。模型列表与配置弹窗显示生效上下文及来源，旧线程刷新时按同一 Run 的 manifest 补齐缺失字段。

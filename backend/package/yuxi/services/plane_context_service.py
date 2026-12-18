@@ -9,7 +9,11 @@ from urllib.parse import quote, urlsplit, urlunsplit
 
 import httpx
 from pydantic import BaseModel, Field
+from sqlalchemy.ext.asyncio import AsyncSession
+from yuxi.agents.manifest import AgentManifestError, validate_headless_agent
+from yuxi.repositories.agent_repository import AgentRepository, trusted_preset_manifest
 from yuxi.services.plane_auth_service import plane_config, system_plane_identity
+from yuxi.storage.postgres.models_business import Agent, User
 from yuxi.utils.logging_config import logger
 
 SYSTEM_SCOPE = "SYSTEM_AUTOMATION"
@@ -203,35 +207,54 @@ def validate_plane_mcp_scope(plane_mcp: PlaneMcpRuntime, context: ResearchContex
         raise ResearchContextError(403, "Plane MCP 工具超出上下文授权范围")
 
 
-def validate_system_runtime(
+async def validate_system_runtime(
     context: ResearchContextMetadata,
     *,
-    uid: str,
+    db: AsyncSession,
+    user: User,
     agent_slug: str,
     context_token: str,
     mcp_token: str,
     plane_mcp: PlaneMcpRuntime | None,
 ) -> None:
-    """系统判定只接受系统委托用户、判定预设和同一份短期凭证。"""
+    """准入时校验实际可访问的智能体与同一份短期凭证。"""
     if not context.is_system_automation:
         return
-    plane_user_id = (context.subject or {}).get("plane_user_id")
-    workspace_id, _ = context.target_workspace()
-    if (
-        not workspace_id
-        or not plane_user_id
-        or uid != f"plane:{system_plane_identity(workspace_id, plane_user_id)}"
-        or agent_slug != "plane-alert-judge"
-    ):
-        raise ResearchContextError(403, "科研系统授权与委托用户或判定预设不匹配")
     if (
         plane_mcp is None
+        or not context_token
         or not mcp_token
         or not context_token.isascii()
         or not mcp_token.isascii()
         or not compare_digest(context_token, mcp_token)
     ):
         raise ResearchContextError(403, "科研系统 MCP 必须使用同一上下文凭证")
+    validate_plane_mcp_scope(plane_mcp, context)
+    agent = await AgentRepository(db).get_visible_by_slug(slug=agent_slug, user=user) if agent_slug else None
+    validate_system_agent(context, uid=user.uid, agent=agent)
+
+
+def validate_system_agent(context: ResearchContextMetadata, *, uid: str, agent: Agent | None) -> None:
+    """校验同一工作区的委托身份，以及当前记录的预置角色和只读配置。"""
+    plane_user_id = (context.subject or {}).get("plane_user_id")
+    workspace_id, _ = context.target_workspace()
+    if not workspace_id or not plane_user_id or uid != f"plane:{system_plane_identity(workspace_id, plane_user_id)}":
+        raise ResearchContextError(403, "科研系统授权与委托用户不匹配")
+
+    manifest = trusted_preset_manifest(agent) if agent is not None else None
+    task = manifest.task if manifest is not None and "schedule" in manifest.surfaces else None
+    policy_id = (context.policy or {}).get("policy_id")
+    if (
+        task is None
+        or task.requires_tools != ["research.read"]
+        or policy_id not in [f"automation:{role}" for role in task.roles]
+    ):
+        raise ResearchContextError(403, "科研系统授权与可信预置角色不匹配")
+
+    try:
+        validate_headless_agent(backend_id=agent.backend_id, context=(agent.config_json or {}).get("context", {}))
+    except AgentManifestError as exc:
+        raise ResearchContextError(403, str(exc)) from exc
 
 
 def validate_plane_metadata_scope(plane_meta: dict[str, Any], context: ResearchContextMetadata) -> None:

@@ -125,27 +125,24 @@ def test_duplicate_preset_slug_is_rejected(tmp_path, monkeypatch):
 @pytest.mark.parametrize(
     ("context", "backend_id", "message"),
     [
-        ({"tools": ["ask_user_question"]}, "ChatbotAgent", "不得配置内置能力"),
-        ({"skills": ["deep-research"]}, "ChatbotAgent", "不得配置内置能力"),
-        ({"subagents": ["general-purpose"]}, "ChatbotAgent", "不得配置内置能力"),
-        ({}, "SubAgentBackend", "非 Chatbot 后端"),
+        ({"tools": ["ask_user_question"]}, "ChatbotAgent", "tools"),
+        ({"skills": ["deep-research"]}, "ChatbotAgent", "skills"),
+        ({"subagents": ["general-purpose"]}, "ChatbotAgent", "subagents"),
+        ({}, "SubAgentBackend", "ChatbotAgent"),
     ],
 )
 def test_plane_automation_preset_rejects_builtin_capabilities(tmp_path, monkeypatch, context, backend_id, message):
-    """Plane 自动化包下的 preset 不得带提问、技能、子智能体或非 Chatbot 后端。"""
-    package = tmp_path / "plane_automation"
-    package.mkdir()
-    (package / "__init__.py").write_text("")
-    (package / "test_bad_automation.py").write_text(
+    """声明无人值守的预置无论位于哪个目录，都不能自带额外能力。"""
+    (tmp_path / "test_bad_automation.py").write_text(
+        "from yuxi.agents.manifest import parse_agent_manifest\n"
         "from yuxi.agents.presets import AgentPreset\n"
+        "manifest = parse_agent_manifest({'schema': 'synlora-agent-manifest.v1',"
+        " 'surfaces': ['schedule'], 'task': {'requires_tools': ['research.read']}})\n"
         f"PRESET = AgentPreset(slug='bad-automation', name='坏定义', description='测试',"
-        f" backend_id={backend_id!r}, context={context!r})\n"
+        f" backend_id={backend_id!r}, context={context!r}, manifest=manifest)\n"
     )
     monkeypatch.setattr(presets, "__file__", str(tmp_path / "__init__.py"))
     monkeypatch.setattr(presets, "__path__", [str(tmp_path)])
-    # 真实 plane_automation 包可能已被导入并指向仓库目录；先移除让发现走临时路径
-    for name in [name for name in sys.modules if name.startswith("yuxi.agents.presets.plane_automation")]:
-        del sys.modules[name]
     invalidate_caches()
     with pytest.raises(ValueError, match=message):
         presets.discover_agent_presets()
