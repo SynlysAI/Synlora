@@ -170,7 +170,9 @@ async def test_manifest_directory_applies_agent_visibility_and_shows_preset_role
 
 async def test_directory_marks_preset_and_custom_origins(integration):
     """目录条目带来源：启动登记的预置是 preset，自建是 custom。"""
-    await integration.client.post("/api/agent", headers=integration.admin, json=agent_payload("origin-probe", {"schema": SCHEMA}))
+    await integration.client.post(
+        "/api/agent", headers=integration.admin, json=agent_payload("origin-probe", {"schema": SCHEMA})
+    )
 
     directory = (await integration.client.get("/api/agent", headers=integration.admin)).json()["agents"]
 
@@ -178,6 +180,48 @@ async def test_directory_marks_preset_and_custom_origins(integration):
     assert origins["default-chatbot"] == "preset"
     assert origins[JUDGE] == "preset"
     assert origins["origin-probe"] == "custom"
+
+
+async def test_system_delegation_reads_the_directory_but_nothing_else(integration):
+    """系统委托身份能读目录（供 Plane 按角色匹配），其余 Agent 接口仍拒绝它。"""
+    created = await integration.client.post(
+        "/api/agent", headers=integration.admin, json=agent_payload("system-private-probe", {"schema": SCHEMA})
+    )
+    assert created.status_code == 200, created.text
+    async with integration.db() as db:
+        system = (
+            await db.scalars(select(User).where(User.uid == f"plane:{system_plane_identity(WORKSPACE, PLANE_USER)}"))
+        ).one()
+    token = issue_plane_delegated_token(
+        system, plane_user_id=PLANE_USER, plane_workspace_id=WORKSPACE, account_link_id="manifest-fixture"
+    )
+    headers = {"Authorization": f"Bearer {token}"}
+
+    listed = await integration.client.get("/api/agent", headers=headers)
+    assert listed.status_code == 200, listed.text
+    items = {item["slug"]: item for item in listed.json()["agents"]}
+    # 系统身份按普通共享范围过滤：能看到全局共享的预置，看不到管理员私有的自建智能体。
+    assert items[JUDGE]["manifest"]["task"]["roles"] == [ROLE]
+    assert items[JUDGE]["manifest"]["surfaces"] == ["schedule"]
+    assert "system-private-probe" not in items
+    assert items[JUDGE]["origin"] == "preset"
+    # 目录条目里不该有配置正文和可编辑标记。
+    assert "config_json" not in items[JUDGE] or "system_prompt" not in (items[JUDGE].get("config_json") or {})
+
+    # 同一个身份在其余 Agent 接口上仍是 403：放行只覆盖目录读取。
+    for method, request, path in (
+        ("get", "get", "/api/agent/default"),
+        ("get", "get", f"/api/agent/{JUDGE}"),
+        ("post", "post", "/api/agent"),
+        ("put", "put", "/api/agent/some-slug"),
+    ):
+        response = await getattr(integration.client, request)(
+            path, headers=headers, **({"json": {}} if method != "get" else {})
+        )
+        assert response.status_code == 403, f"{method.upper()} {path} -> {response.status_code} {response.text}"
+
+    anonymous = await integration.client.get("/api/agent")
+    assert anonymous.status_code == 401
 
 
 async def test_directory_stops_publishing_a_preset_that_is_no_longer_headless(integration):

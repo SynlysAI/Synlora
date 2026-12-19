@@ -39,7 +39,13 @@ from yuxi.services.agent_request_service import RunOrigin, AgentRequestInput, su
 from yuxi.storage.postgres.manager import pg_manager
 from yuxi.storage.postgres.models_business import User
 
-from server.utils.auth_middleware import get_admin_user, get_db, get_required_user, get_superadmin_user
+from server.utils.auth_middleware import (
+    get_admin_user,
+    get_db,
+    get_required_directory_user,
+    get_required_user,
+    get_superadmin_user,
+)
 
 agent_router = APIRouter(prefix="/agent", tags=["agent"])
 
@@ -160,9 +166,10 @@ async def get_agent_backend_detail(
 @agent_router.get("")
 async def list_agents(
     include_subagents: bool = Query(False),
-    current_user: User = Depends(get_required_user),
+    current_user: User = Depends(get_required_directory_user),
     db: AsyncSession = Depends(get_db),
 ):
+    """列出可见主智能体；Plane 系统委托身份也可读取目录，用于按清单角色匹配。"""
     repo = AgentRepository(db)
     await repo.ensure_default_agent()
     items = await repo.list_visible(user=current_user, include_subagent_definitions=include_subagents)

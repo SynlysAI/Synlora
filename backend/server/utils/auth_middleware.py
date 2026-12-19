@@ -62,6 +62,33 @@ async def get_plane_runtime_user(authorization: str | None = Header(None), db: A
     return await _resolve_current_user(authorization, db, allow_system=True)
 
 
+def is_plane_system_identity(user: User | None) -> bool:
+    """判断是否为 Plane 系统委托身份（按工作区隔离的保留标识）。"""
+    return bool(user is not None and user.uid.startswith(f"plane:{SYSTEM_PLANE_IDENTITY_PREFIX}"))
+
+
+async def get_plane_directory_user(
+    authorization: str | None = Header(None), db: AsyncSession = Depends(get_db)
+) -> User | None:
+    """供智能体目录读取：普通用户与 Plane 系统委托身份都可读，其余规则不变。
+
+    Plane 按清单角色匹配内置自动化的候选前，用系统委托身份读目录。可见性仍由目录接口的
+    共享范围过滤决定，系统身份不因此获得任何管理或写入权限。
+    """
+    return await _resolve_current_user(authorization, db, allow_system=True)
+
+
+async def get_required_directory_user(user: User | None = Depends(get_plane_directory_user)):
+    """目录接口的必需身份：未登录 401；系统委托身份无部门是正常的，不拒绝。"""
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="请登录后再访问",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return user
+
+
 async def _resolve_current_user(authorization: str | None, db: AsyncSession, *, allow_system: bool):
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
