@@ -47,13 +47,21 @@ def test_preset_discovery_includes_shipping_roles():
     assert found["plane-alert-judge"].context["subagents"] == []
     judge = found["plane-alert-judge"]
     assert "不向用户提问" in judge.context["system_prompt"]
-    # 人设 v2：置信度口径与证据纪律随版本发布；旧版人设登记在 superseded 列表供已落库预置升级。
+    # 人设 v4：置信度口径、证据纪律、结果信封及顶层字段清单随版本发布；
+    # 旧版人设登记在 superseded 列表供已落库预置升级。
     assert "置信度不得高于 0.6" in judge.context["system_prompt"]
-    assert "逐字复制任务给出的 evidence_ref" in judge.context["system_prompt"]
-    assert len(judge.superseded_system_prompts) == 3
+    assert "plane-agent-result.v1" in judge.context["system_prompt"]
+    assert "findings 恰好一条" in judge.context["system_prompt"]
+    assert "顶层字段恰好是 schema、task、run_id、summary、findings 五个" in judge.context["system_prompt"]
+    assert len(judge.superseded_system_prompts) == 5
     assert all(prompt != judge.context["system_prompt"] for prompt in judge.superseded_system_prompts)
-    assert len(set(judge.superseded_system_prompts)) == 3
-    assert "判定语言使用中文，引用保留原始标识。" in judge.superseded_system_prompts[0]
+    assert len(set(judge.superseded_system_prompts)) == 5
+    # 第 1 条是 v3（实例验收时被模型加顶层字段的那版），最后两条是更早的版本。
+    assert "结果种类为 findings" in judge.superseded_system_prompts[0]
+    assert "顶层字段恰好是" not in judge.superseded_system_prompts[0]
+    assert "输出 JSON 契约由调用方在每条消息中给出" in judge.superseded_system_prompts[1]
+    assert "判定语言使用中文，标识保留原文。" in judge.superseded_system_prompts[1]
+    assert "判定语言使用中文，引用保留原始标识。" in judge.superseded_system_prompts[4]
     assert all(not preset.superseded_system_prompts for slug, preset in found.items() if slug != "plane-alert-judge")
     analyst = found["plane-data-analyst"]
     assert analyst.backend_id == "ChatbotAgent"

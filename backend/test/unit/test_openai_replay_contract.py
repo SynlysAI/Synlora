@@ -66,14 +66,14 @@ def _plane_body(marker: str, tool_names: list[str]) -> dict:
 
 
 def test_replay_enforces_plane_judge_zero_capability_and_streams_judgement():
-    """JUDGE 剧本拒绝提问/子智能体工具，合法请求返回固定判定 JSON。"""
+    """JUDGE 剧本拒绝提问/子智能体工具，合法请求返回固定的 plane-agent-result.v1 信封。"""
     assert validate_request("Bearer ci-replay-key", _plane_body("PLANE_AUTOMATION_E2E", ["ask_user_question"])) == (
         "plane_judge_tool_policy_violation"
     )
     assert validate_request("Bearer ci-replay-key", _plane_body("PLANE_AUTOMATION_E2E", ["read_file"])) is None
     payloads = replay._stream_payloads("deterministic-chat", [{"role": "user", "content": "PLANE_AUTOMATION_E2E"}])
     content = payloads[0]["choices"][0]["delta"]["content"]
-    assert json.loads(content)["evidence_refs"] == [{"kind": "task", "id": "task-e2e-1"}]
+    assert json.loads(content)["findings"][0]["evidence_refs"] == ["task:task-e2e-1"]
     assert payloads[-1]["choices"][0]["finish_reason"] == "stop"
 
 
