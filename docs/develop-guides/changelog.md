@@ -9,6 +9,7 @@
 ### 功能
 
 - 智能体清单：`GET /api/agent` 为每个可见智能体返回 `manifest`，声明对话或后台任务入口、所需的只读工具档位和预置任务角色。预置 `plane-alert-judge` 发布 `research_alert.action_match` 角色；自建智能体目前只能声明对话入口，`config_json.manifest` 中的后台任务声明在保存时返回 422，存量声明按对话入口发布。预置 `slug` 由代码保留，自建智能体使用预置 `slug` 时改用其他 `slug`。
+- 智能体目录带来源：`GET /api/agent` 的每个条目新增 `origin`，启动登记且未被改配的预置是 `preset`，自建（含同名自建记录）是 `custom`，供 Plane 的 Agent Dock 标出来源。
 - 科研后台授权按清单角色匹配：`SYSTEM_AUTOMATION` 会话在创建、提交和 worker 准备执行时，要求实际智能体是声明了 grant 对应角色的可信预置，且配置满足无人值守约束（`ChatbotAgent` 主智能体，工具、技能、预加载技能、子智能体、MCP、知识库为空或缺省）。跨工作区、同名自建记录和让预置不再满足约束的配置都会被拒绝；worker 校验失败时 run 以 `failed` 收尾，`error_type` 为 `manifest_persist_failed`。
 
 ### 边界

@@ -49,5 +49,5 @@ worker 不向 Plane 再次回验 grant。grant 的有效期、撤销状态、工
 - 真实 Synlora API、PostgreSQL、worker 和确定性 replay 的科研自动化回放：3 passed；Plane 与模型为替身。回放保留原科研预警 JSON，并验证实际工具集只有授权只读工具。
 - 文档 VitePress 构建：通过；构建仅报告既有 bundle size warning。
 - 2026-12-19 测试环境联调：真实 Plane（11.86.0，仍按固定 slug 调用）加真实模型，升级前后各跑一轮观察模式的动作匹配判定，均为 `completed`，输入相同、输出结构一致；普通成员读到的目录里 `plane-alert-judge` 发布 `research_alert.action_match` 角色，其余主智能体为默认的 `chat`。记录在 Plane 仓库 `docs/evidence/research-automation/agent-manifest-p1-joint-validation-2026-12-19.md`。
-- 已知缺口：系统委托身份读取 `GET /api/agent` 仍被认证中间件拒绝（403「科研系统委托仅限判定会话」），Plane 按角色匹配前的目录读取需要在 P3 之前另行放行；目录条目还没有 `origin` 字段，Plane 的来源标识依赖它。
+- 已知缺口：系统委托身份读取 `GET /api/agent` 仍被认证中间件拒绝（403「科研系统委托仅限判定会话」），Plane 按角色匹配前的目录读取需要在 P3 之前另行放行。
 - 未验证：生产环境的升级检查。未实现：P2 Agent Dock、通用任务信封、定时绑定和自建 schedule。

@@ -168,6 +168,18 @@ async def test_manifest_directory_applies_agent_visibility_and_shows_preset_role
     assert all(item["manifest"] == {"schema": SCHEMA, "surfaces": []} for item in subagents)
 
 
+async def test_directory_marks_preset_and_custom_origins(integration):
+    """目录条目带来源：启动登记的预置是 preset，自建是 custom。"""
+    await integration.client.post("/api/agent", headers=integration.admin, json=agent_payload("origin-probe", {"schema": SCHEMA}))
+
+    directory = (await integration.client.get("/api/agent", headers=integration.admin)).json()["agents"]
+
+    origins = {item["slug"]: item["origin"] for item in directory}
+    assert origins["default-chatbot"] == "preset"
+    assert origins[JUDGE] == "preset"
+    assert origins["origin-probe"] == "custom"
+
+
 async def test_directory_stops_publishing_a_preset_that_is_no_longer_headless(integration):
     # 模拟部署前由后台写入的能力漂移；当前保存边界会拒绝这种配置。
     async with integration.db() as db:

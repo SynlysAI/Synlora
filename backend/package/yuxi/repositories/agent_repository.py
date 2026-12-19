@@ -81,6 +81,22 @@ def trusted_preset_manifest(agent: Agent) -> AgentManifest | None:
     return preset.manifest
 
 
+def agent_origin(agent: Agent) -> Literal["preset", "custom"]:
+    """返回目录条目的来源：启动登记且未被改配的预置记录是 preset，其余记录是 custom。
+
+    Args:
+        agent: 目录中的一条智能体记录。
+
+    Returns:
+        ``preset`` 或 ``custom``。判定与预置任务角色的来源一致：slug 是已登记的预置、创建者为空、
+        后端与预置相同；同名自建记录和换过后端的记录都算自建。
+    """
+    preset = get_agent_preset(agent.slug)
+    if preset is not None and agent.created_by is None and agent.backend_id == preset.backend_id:
+        return "preset"
+    return "custom"
+
+
 def _shipped_manifest(slug: str) -> AgentManifest | None:
     preset = get_agent_preset(slug)
     return preset.manifest if preset is not None else None
@@ -440,6 +456,7 @@ class AgentRepository:
         data["effective_permission"] = permission.value
         data["is_builtin"] = is_builtin
         data["permission_locked"] = is_builtin
+        data["origin"] = agent_origin(agent)
 
         from yuxi.agents.buildin import get_agent_backend
 

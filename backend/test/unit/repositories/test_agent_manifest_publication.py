@@ -92,3 +92,18 @@ def test_hidden_manifest_is_reported_once_per_record_and_reason(monkeypatch):
         agent_repository.logger.remove(sink_id)
 
     assert len(captured) == 2
+
+
+@pytest.mark.parametrize(
+    "changes, expected",
+    [
+        pytest.param({}, "preset", id="shipped-preset"),
+        pytest.param({"slug": "default-chatbot"}, "preset", id="default-agent"),
+        pytest.param({"created_by": "member"}, "custom", id="user-created-with-preset-slug"),
+        pytest.param({"backend_id": "SubAgentBackend", "is_subagent": True}, "custom", id="other-backend"),
+        pytest.param({"slug": "my-agent"}, "custom", id="unknown-slug"),
+    ],
+)
+def test_origin_marks_shipped_preset_records_and_everything_else_custom(changes, expected):
+    """目录条目的来源：启动登记且未被改配的预置记录是 preset，其余都是 custom。"""
+    assert agent_repository.agent_origin(_preset_row(**changes)) == expected
