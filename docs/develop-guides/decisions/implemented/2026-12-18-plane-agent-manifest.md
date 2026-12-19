@@ -51,4 +51,4 @@ worker 不向 Plane 再次回验 grant。grant 的有效期、撤销状态、工
 - 2026-12-19 测试环境联调：真实 Plane（11.86.0，仍按固定 slug 调用）加真实模型，升级前后各跑一轮观察模式的动作匹配判定，均为 `completed`，输入相同、输出结构一致；普通成员读到的目录里 `plane-alert-judge` 发布 `research_alert.action_match` 角色，其余主智能体为默认的 `chat`。记录在 Plane 仓库 `docs/evidence/research-automation/agent-manifest-p1-joint-validation-2026-12-19.md`。
 - 已知缺口：系统委托身份读取 `GET /api/agent` 仍被认证中间件拒绝（403「科研系统委托仅限判定会话」），Plane 按角色匹配前的目录读取需要在 P3 之前另行放行。
 - 2026-12-19 测试环境验收（P2 的来源字段）：真实 Plane 11.94.0 加 Synlora `af9dca93`，Plane 的目录接口读到的 5 个对话入口都带 `origin`（4 个 `preset`、1 个 `custom`），Dock 里显示为「默认 / 预置 / 自建」；只声明 `schedule` 的 `plane-alert-judge` 不在对话目录里。记录在 Plane 仓库 `docs/verification/agent-dock-mention-p2-20261219/README.md`。
-- 未验证：生产环境的升级检查。未实现：通用任务信封、定时绑定和自建 schedule。P2 的 Agent Dock 已在 Plane `develop` 实现（11.94.0），实例验收发现 3 处界面缺陷，待修复后复核。
+- 未验证：生产环境的升级检查。未实现：通用任务信封、定时绑定和自建 schedule。P2 的 Agent Dock 已在 Plane `develop` 实现（11.94.0），实例验收发现的 3 处界面缺陷当天在 Plane 11.95.1 修复并复核通过；三处都是 Plane 前端的问题，Synlora 侧没有变化。
