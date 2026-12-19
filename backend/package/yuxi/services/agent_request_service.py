@@ -14,7 +14,8 @@ from fastapi import HTTPException
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from yuxi.agents.buildin import AgentBackendNotFoundError, get_agent_backend
-from yuxi.repositories.agent_repository import AgentRepository
+from yuxi.agents.manifest import AgentManifestError
+from yuxi.repositories.agent_repository import AgentRepository, validate_unattended_agent
 from yuxi.repositories.agent_run_repository import AgentRunRepository
 from yuxi.repositories.agent_run_request_repository import AgentRunRequestRepository
 from yuxi.repositories.conversation_repository import ConversationRepository
@@ -103,6 +104,11 @@ async def submit_agent_request(
     )
     if not agent_item:
         raise HTTPException(status_code=404, detail="智能体不存在")
+    # 发布了后台任务的智能体：提交前复查仍满足无人值守约束，避免带交互能力的配置在无人时运行。
+    try:
+        validate_unattended_agent(agent_item)
+    except AgentManifestError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
 
     existing_request = await AgentRunRequestRepository(db).get_by_request_id(request_input.request_id)
     existing_run = (

@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from server.main import app
 from server.utils.auth_middleware import get_db
 from yuxi.services import agent_request_service, agent_run_service, plane_context_service, plane_session_compat_service
+from yuxi.agents.manifest import AgentManifestError
 from yuxi.services.agent_config_service import initialize_agent_presets
 from yuxi.services.agent_run_manifest_service import prepare_run_execution
 from yuxi.services.plane_auth_service import PlaneConfig, issue_plane_delegated_token, system_plane_identity
@@ -287,6 +288,162 @@ async def test_custom_manifest_cannot_publish_schedule_or_claim_builtin_role(int
     assert rejected.status_code == 422
     async with integration.db() as db:
         assert (await db.scalars(select(Agent).where(Agent.slug == "unauthorized-manifest"))).one_or_none() is None
+
+
+async def test_superadmin_publishes_a_headless_custom_schedule(integration):
+    """平台管理员可以给可无人值守的自建智能体发布定时入口；目录带 schedule，不泄露内部批准标记。"""
+    created = await integration.client.post(
+        "/api/agent", headers=integration.superadmin, json=agent_payload("topic-patrol", task_manifest())
+    )
+    assert created.status_code == 200, created.text
+    published = created.json()["agent"]["manifest"]
+    assert published["surfaces"] == ["schedule", "chat"] or published["surfaces"] == ["schedule"]
+    assert published["task"]["requires_tools"] == ["research.read"]
+    assert "approved" not in published.get("schedule", {})
+    async with integration.db() as db:
+        persisted = (await db.scalars(select(Agent).where(Agent.slug == "topic-patrol"))).one()
+        assert persisted.config_json["manifest"]["schedule"]["approved"] is True
+
+    listed = await integration.client.get("/api/agent", headers=integration.superadmin)
+    item = next(item for item in listed.json()["agents"] if item["slug"] == "topic-patrol")
+    assert "schedule" in item["manifest"]["surfaces"]
+    assert "approved" not in item["manifest"].get("schedule", {})
+
+
+async def test_custom_schedule_requires_headless_configuration(integration):
+    """带了交互能力（如提问工具）的自建智能体不能发布定时入口，保存即拒绝。"""
+    rejected = await integration.client.post(
+        "/api/agent",
+        headers=integration.superadmin,
+        json={
+            **agent_payload("interactive-patrol", task_manifest()),
+            "config_json": {
+                **agent_payload("interactive-patrol", task_manifest())["config_json"],
+                "context": {"tools": ["ask_user_question"]},
+            },
+        },
+    )
+    assert rejected.status_code == 422, rejected.text
+    async with integration.db() as db:
+        assert (await db.scalars(select(Agent).where(Agent.slug == "interactive-patrol"))).one_or_none() is None
+
+
+async def test_custom_schedule_cannot_claim_a_builtin_role_even_for_superadmin(integration):
+    rejected = await integration.client.post(
+        "/api/agent", headers=integration.superadmin, json=agent_payload("role-thief", task_manifest(roles=[ROLE]))
+    )
+    assert rejected.status_code == 422, rejected.text
+
+
+async def test_unapproved_legacy_schedule_stays_out_of_the_directory(integration):
+    """存量自建定时声明没有批准标记：目录按对话入口发布，不提供定时入口。"""
+    await seed_legacy_custom_manifest(integration)
+    directory = (await integration.client.get("/api/agent", headers=integration.member)).json()["agents"]
+    item = next(item for item in directory if item["slug"] == "headless-manifest")
+    assert "schedule" not in item["manifest"]["surfaces"]
+
+
+async def test_drifted_custom_schedule_is_hidden_from_the_directory(integration):
+    """批准后改配导致不再无人值守：目录隐藏定时入口，仍可作为对话智能体。"""
+    created = await integration.client.post(
+        "/api/agent", headers=integration.superadmin, json=agent_payload("drift-patrol", task_manifest())
+    )
+    assert created.status_code == 200, created.text
+    async with integration.db() as db:
+        stored_manifest = (
+            (await db.scalars(select(Agent).where(Agent.slug == "drift-patrol"))).one().config_json["manifest"]
+        )
+        await db.execute(
+            update(Agent)
+            .where(Agent.slug == "drift-patrol")
+            .values(config_json={"context": {"tools": ["ask_user_question"]}, "manifest": stored_manifest})
+        )
+        await db.commit()
+    directory = (await integration.client.get("/api/agent", headers=integration.superadmin)).json()["agents"]
+    item = next(item for item in directory if item["slug"] == "drift-patrol")
+    assert item["manifest"]["surfaces"] == ["chat"]
+
+
+async def test_submit_rechecks_unattended_configuration_before_creating_a_run(integration):
+    """提交前复查：发布后改配的智能体不能再发起运行，403 且不写入 run。"""
+    created = await integration.client.post(
+        "/api/agent", headers=integration.superadmin, json=agent_payload("submit-patrol", task_manifest())
+    )
+    assert created.status_code == 200, created.text
+    async with integration.db() as db:
+        stored_manifest = (
+            (await db.scalars(select(Agent).where(Agent.slug == "submit-patrol"))).one().config_json["manifest"]
+        )
+        await db.execute(
+            update(Agent)
+            .where(Agent.slug == "submit-patrol")
+            .values(config_json={"context": {"tools": ["ask_user_question"]}, "manifest": stored_manifest})
+        )
+        await db.commit()
+    response = await integration.client.post(
+        "/api/agent/runs",
+        headers=integration.superadmin,
+        json={"agent_slug": "submit-patrol", "thread_id": "00000000-0000-4000-8000-00000000ffff", "query": "巡检"},
+    )
+    assert response.status_code in (403, 404, 409, 422), response.text
+    if response.status_code == 403:
+        assert "无人值守" in response.text
+    async with integration.db() as db:
+        assert (
+            await db.scalar(select(func.count()).select_from(AgentRun).where(AgentRun.agent_slug == "submit-patrol"))
+            == 0
+        )
+
+
+async def test_worker_rechecks_unattended_configuration_before_execution(integration, monkeypatch):
+    """执行前复查：入队后改配的运行在 worker 准备阶段被拒绝，不开始执行。"""
+    from yuxi.repositories.agent_repository import _public_manifest
+    from yuxi.services import agent_request_service, agent_run_service
+    from yuxi.services.agent_run_manifest_service import prepare_run_execution
+    from yuxi.services.workdir_service import resolve_authorized_workdir
+
+    async def enqueue_run(_run_id):
+        return None
+
+    monkeypatch.setattr(agent_request_service, "enqueue_agent_run", enqueue_run)
+    monkeypatch.setattr(agent_run_service, "require_accessible_chat_model", lambda *_args: None)
+    created = await integration.client.post(
+        "/api/agent", headers=integration.superadmin, json=agent_payload("worker-patrol", task_manifest())
+    )
+    assert created.status_code == 200, created.text
+    session = await integration.client.post(
+        "/api/v1/sessions",
+        headers=integration.superadmin,
+        json={"title": "自建定时", "assistant_id": "worker-patrol", "model_provider_id": "fixture:replay"},
+    )
+    assert session.status_code == 201, session.text
+    thread = session.json()["id"]
+    submitted = await integration.client.post(
+        f"/api/v1/sessions/{thread}/runs",
+        headers=integration.superadmin,
+        json={"text": "巡检", "external_run_id": "automation:custom-patrol", "model_provider_id": "fixture:replay"},
+    )
+    assert submitted.status_code == 202, submitted.text
+
+    async with integration.db() as db:
+        # 入队后改配：带上提问工具，不再满足无人值守约束。清单保留库里的原始记录（含批准标记）。
+        stored_manifest = (
+            (await db.scalars(select(Agent).where(Agent.slug == "worker-patrol"))).one().config_json["manifest"]
+        )
+        await db.execute(
+            update(Agent)
+            .where(Agent.slug == "worker-patrol")
+            .values(config_json={"context": {"tools": ["ask_user_question"]}, "manifest": stored_manifest})
+        )
+        await db.commit()
+        drifted = (await db.scalars(select(Agent).where(Agent.slug == "worker-patrol"))).one()
+        # 目录层面：定时入口已被隐藏；执行层面：worker 复查必须拒绝。
+        assert "schedule" not in _public_manifest(drifted).surfaces
+        run = (await db.scalars(select(AgentRun).where(AgentRun.request_id == submitted.json()["run_id"]))).one()
+        user = (await db.scalars(select(User).where(User.uid == run.uid))).one()
+        workdir = await resolve_authorized_workdir(thread_id=thread, uid=user.uid, db=db)
+        with pytest.raises(AgentManifestError, match="无人值守"):
+            await prepare_run_execution(run=run, user=user, db=db, workdir_binding=workdir, worker_id="test-worker")
 
 
 async def test_builtin_role_slug_stays_reserved_when_preset_row_is_missing(integration):

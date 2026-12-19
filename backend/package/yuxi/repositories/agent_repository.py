@@ -81,6 +81,36 @@ def trusted_preset_manifest(agent: Agent) -> AgentManifest | None:
     return preset.manifest
 
 
+def validate_unattended_agent(agent: Agent) -> None:
+    """发布了后台任务的智能体在每次提交和执行前仍须满足无人值守约束。
+
+    Raises:
+        AgentManifestError: 当前配置让智能体不能再无人值守（带了工具、技能、子智能体等）。
+    """
+    # 看原始声明而不是对外目录：目录会把不合规的定时入口藏起来，藏起来不等于可以运行。
+    slug = getattr(agent, "slug", None)
+    backend_id = getattr(agent, "backend_id", None)
+    config = getattr(agent, "config_json", None) or {}
+    if not isinstance(config, dict):
+        return
+    preset = trusted_preset_manifest(agent) if slug else None
+    declared = preset
+    if declared is None:
+        raw = config.get("manifest")
+        if raw is None:
+            return
+        try:
+            declared = parse_agent_manifest(raw)
+        except AgentManifestError:
+            return
+    if declared.schedule is None or "schedule" not in declared.surfaces:
+        return
+    # 自建定时清单只在平台管理员批准后才生效；预置由代码保证。
+    if preset is None and not declared.schedule.approved:
+        return
+    validate_headless_agent(backend_id=backend_id, context=config.get("context") or {})
+
+
 def agent_origin(agent: Agent) -> Literal["preset", "custom"]:
     """返回目录条目的来源：启动登记且未被改配的预置记录是 preset，其余记录是 custom。
 
@@ -344,7 +374,13 @@ class AgentRepository:
             context_schema=get_agent_backend(backend_id).context_schema,
         )
         if "manifest" in patch:
-            _save_custom_manifest(config, slug=agent_slug, is_subagent=resolved_is_subagent)
+            _save_custom_manifest(
+                config,
+                slug=agent_slug,
+                is_subagent=resolved_is_subagent,
+                actor_role=getattr(creator, "role", None),
+                backend_id=backend_id,
+            )
         agent = Agent(
             slug=agent_slug,
             backend_id=backend_id,
@@ -407,7 +443,13 @@ class AgentRepository:
                 context_schema=get_agent_backend(agent.backend_id).context_schema,
             )
             if "manifest" in config_json:
-                _save_custom_manifest(config, slug=agent.slug, is_subagent=agent.is_subagent)
+                _save_custom_manifest(
+                    config,
+                    slug=agent.slug,
+                    is_subagent=agent.is_subagent,
+                    actor_role=getattr(updater, "role", None),
+                    backend_id=agent.backend_id,
+                )
             preset_manifest = trusted_preset_manifest(agent)
             if preset_manifest and "schedule" in preset_manifest.surfaces and "context" in config_json:
                 validate_headless_agent(backend_id=agent.backend_id, context=config["context"])
@@ -479,24 +521,40 @@ class AgentRepository:
         return data
 
 
-def _parse_custom_manifest(raw: dict) -> AgentManifest:
-    """自建清单当前只声明对话入口，不发布无人值守任务。"""
+_BUILTIN_ROLE_PREFIXES = ("research_alert.", "reagent.")
+
+
+def _parse_custom_manifest(raw: dict, *, actor_role: str | None, backend_id: str, context: dict) -> AgentManifest:
+    """自建清单：对话入口对管理者开放；后台任务只对平台管理员开放，且必须满足无人值守约束。"""
     manifest = parse_agent_manifest(raw)
+    if manifest.task is not None and any(role.startswith(_BUILTIN_ROLE_PREFIXES) for role in manifest.task.roles):
+        raise AgentManifestError("自建智能体不能占用内置自动化角色")
     if "schedule" in manifest.surfaces:
-        raise AgentManifestError("自建智能体暂不支持发布后台任务")
+        if actor_role != "superadmin":
+            raise AgentManifestError("只有平台管理员可以发布自建后台任务")
+        # 保存时就拒绝不能无人值守的配置：提交和执行前还会再查一次。
+        validate_headless_agent(backend_id=backend_id, context=context)
+        manifest = manifest.model_copy(update={"schedule": manifest.schedule.model_copy(update={"approved": True})})
     return manifest
 
 
-def _save_custom_manifest(config: dict, *, slug: str, is_subagent: bool) -> None:
-    """在持久化前拒绝保留角色和不支持的入口。"""
+def _save_custom_manifest(
+    config: dict, *, slug: str, is_subagent: bool, actor_role: str | None, backend_id: str
+) -> None:
+    """在持久化前拒绝保留角色、子智能体入口和越权的后台任务。"""
     if _shipped_manifest(slug) is not None or is_subagent:
         raise AgentManifestError("预置清单和子智能体入口不可修改")
     if config["manifest"] is None:
         config.pop("manifest")
-    else:
-        config["manifest"] = _parse_custom_manifest(config["manifest"]).model_dump(
-            mode="json", by_alias=True, exclude_none=True
-        )
+        return
+    manifest = _parse_custom_manifest(
+        config["manifest"], actor_role=actor_role, backend_id=backend_id, context=config.get("context") or {}
+    )
+    persisted = manifest.model_dump(mode="json", by_alias=True, exclude_none=True)
+    # ``approved`` 对外不序列化（Field(exclude=True)），但必须随记录持久化。
+    if manifest.schedule is not None and manifest.schedule.approved:
+        persisted.setdefault("schedule", {})["approved"] = True
+    config["manifest"] = persisted
 
 
 def _public_manifest(agent: Agent) -> AgentManifest:
@@ -517,9 +575,24 @@ def _public_manifest(agent: Agent) -> AgentManifest:
     raw = (agent.config_json or {}).get("manifest")
     if raw is not None:
         try:
-            return _parse_custom_manifest(raw)
+            manifest = parse_agent_manifest(raw)
         except AgentManifestError:
-            _warn_once(agent.slug, f"已忽略未获准发布的自建清单：{agent.slug}")
+            _warn_once(agent.slug, f"已忽略无法解析的自建清单：{agent.slug}")
+            return AgentManifest(schema="synlora-agent-manifest.v1")
+        if "schedule" in manifest.surfaces:
+            # 只有平台管理员批准过的自建定时清单才发布；存量未批准声明按对话入口处理。
+            if manifest.schedule is None or not manifest.schedule.approved:
+                _warn_once(agent.slug, f"已忽略未经平台管理员批准的自建定时清单：{agent.slug}")
+                return AgentManifest(schema="synlora-agent-manifest.v1", surfaces=["chat"])
+            # 发布后仍要满足无人值守约束；不满足时按对话入口发布，不提供定时入口。
+            try:
+                validate_headless_agent(
+                    backend_id=agent.backend_id, context=(agent.config_json or {}).get("context", {})
+                )
+            except AgentManifestError:
+                _warn_once(agent.slug, f"已隐藏不符合无人值守约束的自建定时清单：{agent.slug}")
+                return AgentManifest(schema="synlora-agent-manifest.v1", surfaces=["chat"])
+        return manifest
     return AgentManifest(schema="synlora-agent-manifest.v1")
 
 

@@ -98,6 +98,8 @@ class _Schedule(_ManifestModel):
     scope: Literal["workspace"] = "workspace"
     default: _ScheduleDefault = Field(default_factory=_ScheduleDefault)
     params_schema: _SchemaObject | None = None
+    # 平台管理员发布时写入；存量声明没有这个标记，不进入发布目录。只存库，不进目录。
+    approved: bool = Field(default=False, exclude=True)
 
     @field_validator("params_schema")
     @classmethod

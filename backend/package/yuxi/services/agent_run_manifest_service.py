@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from yuxi.agents.backends.paths import runtime_workdir_path
 from yuxi.agents.buildin import get_agent_backend
 from yuxi.agents.context import BaseContext, prepare_agent_runtime_context
-from yuxi.repositories.agent_repository import AgentRepository
+from yuxi.repositories.agent_repository import AgentRepository, validate_unattended_agent
 from yuxi.services.plane_context_service import (
     ResearchContextMetadata,
     system_automation_context,
@@ -154,6 +154,9 @@ async def prepare_run_execution(
     if (system_context := system_automation_context(plane_runtime)) is not None:
         # 入队后配置仍可能变化，以真正执行的记录为准。
         validate_system_agent(ResearchContextMetadata.model_validate(system_context), uid=user.uid, agent=agent_item)
+    else:
+        # 自建定时任务走用户身份：执行前同样复查无人值守约束，入队后改配的运行不执行。
+        validate_unattended_agent(agent_item)
     backend = get_agent_backend(agent_item.backend_id)
 
     context = backend.context_schema()
