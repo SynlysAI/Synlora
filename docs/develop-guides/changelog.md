@@ -16,10 +16,11 @@
 - 判定预置输出标准信封：`plane-alert-judge` 的人设升到 v4，输入是 `plane-agent-task.v1` 任务信封，输出是 `plane-agent-result.v1` 结果信封（`findings`），顶层字段限定为 `schema`、`task`、`run_id`、`summary`、`findings`（测试环境实例验收发现真实模型会把旧版顶层字段写进信封）。已落库的预置在下次启动时升级，管理员改过的人设不覆盖。
 - 自建后台任务：平台管理员可以给满足无人值守约束的自建智能体发布 `schedule`，目录带出定时入口和 `params_schema`；其他管理者保存时返回 422，占用内置自动化角色一律拒绝。存量声明没有批准标记，仍按对话入口发布。提交和执行前都会复查无人值守约束，改配后的运行不执行。
 - 课题巡检预置：新增代码拥有的 `plane-topic-patrol`，发布对话与定时两个入口，角色 `research.topic_patrol`；人设只巡检回看窗口内有事件的科研链并限制每条链读取的阶段数，`params_schema` 暴露回看天数与阶段上限。自建智能体不能占用该角色。
+- 定时运行只装配 Plane 注入的只读工具：`POST /api/v1/sessions` 新增 `surface`（`chat` 对话、`schedule` 定时，缺省 `chat`），Plane 的 Dock 定时计划按 `schedule` 创建会话。这类会话的运行不注册任何本地工具（命令执行、文件读写、交付、记忆、待办、提问），只装配 Plane 统一 MCP 的只读工具；创建、提交、执行前三处核对智能体当前仍发布 `schedule` 入口，否则拒绝。试点验收发现无人值守约束只约束智能体声明的字段，拦不住基础工具集，这一条补上该边界。
 
 ### 边界
 
-- 只读工具装配不变。Plane 侧的定时计划绑定与调度仍未实现；Agent Dock 的定时界面见 Plane 仓库的原型说明。决策见 [发布 Plane 可发现的智能体清单](./decisions/implemented/2026-12-18-plane-agent-manifest.md) 和 [为 Plane 开放任务信封、目录读取与自建定时清单](./decisions/implemented/2026-12-19-plane-agent-task-and-custom-schedule.md)。
+- Dock 对话会话的装配不变。Plane 侧的定时计划绑定、调度与结果落地见 Plane 仓库 ADR 0004 的 P4/P5。决策见 [发布 Plane 可发现的智能体清单](./decisions/implemented/2026-12-18-plane-agent-manifest.md) 和 [为 Plane 开放任务信封、目录读取与自建定时清单](./decisions/implemented/2026-12-19-plane-agent-task-and-custom-schedule.md)。
 
 ### 修复
 
