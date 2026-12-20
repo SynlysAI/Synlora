@@ -37,23 +37,37 @@ def test_preset_discovery_includes_shipping_roles():
         "sciverse",
         "academic-research",
         "plane-alert-judge",
+        "plane-topic-patrol",
         "plane-data-analyst",
     }
     assert found["deep-research"].context["subagents"] == ["research-explorer", "fact-verifier"]
     assert found["general-purpose"].context == {"tools": [], "skills": []}
     assert found["plane-alert-judge"].backend_id == "ChatbotAgent"
     assert found["plane-alert-judge"].context["tools"] == []
+    patrol = found["plane-topic-patrol"]
+    assert patrol.manifest is not None and patrol.manifest.schedule is not None
+    assert patrol.manifest.task.roles == ["research.topic_patrol"]
+    assert set(patrol.manifest.schedule.params_schema["properties"]) == {"lookback_days", "max_stages_per_chain"}
+    assert patrol.context["tools"] == []
     assert found["plane-alert-judge"].context["skills"] == []
     assert found["plane-alert-judge"].context["subagents"] == []
     judge = found["plane-alert-judge"]
     assert "不向用户提问" in judge.context["system_prompt"]
-    # 人设 v2：置信度口径与证据纪律随版本发布；旧版人设登记在 superseded 列表供已落库预置升级。
+    # 人设 v4：置信度口径、证据纪律、结果信封及顶层字段清单随版本发布；
+    # 旧版人设登记在 superseded 列表供已落库预置升级。
     assert "置信度不得高于 0.6" in judge.context["system_prompt"]
-    assert "逐字复制任务给出的 evidence_ref" in judge.context["system_prompt"]
-    assert len(judge.superseded_system_prompts) == 3
+    assert "plane-agent-result.v1" in judge.context["system_prompt"]
+    assert "findings 恰好一条" in judge.context["system_prompt"]
+    assert "顶层字段恰好是 schema、task、run_id、summary、findings 五个" in judge.context["system_prompt"]
+    assert len(judge.superseded_system_prompts) == 5
     assert all(prompt != judge.context["system_prompt"] for prompt in judge.superseded_system_prompts)
-    assert len(set(judge.superseded_system_prompts)) == 3
-    assert "判定语言使用中文，引用保留原始标识。" in judge.superseded_system_prompts[0]
+    assert len(set(judge.superseded_system_prompts)) == 5
+    # 第 1 条是 v3（实例验收时被模型加顶层字段的那版），最后两条是更早的版本。
+    assert "结果种类为 findings" in judge.superseded_system_prompts[0]
+    assert "顶层字段恰好是" not in judge.superseded_system_prompts[0]
+    assert "输出 JSON 契约由调用方在每条消息中给出" in judge.superseded_system_prompts[1]
+    assert "判定语言使用中文，标识保留原文。" in judge.superseded_system_prompts[1]
+    assert "判定语言使用中文，引用保留原始标识。" in judge.superseded_system_prompts[4]
     assert all(not preset.superseded_system_prompts for slug, preset in found.items() if slug != "plane-alert-judge")
     analyst = found["plane-data-analyst"]
     assert analyst.backend_id == "ChatbotAgent"
@@ -125,27 +139,24 @@ def test_duplicate_preset_slug_is_rejected(tmp_path, monkeypatch):
 @pytest.mark.parametrize(
     ("context", "backend_id", "message"),
     [
-        ({"tools": ["ask_user_question"]}, "ChatbotAgent", "不得配置内置能力"),
-        ({"skills": ["deep-research"]}, "ChatbotAgent", "不得配置内置能力"),
-        ({"subagents": ["general-purpose"]}, "ChatbotAgent", "不得配置内置能力"),
-        ({}, "SubAgentBackend", "非 Chatbot 后端"),
+        ({"tools": ["ask_user_question"]}, "ChatbotAgent", "tools"),
+        ({"skills": ["deep-research"]}, "ChatbotAgent", "skills"),
+        ({"subagents": ["general-purpose"]}, "ChatbotAgent", "subagents"),
+        ({}, "SubAgentBackend", "ChatbotAgent"),
     ],
 )
 def test_plane_automation_preset_rejects_builtin_capabilities(tmp_path, monkeypatch, context, backend_id, message):
-    """Plane 自动化包下的 preset 不得带提问、技能、子智能体或非 Chatbot 后端。"""
-    package = tmp_path / "plane_automation"
-    package.mkdir()
-    (package / "__init__.py").write_text("")
-    (package / "test_bad_automation.py").write_text(
+    """声明无人值守的预置无论位于哪个目录，都不能自带额外能力。"""
+    (tmp_path / "test_bad_automation.py").write_text(
+        "from yuxi.agents.manifest import parse_agent_manifest\n"
         "from yuxi.agents.presets import AgentPreset\n"
+        "manifest = parse_agent_manifest({'schema': 'synlora-agent-manifest.v1',"
+        " 'surfaces': ['schedule'], 'task': {'requires_tools': ['research.read']}})\n"
         f"PRESET = AgentPreset(slug='bad-automation', name='坏定义', description='测试',"
-        f" backend_id={backend_id!r}, context={context!r})\n"
+        f" backend_id={backend_id!r}, context={context!r}, manifest=manifest)\n"
     )
     monkeypatch.setattr(presets, "__file__", str(tmp_path / "__init__.py"))
     monkeypatch.setattr(presets, "__path__", [str(tmp_path)])
-    # 真实 plane_automation 包可能已被导入并指向仓库目录；先移除让发现走临时路径
-    for name in [name for name in sys.modules if name.startswith("yuxi.agents.presets.plane_automation")]:
-        del sys.modules[name]
     invalidate_caches()
     with pytest.raises(ValueError, match=message):
         presets.discover_agent_presets()
@@ -334,3 +345,82 @@ async def test_runtime_tools_always_register_present_artifacts(monkeypatch):
     context = SimpleNamespace(tools=["ocr_parse_file"], mcps=[], plane_runtime=None, thread_id="thread-1")
     tools = await resolve_configured_runtime_tools(context)
     assert "present_artifacts" in {tool.name for tool in tools}
+
+
+@pytest.mark.asyncio
+async def test_unattended_runtime_tools_only_include_plane_readonly(monkeypatch):
+    """定时运行只装配 Plane 注入的只读工具：本地内置、交付、用户 MCP、Skill 工具都不注册。"""
+    from types import SimpleNamespace
+
+    from yuxi.agents.toolkits.service import resolve_configured_runtime_tools
+
+    plane_tool = SimpleNamespace(name="plane_get_context")
+
+    async def fake_build(thread_id, plane_mcp, **_kwargs):
+        assert thread_id == "thread-1"
+        assert plane_mcp == {"url": "http://plane.test/mcp/"}
+        return [plane_tool]
+
+    async def fake_mcp_tools(_name):
+        raise AssertionError("无人值守运行不应加载用户 MCP")
+
+    monkeypatch.setattr("yuxi.agents.skills.runtime.resolve_skill_gated_tools", lambda _context: [])
+    monkeypatch.setattr("yuxi.services.plane_mcp_client.build_plane_runtime_tools", fake_build)
+    monkeypatch.setattr("yuxi.agents.mcp.service.get_enabled_mcp_tools", fake_mcp_tools)
+    context = SimpleNamespace(
+        tools=["ocr_parse_file"],
+        mcps=["some-mcp"],
+        plane_runtime={"plane_mcp": {"url": "http://plane.test/mcp/"}},
+        thread_id="thread-1",
+    )
+
+    tools = await resolve_configured_runtime_tools(context, unattended=True)
+
+    assert [tool.name for tool in tools] == ["plane_get_context"]
+
+
+@pytest.mark.asyncio
+async def test_schedule_surface_graph_uses_isolated_assembly(monkeypatch):
+    """surface=schedule 的运行走隔离装配：只带 Plane 只读工具与三个中间件，不进通用中间件。"""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    backend = buildin.get_agent_backend("ChatbotAgent")
+    module = type(backend).__module__
+    import importlib
+
+    graph_module = importlib.import_module(module)
+    monkeypatch.setattr(graph_module, "sync_agent_context_skills", AsyncMock())
+    monkeypatch.setattr(graph_module, "_build_middlewares", AsyncMock(return_value=[]))
+    monkeypatch.setattr(graph_module, "create_agent_composite_backend", lambda _context: object())
+    monkeypatch.setattr(graph_module, "resolve_chat_model_spec", lambda spec: spec)
+    monkeypatch.setattr(graph_module, "build_prompt_with_context", lambda context: context.thread_id)
+    monkeypatch.setattr(graph_module, "load_chat_model", lambda **_kwargs: object())
+    monkeypatch.setattr(backend, "_get_checkpointer", AsyncMock(return_value=None))
+
+    seen = {}
+
+    async def fake_resolve(context, *, unattended=False):
+        seen["unattended"] = unattended
+        return []
+
+    monkeypatch.setattr(graph_module, "resolve_configured_runtime_tools", fake_resolve)
+    captured = {}
+    monkeypatch.setattr(
+        graph_module,
+        "create_agent",
+        lambda **kwargs: captured.update(kwargs) or object(),
+    )
+
+    context = SimpleNamespace(
+        _runtime_prepared=True,
+        model="test:model",
+        thread_id="thread-1",
+        uid="uid-1",
+        plane_runtime={"surface": "schedule", "plane_mcp": {"url": "http://plane.test/mcp/"}},
+    )
+    await backend.get_graph(context=context)
+
+    assert seen["unattended"] is True
+    middleware_names = [type(item).__name__ for item in captured["middleware"]]
+    assert middleware_names == ["PatchToolCallsMiddleware", "NetworkRetryMiddleware", "TokenUsageMiddleware"]

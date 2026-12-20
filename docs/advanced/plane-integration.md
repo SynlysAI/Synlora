@@ -38,20 +38,23 @@ Synlora 通过 `/api/v1` 兼容面向 Plane（OpenEVA）提供两类智能体流
 
 内部状态到 v1 事件的映射：`pending / running / cancel_requested` 继续对账；`interrupted` 投影 `ask/user`（审批或提问），Plane 取消后收到 `turn/aborted{reason: cancelled}`；`completed` 先投影 `assistant/message` 再 `turn/end`；`failed` 投影 `error` 与 `turn/aborted{reason: failed}`。run 列表中的 `cancelled` 显示为 `aborted`。
 
-自动化会话约定：每次 run 新建会话，标题形如 `[自动化] {定义} · {目标}`；`approval_mode="always_allow"`；`external_run_id="automation:{run_uuid}"`；`research_context.subject.scope_kind="SYSTEM_AUTOMATION"` 与 `policy_id` 原样参与签名回验，Synlora 不解释其业务含义。
+自动化会话约定：每次 run 新建会话，标题形如 `[自动化] {定义} · {目标}`；`approval_mode="always_allow"`；`external_run_id="automation:{run_uuid}"`。Synlora 回验 `research_context`，用其中的 `policy.policy_id = automation:{定义}` 匹配预置清单的任务角色。
 
 系统判定的系统提示只含当前日期、预置人设与签名上下文中的目标 / 允许工具，不带交互式人设、文件系统约束与交付 / 写规则；任务说明与输出 JSON 契约由 Plane 随消息下发。预置人设是角色与只读纪律的唯一来源，Plane 不在其任务提示词里重复。
 
-系统判定会话仅允许 `plane-alert-judge` 和按工作区隔离的系统委托用户。换票请求设置 `system_automation=true`。MCP `url` 指向同一工作区的 `agent-access/mcp/` 只读端点，`connection_id` 对应 `context_id`，两个请求头携带同一短期 grant。每次只加载目标所需的工具，缺少工具或凭证时失败；交互式会话仍使用统一 MCP 连接。
+系统判定会话只接受角色匹配、当前仍满足只读约束的预置智能体，以及按工作区隔离的系统委托用户。换票请求设置 `system_automation=true`。MCP `url` 指向同一工作区的 `agent-access/mcp/` 只读端点，`connection_id` 对应 `context_id`，两个请求头携带同一短期 grant。每次只加载目标所需的工具，缺少工具或凭证时失败；交互式会话仍使用统一 MCP 连接。
+
+worker 准备执行时复查智能体，不向 Plane 再次回验 grant；grant 的有效期、撤销状态、工作区和自动化定义的启用状态由 Plane 的 MCP 端点在每次工具调用时检查。系统运行把省略的能力字段按空数组装配，不继承交互式默认的工具、技能和子智能体。
 
 ## 3. 自动化判定智能体与来源标记
 
 `plane-alert-judge`（名称"科研链预警判定"）是 `ChatbotAgent` 类型的预置智能体，由启动时的预置角色发现机制（`yuxi.agents.presets.discover_agent_presets`）落库：`tools`、`skills`、`subagents` 全为空，系统提示词只定义角色与纪律（只读、不写、不提问、证据必须来自工具结果、输出严格为任务给定的单个 JSON）。任务说明与输出 schema 由 Plane 在每条消息中给出。
 
-- 发现期守卫：`plane_automation` 包下的预置智能体不得配置任何工具、技能、子智能体或非 `ChatbotAgent` 后端，否则 API 与 worker 拒绝启动。`ask_user_question` 是需要显式配置的内置工具，自动化智能体因此不会进入提问中断。
+- 目录：`GET /api/agent` 按既有可见性返回清单。预置判定智能体声明 `research_alert.action_match`，自建智能体目前只开放对话声明。清单不授予系统执行权限。每个条目带 `origin`：启动登记且未被改配的预置是 `preset`，其余记录是 `custom`。
+- 配置校验：声明后台任务的预置必须是 `ChatbotAgent` 主智能体。`tools`、`skills`、`preload_skills`、`subagents`、`mcps`、`knowledges` 只允许省略或为空数组。Synlora 在预置登记、保存配置、创建系统会话、提交和 worker 准备执行时检查。旧库中不合格的记录不发布后台清单，也不接受系统任务。
 - 预置不配置工具、MCP 和技能；这些运行清单字段保持为空，不代表运行时工具集。系统委托判定只装配会话 grant 授权的 Plane 读取工具，不加载文件系统或待办中间件。普通委托会话仍按通用聊天图装配。
 - 人设随版本升级：预置登记的旧版系统提示词（`AgentPreset.superseded_system_prompts`）在下次启动时被替换为当前版本；后台改过的提示词保持不动。
-- 后台编辑预置智能体的配置会被保留，运行时不会自动收回。Plane 记录智能体 slug 与 run manifest 的 `config_digest`，用于发现能力被放大的漂移；生产环境不要给该智能体追加工具或技能。
+- Synlora 把本次实际配置的摘要（`config_digest`）写入 run manifest，供运维核对能力变化；Plane 的调用代码不读取该字段。
 
 来源判据只有一条：`plane_compat_runs.external_run_id` 以 `automation:` 开头。超级管理员的会话审计（Dashboard → 会话统计）为每个会话投影 `origin`（`automation` 优先于 `plane`，其余为 `synlora`）并支持按来源筛选；v1 的会话与 run 响应形状不随来源变化。
 

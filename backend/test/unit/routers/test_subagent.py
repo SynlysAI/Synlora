@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from server.utils.auth_middleware import get_admin_user, get_db, get_required_user
+from server.utils.auth_middleware import get_admin_user, get_db, get_plane_directory_user, get_required_user
 
 agent_router_module = importlib.import_module("server.routers.agent_router")
 
@@ -95,6 +95,8 @@ def _build_app(monkeypatch, repo_cls, *, role: str = "admin") -> TestClient:
     app.dependency_overrides[get_db] = fake_db
     app.dependency_overrides[get_required_user] = fake_user
     app.dependency_overrides[get_admin_user] = fake_user
+    # 目录接口允许 Plane 系统委托身份读取，用的是独立依赖。
+    app.dependency_overrides[get_plane_directory_user] = fake_user
     return TestClient(app)
 
 

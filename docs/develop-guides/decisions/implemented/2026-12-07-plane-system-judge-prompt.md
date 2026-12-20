@@ -45,7 +45,7 @@ Plane 科研自动化的 `plane-alert-judge` 是零配置资源的判定预置�
 ## 后果
 
 - 系统判定的系统提示从"通用人设 + 文件系统约束 + 预置人设 + 交付 / 写规则"收敛为"日期 + 预置人设 + 目标与允许工具"。
-- 后台编辑预置人设仍会被带入系统提示；能力漂移的发现仍依赖 Plane 比对 manifest `config_digest` 与发现期守卫。
+- 后台编辑预置人设仍会被带入系统提示；让预置不再满足无人值守约束的配置在系统会话创建、提交和 worker 准备执行时被拒绝，见 [发布 Plane 可发现的智能体清单](./2026-12-18-plane-agent-manifest.md)。
 - `## Context summary` 对系统判定不再渲染：其内容只是 Plane 的 `automation {definition} run {id}`，对判定没有信息量。
 
 ## 验证

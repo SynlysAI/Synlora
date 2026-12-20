@@ -26,7 +26,7 @@ from yuxi.agents.middlewares.subagent_task import create_subagent_task_middlewar
 from yuxi.agents.tool_approval import create_tool_approval_middleware, normalize_tool_approval_mode
 from yuxi.agents.toolkits.service import resolve_configured_runtime_tools
 from yuxi.models.chat import load_chat_model, resolve_chat_model_spec
-from yuxi.services.plane_context_service import system_automation_context
+from yuxi.services.plane_context_service import is_schedule_surface, system_automation_context
 
 from .context import ChatBotContext
 from .prompt import TODO_MID_PROMPT, build_prompt_with_context
@@ -96,6 +96,12 @@ class ChatbotAgent(BaseAgent):
                 await build_plane_runtime_tools(context.thread_id, mcp, system_context=system_context) if mcp else []
             )
             # 通用中间件会自行注入文件、记忆、待办等工具，不进入系统判定图。
+            middlewares = [PatchToolCallsMiddleware(), NetworkRetryMiddleware(), TokenUsageMiddleware()]
+        elif is_schedule_surface(plane_runtime):
+            # Dock 定时计划的一次运行：无人值守，只装配 Plane 注入的只读工具（本地工具为零），
+            # 不带文件、记忆、待办、子智能体等通用中间件。装配与系统判定图同一条边界，
+            # 工具面按会话 grant 的 allowed_tools 过滤。
+            tools = await resolve_configured_runtime_tools(context, unattended=True)
             middlewares = [PatchToolCallsMiddleware(), NetworkRetryMiddleware(), TokenUsageMiddleware()]
         else:
             await sync_agent_context_skills(context)

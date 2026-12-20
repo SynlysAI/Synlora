@@ -16,6 +16,7 @@ Synlora is a self-hostable agent workbench for research teams. It brings the res
 
 - **MetaWorkSpace**: Use topics as the boundary and pin data, code, knowledge, experiment records, and agent runs to the same workspace. The topic panorama uses a workspace map to explain "code repository → stage materials → pinned data versions → knowledge index → AI references", with items to handle, stage coverage, and storage in the same view.
 - **Always on Agent**: The agent stays resident in `/workspace` and every conversation, and the research space can be opened even in an empty conversation. Plane Agent Dock interactive sessions and condition-triggered research automation runs share the same runtime; long tasks run on background workers and stream progress over SSE.
+- **Agent manifests and scheduled runs**: Each agent publishes a manifest that declares where it appears (chat / schedule), which read-only tool profile it needs, and which task roles it serves. Plane's Agent Dock uses it to discover and switch agents, or to schedule agents that publish a schedule entry. Scheduled runs only load the read-only tools Plane injects, with no command execution, file writes, or delivery.
 - **Link experiment and research**: Experiment records, experiment attachments, stage materials, and data assets enter the research space tree. `@` references and batch references bring topics, stages, and files into the conversation, and the agent reads before answering. Original files support PDF, image, text, and Office preview.
 - **Knowledge**: An efficient, precise Agentic RAG suite for uploading documents, parsing, chunking, and vector indexing.
 - **Execute multi-step tasks**: Combine tools, MCP, Skills, sub-agents, and sandboxes to produce previewable, downloadable files.
@@ -23,23 +24,13 @@ Synlora is a self-hostable agent workbench for research teams. It brings the res
 - **Manage team access**: Control access to knowledge bases, agents, Skills, and models by user, department, and sharing scope.
 - **Compare execution quality**: Evaluate knowledge base retrieval results, or use Langfuse Datasets to evaluate complete agent tasks.
 
-## Tech Stack
-
-| Layer | Technologies |
-| --- | --- |
-| Frontend | Vue 3 · Vite · Ant Design · G6 |
-| Backend | FastAPI · LangGraph · ARQ worker |
-| Storage | PostgreSQL · Redis · MinIO · Milvus · Neo4j |
-| Document processing | MinerU · PaddleX · RapidOCR |
-| Deployment | Docker Compose |
-
 ## Quick Start
 
-Synlora runs entirely on Docker. Services and middleware include LangGraph, Vue, FastAPI, Milvus, Neo4j, PostgreSQL, MinIO, Redis, MinerU, and PaddleOCR.
+Synlora runs entirely on Docker. Services and middleware include LangGraph, Vue, FastAPI, Milvus, Neo4j, PostgreSQL, MinIO, Redis, MinerU, and PaddleX.
 
 ### Prerequisites
 
-Install [Docker Engine](https://docs.docker.com/get-docker/) and Docker Compose, and have a working LLM API available.
+Install [Docker Engine](https://docs.docker.com/get-docker/) and Docker Compose, and have a working LLM API available. The default branch is `main`; the agent manifest and scheduled run integration with Plane lives on `develop`.
 
 ### 1. Get the Code and Initialize
 
@@ -88,7 +79,7 @@ How everyday code updates take effect:
 - **Backend** (`backend/`): source is bind-mounted; the api runs `uvicorn --reload` and the worker runs `watchfiles`, so changes take effect on save. When Python dependencies change (`pyproject.toml` / `uv.lock`), rebuild the images: `docker compose build api worker && docker compose up -d api worker`.
 - **Frontend** (`web/`): changes take effect immediately on the LAN development address (5173, HMR); for web-prod, run the build command above again.
 
-For sandbox provisioner, production Compose, and schema changes, see [everyday code updates](docs/advanced/deployment.md#日常更新代码).
+For deployed environments, use `./scripts/deploy.sh <test|prod>` for everyday updates: the test environment hot-reloads the bind-mounted backend source, while production rebuilds the images and restarts `web`. `--web` / `--backend` update one side only, and `--skip-pull` deploys the current checkout. The script only covers updates that do not change the schema and refuses to run when the checked-out code and the database schema versions differ. For sandbox provisioner, production Compose, and schema changes, see [everyday code updates](docs/advanced/deployment.md#日常更新代码).
 
 The public entry point (domain, reverse proxy, and reverse tunnel) is deployment environment configuration and is not maintained in this repository.
 
@@ -100,17 +91,33 @@ The public entry point (domain, reverse proxy, and reverse tunnel) is deployment
 - [Knowledge base tutorial](docs/intro/knowledge-base.md): create a knowledge base and verify retrieval.
 - [Agent development](docs/agents/agents-config.md): configure agents, tools, and extensions.
 - [Plane research automation](docs/advanced/plane-integration.md): integrate Agent Dock, automation runs, and permission boundaries with PiLab/Plane.
+- [Agent manifest and task protocol](https://github.com/SynlysAI/plane/blob/develop/docs/contracts/agent-integration/agent-manifest.v1.md): the manifest, task envelope, and invocation protocol between Plane and Synlora (owned by `docs/contracts/agent-integration/agent-manifest.v1.md` on the Plane repository's `develop` branch).
 - [Production deployment](docs/advanced/deployment.md): deploy, upgrade, back up, and troubleshoot.
 - [Changelog](docs/develop-guides/changelog.md): review released changes.
 
+## Tech Stack
+
+| Layer | Technologies | Responsibility |
+| --- | --- | --- |
+| Frontend | Vue 3, Vite, Pinia, Ant Design Vue, G6 | Workspace, configuration UI, knowledge mind maps, and live run display |
+| API and runtime | FastAPI, LangGraph, ARQ | Request intake, agent orchestration, and background execution |
+| Persistence | PostgreSQL | Business state, knowledge base metadata, and LangGraph checkpoints |
+| Cache and events | Redis | Dispatch, short-lived events, cancellation, and caching |
+| Objects and retrieval | MinIO, Milvus, Neo4j | File objects, vector indexes, and the knowledge graph |
+| Document processing | MinerU, PaddleX, docling, RapidOCR | Document parsing, layout analysis, and OCR |
+| Deployment | Docker Compose | Development and single-host deployment topology |
+
+Each component's role in the run pipeline is covered in the [project overview](docs/intro/project-overview.md) and [mechanisms](docs/mechanisms/index.md).
+
 ## Feature Showcase
 
-Synlora connects research context, knowledge, agent execution, and team governance into one workflow. The following seven modules introduce its core capabilities:
+Synlora connects research context, knowledge, agent execution, and team governance into one workflow. The following eight modules introduce its core capabilities:
 
 | Module | What It Solves | Key Capabilities |
 | --- | --- | --- |
 | MetaWorkSpace research meta-workspace | Connect experiments, data, and topics in one context | Research space tree, topic panorama, `@` references, batch references, original file preview, resident agent |
 | Unified agent workspace | Ask questions, execute tasks, and receive deliverables in one interface | Multi-turn conversations, knowledge retrieval, task status, human approval |
+| Agent manifest for Plane | Let Plane discover and invoke the right agent | Manifest-declared entries and task roles, `@` switching, scheduled runs, read-only tool assembly |
 | Knowledge bases and RAG | Provide retrieved context for answers | Multi-format ingestion, Embedding/Rerank, retrieval testing, RAG evaluation |
 | Knowledge graphs and mind maps | Discover entity relationships and browse knowledge base file structures | Graph construction, subgraph exploration, node details, file metadata maps |
 | Multi-agent execution and extensions | Delegate complex tasks to specialized roles and tools | SubAgents, Skills, MCP, Tools, agent configuration |
@@ -137,14 +144,27 @@ flowchart LR
 - **Topic panorama (Meta Workspace)**: The PiLab topic workspace aggregates a fixed-version panorama of data, code, and knowledge — workspace map, items to handle, stage coverage, storage and location, cloud IDE status, and knowledge index readiness — with mobile support.
 - **Repository-style topic workspace (PiLab side)**: Each research chain maps to one StudyWorkspace bound to a private Git repository; browse files, branches, commits, merge requests, agent runs, data assets, and stage evidence in the same workbench. Text uses Git, medium binaries use Git LFS, and large experiment data uses immutable assets with manifests; the Synlora sandbox and cloud code-server / JupyterLab use authorized working copies, and files remain after the runtime stops.
 - **Document reading area**: The `/workspace` right pane is a draggable split (default 50%, 30%–80%, persisted width). The document header collects type/status badges, title, compact metadata, and actions (copy reference, go to conversation, enlarge, open in Plane). PDFs scale to the container width, and the preview modal is up to 1400px wide.
-- **Original file preview**: Data files support inline/full-screen preview for PDF, images, text/Markdown/CSV/JSON/XML/YAML, and docx/pptx/xlsx (converted to PDF by LibreOffice). The per-file limit is 50 MB; previews are written to the access ledger and audit log. A 404 node automatically refreshes the tree and retries once.
+- **Original file preview**: Data files support inline/full-screen preview for PDF, images (including TIFF), text/Markdown/CSV/JSON/XML/YAML, docx/pptx/xlsx, and legacy doc/xls/ppt (Office files are converted to PDF by LibreOffice). zip archives only list their directory entries and are never extracted. The per-file limit is 50 MB; previews are written to the access ledger and audit log. A 404 node automatically refreshes the tree and retries once.
 - **`@` references and batch references**: Type `@` to search topics, stages, and data files; selecting one inserts the reference text at the cursor. Select multiple nodes in the tree to bring them into the conversation at once. Native conversations load the `plane_read_data_node` and `plane_list_chain_data` read-only tools. References are data, not instructions; the agent reads each one before answering.
 - **Experiment and research chain linkage**: Experiment records, experiment attachments, stage materials, data assets, and reservations enter the data heat zone. Weekly reports, home activity, and research chain dashboards are handled on the PiLab side; Synlora agent runs and reference reads write to the same access ledger and audit events.
 - **Experiment and research management (PiLab side)**: Thirteen research chain stages, stage-managed action items, material snapshots, approvals, and reviews; reagent and consumable procurement, inventory, and documents; instrument reservation and task dispatch (device permissions are finalized by SpecLabOS).
 - **Always on Agent**: The agent is resident in `/workspace` and every conversation, and the research space can be opened even in an empty conversation. Plane Agent Dock interactive sessions, condition-triggered research automation runs, human approvals, and question answers share the same session and run model. Long tasks run on background workers and stream progress over SSE.
 - **Permission boundary**: Plane recalculates workspace access and topic visibility on every read; invisible nodes return 404. A successful agent run does not replace research stage approval; approval materials and reproducible inputs are pinned to a commit, blob, LFS OID, or asset SHA-256.
 
-### 02 · Unified Agent Workspace
+### 02 · Agent Manifest for Plane
+
+Plane never hardcodes an agent. Synlora's `GET /api/agent` returns a manifest and an origin (`preset` or `custom`) for every visible agent, and Plane's Agent Dock uses them to decide whether an agent can be picked in a conversation, scheduled as a task, or bound to a background task role. The manifest only declares entries and capabilities; it grants no session or system-run permission. Authorization, scheduling, result persistence, and audit all stay in Plane.
+
+- **Chat entry `chat`**: Type `@` in the Agent Dock input to search and switch agents. Each agent owns one conversation and one input draft. Synlora creates and runs the conversation; Plane only records the selected agent and re-verifies it before creating the session and sending each message.
+- **Schedule entry `schedule`**: Plane workspace administrators can set a cadence and parameters in Agent Dock for agents that publish a schedule entry, and Plane schedules them under the creator's own permissions. Synlora checks that the agent still publishes the entry at three points (session creation, run submission, worker execution) and refuses otherwise.
+- **Scheduled runs load read-only tools only**: Sessions Plane creates with `surface=schedule` register no local tools (command execution, file read/write, delivery, memory, todos, questions) and only load Plane's unified MCP read-only tools. The same agent in a chat entry still runs with the interactive assembly.
+- **Built-in automation presets**: `plane-alert-judge` (research chain alert judgment) and `plane-topic-patrol` (topic patrol) are code-owned presets that declare the `research_alert.action_match` and `research.topic_patrol` roles. Custom agents cannot claim built-in roles. Judgment output is a `plane-agent-result.v1` envelope and task input is a `plane-agent-task.v1` envelope.
+- **Custom schedule manifests**: Synlora platform administrators (`superadmin`) can publish `schedule` for a custom agent that satisfies the unattended constraint (a `ChatbotAgent` main agent with tools, skills, preloaded skills, sub-agents, MCP, and knowledge bases empty); other managers get 422 on save. The directory hides the schedule entry when the configuration no longer satisfies the constraint, and submission and execution re-check it.
+- **Background authorization by role**: Plane's system automation sessions require the actual agent to be a trusted preset that declares the matching role and still satisfies the unattended constraint. Cross-workspace grants, same-name custom records, and reconfigured presets are rejected.
+
+For configuration alignment, the compatibility contract, operations, and capacity planning, see [Plane research automation](docs/advanced/plane-integration.md). The manifest fields and task envelopes are owned by `docs/contracts/agent-integration/agent-manifest.v1.md` ([agent manifest and task protocol v1](https://github.com/SynlysAI/plane/blob/develop/docs/contracts/agent-integration/agent-manifest.v1.md)) on the Plane (PiLab) repository's `develop` branch.
+
+### 03 · Unified Agent Workspace
 
 Reference knowledge base documents, personal files, extension Skills, or research space nodes in the same chat interface. View task execution status and receive answers or generated files directly in the conversation.
 
@@ -172,7 +192,7 @@ For critical operations such as modifying files or calling high-risk external AP
 
 </details>
 
-### 03 · Knowledge Bases and RAG
+### 04 · Knowledge Bases and RAG
 
 Manage team materials centrally and parse them into structured knowledge bases. Agents can retrieve relevant document chunks as context for answering questions.
 
@@ -219,7 +239,7 @@ Automatically generate single-hop and multi-hop Q&A pairs.
 
 </details>
 
-### 04 · Knowledge Graphs and Mind Maps
+### 05 · Knowledge Graphs and Mind Maps
 
 Extract entities and relationships from unstructured documents to build knowledge graphs. Explore entity relationships in an interactive topology graph, or automatically generate clear mind maps from file hierarchy and topic metadata.
 
@@ -246,7 +266,7 @@ Based on file directory structure, category tags, and metadata, automatically ge
 
 </details>
 
-### 05 · Multi-Agent Execution and Extensions
+### 06 · Multi-Agent Execution and Extensions
 
 An Agent can flexibly combine models, prompts, knowledge bases, external tools, and specialized sub-agents. For complex tasks, the main agent plans and decomposes the work, multiple SubAgents execute in parallel, and Skills and MCP provide capability extensions.
 
@@ -305,7 +325,7 @@ Built-in tool list
 
 </details>
 
-### 06 · Sandbox Workspace and Artifacts
+### 07 · Sandbox Workspace and Artifacts
 
 Agents can read and write files through sandbox tools. In addition to answering questions in the conversation, agents can turn analysis results into Markdown documents, data tables, HTML pages, or executable code, and view or download them in the workspace at any time.
 
@@ -340,7 +360,7 @@ When a task finishes, structured delivery cards appear in the conversation with 
 
 </details>
 
-### 07 · Team Governance and Operations
+### 08 · Team Governance and Operations
 
 Built for collaboration across teams and enterprises. Administrators centrally manage members and departments, configure model credentials and API Keys, and monitor platform operations and usage metrics through dashboards.
 

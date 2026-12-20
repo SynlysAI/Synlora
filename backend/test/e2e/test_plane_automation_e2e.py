@@ -236,8 +236,8 @@ async def test_plane_automation_preset_runs_end_to_end(e2e_client, e2e_headers):
             json={
                 "text": (
                     "PLANE_AUTOMATION_E2E 任务：判定行动项 task-e2e-1 是否逾期。"
-                    '只输出 JSON：{"match": bool, "confidence": number, "reasons": string[],'
-                    ' "evidence_refs": [{"kind": string, "id": string}]}'
+                    '只输出 plane-agent-result.v1：{"schema", "task", "run_id", "summary",'
+                    ' "findings": [{"title", "description", "subject_ref", "evidence_refs", "confidence", "category"}]}'
                 ),
                 "external_run_id": external_run_id,
             },
@@ -258,8 +258,10 @@ async def test_plane_automation_preset_runs_end_to_end(e2e_client, e2e_headers):
         assert types[0:2] == ["turn/start", "user/message"]
         assert "tool/call" not in types and "ask/user" not in types  # 零能力：无工具调用、无提问
         assistant = next(event for event in events if event["type"] == "assistant/message")
-        judgement = json.loads(assistant["payload"]["content"])
-        assert judgement["match"] is True and judgement["evidence_refs"][0]["id"] == "task-e2e-1"
+        result = json.loads(assistant["payload"]["content"])
+        assert result["schema"] == "plane-agent-result.v1" and result["task"] == "research_alert.action_match"
+        assert result["findings"][0]["evidence_refs"] == ["task:task-e2e-1"]
+        assert result["findings"][0]["confidence"] == 0.92
 
         run = await _read_run_row(v1_run_id)
         assert run["status"] == "completed" and run["source"] == "plane" and run["channel"] == "plane"
@@ -411,8 +413,9 @@ async def test_plane_system_judge_exposes_only_granted_tools(e2e_client, e2e_hea
         tool_calls = [event["payload"]["tool_call"]["name"] for event in events if event["type"] == "tool/call"]
         assert tool_calls == ["list_research_node_tasks"]
         assistant = next(event for event in events if event["type"] == "assistant/message")
-        judgement = json.loads(assistant["payload"]["content"])
-        assert judgement["match"] is True and judgement["evidence_refs"] == ["task:ci-authorized-task"]
+        result = json.loads(assistant["payload"]["content"])
+        assert result["schema"] == "plane-agent-result.v1"
+        assert result["findings"][0]["evidence_refs"] == ["task:ci-authorized-task"]
         assert (await _read_run_row(submitted.json()["run_id"]))["status"] == "completed"
     finally:
         if thread_id:

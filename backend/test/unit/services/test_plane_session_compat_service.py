@@ -676,6 +676,67 @@ async def test_create_session_passes_no_shared_project_for_plane_sessions(monkey
 
 
 @pytest.mark.asyncio
+async def test_create_session_records_surface_and_checks_schedule_agent(monkeypatch):
+    """surface 落进会话 metadata；schedule 会话只接受当前发布 schedule 入口的智能体。"""
+    stored_metadata: list[dict] = []
+    checked: list[str] = []
+    published = {"surfaces": ["chat"]}
+
+    class FakeAgentRepository:
+        def __init__(self, _db):
+            pass
+
+        async def get_visible_by_slug(self, *, slug, user, **_kwargs):
+            checked.append(slug)
+            return SimpleNamespace(slug=slug)
+
+    async def fake_thread_view(**kwargs):
+        stored_metadata.append(kwargs["metadata"])
+        return {"id": "thread-1"}
+
+    class FakeConversationRepository:
+        def __init__(self, _db):
+            pass
+
+        async def get_conversation_by_thread_id(self, _thread_id):
+            return SimpleNamespace(
+                thread_id="thread-1",
+                agent_id="default-chatbot",
+                uid=USER.uid,
+                title="",
+                status="active",
+                project_id=None,
+                extra_metadata={"source": "plane", "plane": {}},
+                created_at=None,
+                updated_at=None,
+            )
+
+    monkeypatch.setattr(service, "ConversationRepository", FakeConversationRepository)
+    monkeypatch.setattr(service, "create_thread_view", fake_thread_view)
+    monkeypatch.setattr(service, "AgentRepository", FakeAgentRepository)
+    monkeypatch.setattr(service, "published_manifest", lambda _agent: SimpleNamespace(surfaces=published["surfaces"]))
+    compat = service.PlaneSessionCompatService(FakeDb())
+
+    await compat.create_session(user=USER, body={"title": "对话"})
+    assert stored_metadata[-1]["plane"]["surface"] == "chat"
+    assert checked == []
+
+    with pytest.raises(HTTPException) as rejected:
+        await compat.create_session(user=USER, body={"title": "定时", "surface": "schedule"})
+    assert rejected.value.status_code == 403
+    assert stored_metadata[-1]["plane"]["surface"] == "chat"  # 拒绝的请求没有创建会话
+
+    published["surfaces"] = ["chat", "schedule"]
+    await compat.create_session(user=USER, body={"title": "定时", "surface": "schedule", "assistant_id": "patrol"})
+    assert stored_metadata[-1]["plane"]["surface"] == "schedule"
+    assert checked == ["default-chatbot", "patrol"]
+
+    with pytest.raises(HTTPException) as invalid:
+        await compat.create_session(user=USER, body={"title": "t", "surface": "other"})
+    assert invalid.value.status_code == 422
+
+
+@pytest.mark.asyncio
 async def test_submit_run_keeps_session_project_without_rebinding_shared_workspace(monkeypatch):
     """提交运行不再把会话重绑到 Plane 共享工作区项目，历史文件不进入新 Run 的 Workdir。"""
     conversation = SimpleNamespace(
@@ -789,6 +850,72 @@ async def test_submit_run_records_plane_user_in_origin_metadata(monkeypatch):
     assert saved == [plane_user, None]
 
 
+@pytest.mark.asyncio
+async def test_submit_run_carries_surface_and_rechecks_schedule_agent(monkeypatch):
+    """定时会话提交时 surface 随运行保存；智能体不再发布 schedule 入口时拒绝提交。"""
+    conversation = SimpleNamespace(
+        thread_id="thread-1",
+        agent_id="patrol",
+        uid=USER.uid,
+        title="",
+        status="active",
+        project_id=None,
+        extra_metadata={"source": "plane", "plane": {"surface": "schedule"}},
+        created_at=None,
+        updated_at=None,
+    )
+    published = {"surfaces": ["chat", "schedule"]}
+    surfaces_seen: list = []
+
+    class FakeConversationRepository:
+        def __init__(self, _db):
+            pass
+
+        async def get_conversation_by_thread_id(self, _thread_id):
+            return conversation
+
+    class FakeAgentRepository:
+        def __init__(self, _db):
+            pass
+
+        async def get_visible_by_slug(self, *, slug, user, **_kwargs):
+            return SimpleNamespace(slug=slug)
+
+    class FakeRunRepository:
+        async def create(self, _values):
+            return None
+
+    async def noop(self, *_args, **_kwargs):
+        return None
+
+    async def fake_submit(*, request_input, current_user, db):
+        surfaces_seen.append(request_input.origin.metadata["plane"]["surface"])
+        return {"status": "queued", "run_id": "run-1"}
+
+    monkeypatch.setattr(service, "ConversationRepository", FakeConversationRepository)
+    monkeypatch.setattr(service, "AgentRepository", FakeAgentRepository)
+    monkeypatch.setattr(service, "published_manifest", lambda _agent: SimpleNamespace(surfaces=published["surfaces"]))
+    monkeypatch.setattr(service, "submit_agent_request", fake_submit)
+    for name in ("_append_turn_start", "_append_user_message_event", "_maybe_set_title"):
+        monkeypatch.setattr(service.PlaneSessionCompatService, name, noop)
+    compat = service.PlaneSessionCompatService(FakeDb())
+    compat.runs = FakeRunRepository()
+
+    await compat.submit_run(thread_id="thread-1", user=USER, text="信封")
+    assert surfaces_seen == ["schedule"]
+
+    conversation.extra_metadata["plane"]["surface"] = "chat"
+    await compat.submit_run(thread_id="thread-1", user=USER, text="你好")
+    assert surfaces_seen == ["schedule", "chat"]
+
+    conversation.extra_metadata["plane"]["surface"] = "schedule"
+    published["surfaces"] = ["chat"]
+    with pytest.raises(HTTPException) as rejected:
+        await compat.submit_run(thread_id="thread-1", user=USER, text="信封")
+    assert rejected.value.status_code == 403
+    assert surfaces_seen == ["schedule", "chat"]  # 拒绝的提交没有入队
+
+
 # ---------------------------------------------------------------------------
 # 上下文校验
 # ---------------------------------------------------------------------------
@@ -825,7 +952,7 @@ def test_system_mcp_must_bind_the_signed_grant_and_exact_research_endpoint():
     """SYSTEM 只接受同一 grant、目标工作区与只读科研 MCP 入口。"""
     context = _context(
         subject={"plane_user_id": "p1", "scope_kind": "SYSTEM_AUTOMATION"},
-        policy={"allowed_tools": ["list_research_node_tasks"]},
+        policy={"policy_id": "automation:research_alert.action_match", "allowed_tools": ["list_research_node_tasks"]},
     )
     mcp = PlaneMcpRuntime(
         url="http://plane.test/api/research/workspaces/ws-slug/agent-access/mcp/",
@@ -838,13 +965,31 @@ def test_system_mcp_must_bind_the_signed_grant_and_exact_research_endpoint():
             context_service.validate_plane_mcp_scope(mcp.model_copy(update=update), context)
 
     from yuxi.services.plane_auth_service import system_plane_identity
+    from yuxi.storage.postgres.models_business import Agent
 
-    kwargs = {"agent_slug": "plane-alert-judge", "context_token": "scope", "mcp_token": "scope", "plane_mcp": mcp}
+    trusted = {
+        "slug": "plane-alert-judge",
+        "backend_id": "ChatbotAgent",
+        "is_subagent": False,
+        "created_by": None,
+        "config_json": {"context": {}},
+    }
+    agent = Agent(**trusted)
     scoped_uid = f"plane:{system_plane_identity('ws-1', 'p1')}"
-    context_service.validate_system_runtime(context, uid=scoped_uid, **kwargs)
+    context_service.validate_system_agent(context, uid=scoped_uid, agent=agent)
     for uid in ("plane:p1", f"plane:{system_plane_identity('ws-other', 'p1')}"):
         with pytest.raises(ResearchContextError):
-            context_service.validate_system_runtime(context, uid=uid, **kwargs)
+            context_service.validate_system_agent(context, uid=uid, agent=agent)
+    for changes in (
+        {"backend_id": "SubAgentBackend"},
+        {"created_by": "member"},
+        {"is_subagent": True},
+        {"config_json": {"context": {"tools": ["ask_user_question"]}}},
+    ):
+        with pytest.raises(ResearchContextError):
+            context_service.validate_system_agent(context, uid=scoped_uid, agent=Agent(**{**trusted, **changes}))
+    with pytest.raises(ResearchContextError):
+        context_service.validate_system_agent(context, uid=scoped_uid, agent=None)
 
 
 def test_plane_metadata_scope_validation():

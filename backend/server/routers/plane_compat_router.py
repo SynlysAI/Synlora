@@ -12,7 +12,7 @@ import json
 import re
 import time
 from pathlib import PurePosixPath
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
@@ -44,9 +44,9 @@ from yuxi.services.plane_context_service import (
     ResearchContextError,
     ResearchContextMetadata,
     validate_plane_mcp_scope,
-    validate_system_runtime,
     validate_plane_metadata_scope,
     validate_research_context,
+    validate_system_runtime,
 )
 from yuxi.services.plane_session_compat_service import PlaneSessionCompatService
 from yuxi.services.plane_rws_runtime import PlaneRwsRunService, PlaneRwsRuntimeError
@@ -275,6 +275,9 @@ class SessionCreateBody(BaseModel):
     research_context: ResearchContextMetadata | None = None
     plane_mcp: PlaneMcpRuntime | None = None
     plane_meta: dict | None = None
+    # Plane 的会话入口：chat 是 Dock 对话，schedule 是 Dock 定时计划的一次运行。
+    # schedule 会话在 Synlora 侧只装配 Plane 注入的只读工具，不注册任何本地工具。
+    surface: Literal["chat", "schedule"] = "chat"
 
     @field_validator("approval_mode")
     @classmethod
@@ -400,30 +403,26 @@ async def plane_create_session(
         raise HTTPException(403, "科研系统委托必须使用已回验的判定上下文")
     if research_context is not None:
         token = request.headers.get("X-Research-Context-Token", "")
+        mcp_token = request.headers.get("X-Plane-MCP-Token", "")
         try:
             await validate_research_context(token=token, expected=research_context)
-            validate_system_runtime(
+            await validate_system_runtime(
                 research_context,
-                uid=user.uid,
+                db=db,
+                user=user,
                 agent_slug=body.assistant_id,
                 context_token=token,
-                mcp_token=request.headers.get("X-Plane-MCP-Token", ""),
+                mcp_token=mcp_token,
                 plane_mcp=body.plane_mcp,
             )
-        except ResearchContextError as exc:
-            raise HTTPException(exc.status_code, exc.message)
-        if body.plane_mcp is not None:
-            try:
+            if body.plane_mcp is not None and not research_context.is_system_automation:
                 validate_plane_mcp_scope(body.plane_mcp, research_context)
-            except ResearchContextError as exc:
-                raise HTTPException(exc.status_code, exc.message)
-            if not request.headers.get("X-Plane-MCP-Token", ""):
-                raise HTTPException(401, "缺少 Plane MCP 令牌")
-        if body.plane_meta is not None:
-            try:
+                if not mcp_token:
+                    raise HTTPException(401, "缺少 Plane MCP 令牌")
+            if body.plane_meta is not None:
                 validate_plane_metadata_scope(body.plane_meta, research_context)
-            except ResearchContextError as exc:
-                raise HTTPException(exc.status_code, exc.message)
+        except ResearchContextError as exc:
+            raise HTTPException(exc.status_code, exc.message) from exc
     elif body.plane_meta is not None:
         raise HTTPException(403, "Plane 元数据需要有效的科研上下文")
     service = PlaneSessionCompatService(db)

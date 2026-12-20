@@ -10,11 +10,13 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuxi.agents.context import BaseContext, validate_resource_selection
-from yuxi.agents.presets import AgentPreset
+from yuxi.agents.manifest import AgentManifest, AgentManifestError, parse_agent_manifest, validate_headless_agent
+from yuxi.agents.presets import AgentPreset, get_agent_preset
 from yuxi.agents.presets.default_chatbot import PRESET as DEFAULT_AGENT
 from yuxi.permissions import ResourcePermission, normalize_permission_config, resolve_agent_permission
 from yuxi.storage.postgres.models_business import Agent, User
 from yuxi.utils.datetime_utils import utc_now_naive
+from yuxi.utils.logging_config import logger
 
 DEFAULT_AGENT_SLUG = DEFAULT_AGENT.slug
 DEFAULT_AGENT_NAME = DEFAULT_AGENT.name
@@ -68,6 +70,66 @@ def user_can_manage_agent(user: User, agent: Agent) -> bool:
     if is_builtin_agent(agent):
         return user.role in ADMIN_ROLES
     return resolve_agent_permission(user, agent) == ResourcePermission.MANAGE
+
+
+def trusted_preset_manifest(agent: Agent) -> AgentManifest | None:
+    """返回由启动流程登记、且仍使用预置后端的代码清单。"""
+    preset = get_agent_preset(agent.slug)
+    # 自建 Agent 的 created_by 由认证入口填写；启动登记不冒用既有创建者。
+    if preset is None or agent.created_by is not None or agent.backend_id != preset.backend_id or agent.is_subagent:
+        return None
+    return preset.manifest
+
+
+def validate_unattended_agent(agent: Agent) -> None:
+    """发布了后台任务的智能体在每次提交和执行前仍须满足无人值守约束。
+
+    Raises:
+        AgentManifestError: 当前配置让智能体不能再无人值守（带了工具、技能、子智能体等）。
+    """
+    # 看原始声明而不是对外目录：目录会把不合规的定时入口藏起来，藏起来不等于可以运行。
+    slug = getattr(agent, "slug", None)
+    backend_id = getattr(agent, "backend_id", None)
+    config = getattr(agent, "config_json", None) or {}
+    if not isinstance(config, dict):
+        return
+    preset = trusted_preset_manifest(agent) if slug else None
+    declared = preset
+    if declared is None:
+        raw = config.get("manifest")
+        if raw is None:
+            return
+        try:
+            declared = parse_agent_manifest(raw)
+        except AgentManifestError:
+            return
+    if declared.schedule is None or "schedule" not in declared.surfaces:
+        return
+    # 自建定时清单只在平台管理员批准后才生效；预置由代码保证。
+    if preset is None and not declared.schedule.approved:
+        return
+    validate_headless_agent(backend_id=backend_id, context=config.get("context") or {})
+
+
+def agent_origin(agent: Agent) -> Literal["preset", "custom"]:
+    """返回目录条目的来源：启动登记且未被改配的预置记录是 preset，其余记录是 custom。
+
+    Args:
+        agent: 目录中的一条智能体记录。
+
+    Returns:
+        ``preset`` 或 ``custom``。判定与预置任务角色的来源一致：slug 是已登记的预置、创建者为空、
+        后端与预置相同；同名自建记录和换过后端的记录都算自建。
+    """
+    preset = get_agent_preset(agent.slug)
+    if preset is not None and agent.created_by is None and agent.backend_id == preset.backend_id:
+        return "preset"
+    return "custom"
+
+
+def _shipped_manifest(slug: str) -> AgentManifest | None:
+    preset = get_agent_preset(slug)
+    return preset.manifest if preset is not None else None
 
 
 def _slugify(value: str | None) -> str:
@@ -256,7 +318,8 @@ class AgentRepository:
         base = _slugify(desired or name)
         candidate = base
         idx = 2
-        while await self._slug_exists(candidate):
+        # 预置 slug 由代码保留：启动登记按 slug 复用已有记录，不能落到自建记录上。
+        while get_agent_preset(candidate) is not None or await self._slug_exists(candidate):
             suffix = f"-{idx}"
             candidate = f"{base[: 80 - len(suffix)]}{suffix}"
             idx += 1
@@ -302,19 +365,30 @@ class AgentRepository:
 
         from yuxi.agents.buildin import get_agent_backend
 
+        agent_slug = await self._unique_slug(slug, name)
+        patch = config_json or {}
+        config = merge_agent_config_json(
+            {"context": {}},
+            patch,
+            resource_access=config_resource_access or {},
+            context_schema=get_agent_backend(backend_id).context_schema,
+        )
+        if "manifest" in patch:
+            _save_custom_manifest(
+                config,
+                slug=agent_slug,
+                is_subagent=resolved_is_subagent,
+                actor_role=getattr(creator, "role", None),
+                backend_id=backend_id,
+            )
         agent = Agent(
-            slug=await self._unique_slug(slug, name),
+            slug=agent_slug,
             backend_id=backend_id,
             name=name.strip() or "未命名智能体",
             description=description,
             icon=icon,
             pics=pics or [],
-            config_json=merge_agent_config_json(
-                {"context": {}},
-                config_json or {},
-                resource_access=config_resource_access or {},
-                context_schema=get_agent_backend(backend_id).context_schema,
-            ),
+            config_json=config,
             share_config=normalized_share_config,
             is_default=False,
             is_subagent=resolved_is_subagent,
@@ -362,12 +436,24 @@ class AgentRepository:
             row = result.one_or_none()
             if row is None:
                 raise ValueError("智能体不存在")
-            agent.config_json = merge_agent_config_json(
+            config = merge_agent_config_json(
                 row[0],
                 config_json,
                 resource_access=config_resource_access or {},
                 context_schema=get_agent_backend(agent.backend_id).context_schema,
             )
+            if "manifest" in config_json:
+                _save_custom_manifest(
+                    config,
+                    slug=agent.slug,
+                    is_subagent=agent.is_subagent,
+                    actor_role=getattr(updater, "role", None),
+                    backend_id=agent.backend_id,
+                )
+            preset_manifest = trusted_preset_manifest(agent)
+            if preset_manifest and "schedule" in preset_manifest.surfaces and "context" in config_json:
+                validate_headless_agent(backend_id=agent.backend_id, context=config["context"])
+            agent.config_json = config
         if share_config is not None:
             if is_builtin_agent(agent):
                 agent.share_config = DEFAULT_SHARE_CONFIG.copy()
@@ -397,6 +483,12 @@ class AgentRepository:
         backend_info_cache: dict[tuple[str, bool, str], dict] | None = None,
     ) -> dict[str, Any]:
         data = agent.to_dict()
+        manifest = _public_manifest(agent)
+        data["manifest"] = manifest.model_dump(mode="json", by_alias=True, exclude_none=True)
+        data["config_json"] = {key: value for key, value in data["config_json"].items() if key != "manifest"}
+        data["manifest_editable"] = (
+            not agent.is_subagent and _shipped_manifest(agent.slug) is None and user_can_manage_agent(user, agent)
+        )
         data["share_config"] = normalize_permission_config(
             agent.share_config,
         )
@@ -406,6 +498,7 @@ class AgentRepository:
         data["effective_permission"] = permission.value
         data["is_builtin"] = is_builtin
         data["permission_locked"] = is_builtin
+        data["origin"] = agent_origin(agent)
 
         from yuxi.agents.buildin import get_agent_backend
 
@@ -426,6 +519,96 @@ class AgentRepository:
         if include_configurable_items:
             data["configurable_items"] = backend_info.get("configurable_items", {})
         return data
+
+
+_BUILTIN_ROLE_PREFIXES = ("research_alert.", "reagent.", "research.topic_patrol")
+
+
+def _parse_custom_manifest(raw: dict, *, actor_role: str | None, backend_id: str, context: dict) -> AgentManifest:
+    """自建清单：对话入口对管理者开放；后台任务只对平台管理员开放，且必须满足无人值守约束。"""
+    manifest = parse_agent_manifest(raw)
+    if manifest.task is not None and any(role.startswith(_BUILTIN_ROLE_PREFIXES) for role in manifest.task.roles):
+        raise AgentManifestError("自建智能体不能占用内置自动化角色")
+    if "schedule" in manifest.surfaces:
+        if actor_role != "superadmin":
+            raise AgentManifestError("只有平台管理员可以发布自建后台任务")
+        # 保存时就拒绝不能无人值守的配置：提交和执行前还会再查一次。
+        validate_headless_agent(backend_id=backend_id, context=context)
+        manifest = manifest.model_copy(update={"schedule": manifest.schedule.model_copy(update={"approved": True})})
+    return manifest
+
+
+def _save_custom_manifest(
+    config: dict, *, slug: str, is_subagent: bool, actor_role: str | None, backend_id: str
+) -> None:
+    """在持久化前拒绝保留角色、子智能体入口和越权的后台任务。"""
+    if _shipped_manifest(slug) is not None or is_subagent:
+        raise AgentManifestError("预置清单和子智能体入口不可修改")
+    if config["manifest"] is None:
+        config.pop("manifest")
+        return
+    manifest = _parse_custom_manifest(
+        config["manifest"], actor_role=actor_role, backend_id=backend_id, context=config.get("context") or {}
+    )
+    persisted = manifest.model_dump(mode="json", by_alias=True, exclude_none=True)
+    # ``approved`` 对外不序列化（Field(exclude=True)），但必须随记录持久化。
+    if manifest.schedule is not None and manifest.schedule.approved:
+        persisted.setdefault("schedule", {})["approved"] = True
+    config["manifest"] = persisted
+
+
+def _public_manifest(agent: Agent) -> AgentManifest:
+    """给兼容客户端提供缺省对话声明，只公开当前有效的显式清单。"""
+    explicit = _shipped_manifest(agent.slug)
+    if agent.is_subagent or (explicit is not None and trusted_preset_manifest(agent) is None):
+        return AgentManifest(schema="synlora-agent-manifest.v1", surfaces=[])
+    if explicit is not None:
+        try:
+            if "schedule" in explicit.surfaces:
+                validate_headless_agent(
+                    backend_id=agent.backend_id, context=(agent.config_json or {}).get("context", {})
+                )
+        except AgentManifestError:
+            _warn_once(agent.slug, f"已隐藏不符合无人值守约束的预置清单：{agent.slug}")
+            return AgentManifest(schema="synlora-agent-manifest.v1", surfaces=[])
+        return explicit
+    raw = (agent.config_json or {}).get("manifest")
+    if raw is not None:
+        try:
+            manifest = parse_agent_manifest(raw)
+        except AgentManifestError:
+            _warn_once(agent.slug, f"已忽略无法解析的自建清单：{agent.slug}")
+            return AgentManifest(schema="synlora-agent-manifest.v1")
+        if "schedule" in manifest.surfaces:
+            # 只有平台管理员批准过的自建定时清单才发布；存量未批准声明按对话入口处理。
+            if manifest.schedule is None or not manifest.schedule.approved:
+                _warn_once(agent.slug, f"已忽略未经平台管理员批准的自建定时清单：{agent.slug}")
+                return AgentManifest(schema="synlora-agent-manifest.v1", surfaces=["chat"])
+            # 发布后仍要满足无人值守约束；不满足时按对话入口发布，不提供定时入口。
+            try:
+                validate_headless_agent(
+                    backend_id=agent.backend_id, context=(agent.config_json or {}).get("context", {})
+                )
+            except AgentManifestError:
+                _warn_once(agent.slug, f"已隐藏不符合无人值守约束的自建定时清单：{agent.slug}")
+                return AgentManifest(schema="synlora-agent-manifest.v1", surfaces=["chat"])
+        return manifest
+    return AgentManifest(schema="synlora-agent-manifest.v1")
+
+
+def published_manifest(agent: Agent) -> AgentManifest:
+    """返回智能体当前对外发布的清单；定时会话等调用方据此核对入口是否仍有效。"""
+    return _public_manifest(agent)
+
+
+_warned: set[tuple[str, str]] = set()
+
+
+def _warn_once(slug: str, message: str) -> None:
+    """同一记录的同一告警只记一次；目录每次读取都会序列化全部可见智能体。"""
+    if (slug, message) not in _warned:
+        _warned.add((slug, message))
+        logger.warning(message)
 
 
 def merge_agent_config_json(

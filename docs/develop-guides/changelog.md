@@ -6,6 +6,22 @@
 
 ## v0.21.0.dev2
 
+### 功能
+
+- 智能体清单：`GET /api/agent` 为每个可见智能体返回 `manifest`，声明对话或后台任务入口、所需的只读工具档位和预置任务角色。预置 `plane-alert-judge` 发布 `research_alert.action_match` 角色。预置 `slug` 由代码保留，自建智能体使用预置 `slug` 时改用其他 `slug`。
+- 智能体目录带来源：`GET /api/agent` 的每个条目新增 `origin`，启动登记且未被改配的预置是 `preset`，自建（含同名自建记录）是 `custom`，供 Plane 的 Agent Dock 标出来源。
+- 科研后台授权按清单角色匹配：`SYSTEM_AUTOMATION` 会话在创建、提交和 worker 准备执行时，要求实际智能体是声明了 grant 对应角色的可信预置，且配置满足无人值守约束（`ChatbotAgent` 主智能体，工具、技能、预加载技能、子智能体、MCP、知识库为空或缺省）。跨工作区、同名自建记录和让预置不再满足约束的配置都会被拒绝；worker 校验失败时 run 以 `failed` 收尾，`error_type` 为 `manifest_persist_failed`。
+
+- 系统委托身份可读目录：`GET /api/agent` 对 Plane 的系统委托身份放行，供它按清单角色匹配内置自动化的候选；其余 `/api/agent/*` 对该身份仍返回 403。
+- 判定预置输出标准信封：`plane-alert-judge` 的人设升到 v4，输入是 `plane-agent-task.v1` 任务信封，输出是 `plane-agent-result.v1` 结果信封（`findings`），顶层字段限定为 `schema`、`task`、`run_id`、`summary`、`findings`（测试环境实例验收发现真实模型会把旧版顶层字段写进信封）。已落库的预置在下次启动时升级，管理员改过的人设不覆盖。
+- 自建后台任务：平台管理员可以给满足无人值守约束的自建智能体发布 `schedule`，目录带出定时入口和 `params_schema`；其他管理者保存时返回 422，占用内置自动化角色一律拒绝。存量声明没有批准标记，仍按对话入口发布。提交和执行前都会复查无人值守约束，改配后的运行不执行。
+- 课题巡检预置：新增代码拥有的 `plane-topic-patrol`，发布对话与定时两个入口，角色 `research.topic_patrol`；人设只巡检回看窗口内有事件的科研链并限制每条链读取的阶段数，`params_schema` 暴露回看天数与阶段上限。自建智能体不能占用该角色。
+- 定时运行只装配 Plane 注入的只读工具：`POST /api/v1/sessions` 新增 `surface`（`chat` 对话、`schedule` 定时，缺省 `chat`），Plane 的 Dock 定时计划按 `schedule` 创建会话。这类会话的运行不注册任何本地工具（命令执行、文件读写、交付、记忆、待办、提问），只装配 Plane 统一 MCP 的只读工具；创建、提交、执行前三处核对智能体当前仍发布 `schedule` 入口，否则拒绝。试点验收发现无人值守约束只约束智能体声明的字段，拦不住基础工具集，这一条补上该边界。
+
+### 边界
+
+- Dock 对话会话的装配不变。Plane 侧的定时计划绑定、调度与结果落地见 Plane 仓库 ADR 0004 的 P4/P5。决策见 [发布 Plane 可发现的智能体清单](./decisions/implemented/2026-12-18-plane-agent-manifest.md) 和 [为 Plane 开放任务信封、目录读取与自建定时清单](./decisions/implemented/2026-12-19-plane-agent-task-and-custom-schedule.md)。
+
 ### 修复
 
 - 统一模型上下文窗口解析：模型配置 `context_length` > models.dev 供应商目录 > LangChain profile > 全局目录 > 100K。自动压缩阈值、Token 用量快照、overflow 裁剪、模型列表和状态面板使用同一结果；自定义供应商模型（如 GLM 5.4）留空时按目录值生效，不再显示“--”或空圆环。模型列表与配置弹窗显示生效上下文及来源，旧线程刷新时按同一 Run 的 manifest 补齐缺失字段。

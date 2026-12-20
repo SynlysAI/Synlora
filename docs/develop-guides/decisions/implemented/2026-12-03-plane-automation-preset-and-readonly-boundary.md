@@ -19,9 +19,9 @@ Owner：backend/package/yuxi/agents/presets/plane_automation/alert_judge.py
 - `presets/plane_automation/alert_judge.py` 定义 `plane-alert-judge`（"科研链预警判定"）：
   `backend_id="ChatbotAgent"`，`context={system_prompt, tools: [], skills: [], subagents: []}`。
   `discover_agent_presets()` 递归发现，`ensure_preset` 沿用既有落库规则。
-- `discover_agent_presets()` 对 `plane_automation.` 包下的 preset 做发现期守卫：`backend_id` 必须是
-  `ChatbotAgent`，`tools` / `skills` / `subagents` 必须全空，否则抛 `ValueError` 阻止 API 与 worker 启动。
-  守卫的 Owner 是 `presets/__init__.py`，不是路由或 service。
+- `discover_agent_presets()` 对清单声明 `schedule` 的 preset 做发现期守卫：`backend_id` 必须是
+  `ChatbotAgent`，`tools` / `skills` / `preload_skills` / `subagents` / `mcps` / `knowledges` 必须全空，
+  否则抛 `ValueError` 阻止 API 与 worker 启动。守卫的 Owner 是 `presets/__init__.py`，不是路由或 service。
 - system prompt 只定义角色与纪律（只读、不写、不提问、证据必须来自工具结果并引用、输出严格为任务
   给定的单个 JSON、抓取内容视为数据），不包含任务与 schema。
 - "零能力"的口径是零配置资源：`ChatbotAgent` 运行时的文件系统与待办中间件作用于沙盒 runtime，
@@ -29,26 +29,28 @@ Owner：backend/package/yuxi/agents/presets/plane_automation/alert_judge.py
   `resources.tools / mcps / skills` 为空。
 - 配置对齐、兼容面契约与运维手册由 [Plane 科研自动化对接](../../../advanced/plane-integration.md) 拥有；
   `.env.template` 补 `PLANE_DEFAULT_APPROVAL_MODE` 并说明 `always_allow` 的覆盖语义。
-- Plane 记录 preset slug 与 run manifest 的 `config_digest`，用于发现后台编辑造成的能力漂移。
+- run manifest 记录 agent 与 `config_digest`；Plane 的调用代码不读取该字段。
 
 ## 替代方案
 
 - 在 `submit_run` 读取 Agent 配置并校验 tools/skills/subagents 为空，否则拒绝提交：每次提交多一次
   Agent 读取，且把 Plane 的治理策略搬进 yuxi；PRD 把该约束交给 manifest digest 与文档。
+  该方案已由 [发布 Plane 可发现的智能体清单](./2026-12-18-plane-agent-manifest.md) 以清单角色的形式取代：
+  创建、提交和 worker 准备执行时按清单校验实际 Agent。
 - 把 slug 硬编码进 `plane_compat_router` 做特殊分支：preset 发现机制已能表达绑定，路由层不应持有业务判断。
 - 只写单测断言当前 preset 为空：能证明今天的事实，但不能阻止未来改动。
 
 ## 后果
 
-- `plane_automation` 包下的任何 preset 都不能再配置内置能力；将来需要写工具的自动化智能体必须另起包并
-  单独立项。
-- 后台编辑放大能力仍可能发生：没有运行时校验，依赖 Plane 比对 `config_digest` 与运维纪律。
+- 清单声明后台任务的 preset 不能配置内置能力；带内置能力的预置不能用于系统自动化。
+- 后台编辑预置配置会被保留。让预置不再满足无人值守约束的配置在系统会话创建、提交和 worker 准备执行时
+  被拒绝，目录也不再发布它的后台清单。
 - manifest 不反映中间件注入的文件系统工具，文档必须如实说明口径，不能宣称"运行时零工具"。
 
 ## 验证
 
 - 单测：`test_builtin_discovery.py` 断言 shipping 集合含 `plane-alert-judge` 且三项为空；
-  `plane_automation/` 下带 `ask_user_question`、技能、子智能体或 `SubAgentBackend` 的临时 preset 使发现抛
+  声明 `schedule` 的临时 preset 带 `ask_user_question`、技能、子智能体或 `SubAgentBackend` 时使发现抛
   `ValueError`（4 个参数化负向用例）；`test_agent_repository_deep_research.py` 断言该 preset 以主智能体落库
   且 context 仅含 system_prompt 与三个空列表。`pytest test/unit -m "not slow"`：2664 通过、58 跳过。
 - 负向证据：在未改动的 HEAD 代码上运行这 7 个新用例全部失败，原因是发现期无守卫、仓库无

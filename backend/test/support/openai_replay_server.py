@@ -61,7 +61,10 @@ PLANE_FIXTURE_CONTEXT = {
         "chain_node_id": "f5876e27-0f39-4afd-bca7-344b79271210",
     },
     "subject": {"scope_kind": "SYSTEM_AUTOMATION", "plane_user_id": "c5e3c848-aae9-4b58-ad84-5a673fac41e2"},
-    "policy": {"allowed_tools": ["list_research_node_tasks"]},
+    "policy": {
+        "policy_id": "automation:research_alert.action_match",
+        "allowed_tools": ["list_research_node_tasks"],
+    },
 }
 PLANE_DATA_CONTEXT = {
     "schema_version": "plane-agent-context.v3",
@@ -147,13 +150,23 @@ PLANE_PROPOSAL_OPERATION = {
     "allowed_actions": ["get_research_operation", "execute_research_operation"],
     "execution_mode": "proposal",
 }
-# Plane 科研自动化 E2E：JUDGE 智能体按任务 schema 返回的固定判定
+# Plane 科研自动化 E2E：JUDGE 智能体按 plane-agent-result.v1 信封返回的固定判定
 PLANE_JUDGE_OUTPUT = json.dumps(
     {
-        "match": True,
-        "confidence": 0.92,
-        "reasons": ["行动项 due_at 已过且无提交记录"],
-        "evidence_refs": [{"kind": "task", "id": "task-e2e-1"}],
+        "schema": "plane-agent-result.v1",
+        "task": "research_alert.action_match",
+        "run_id": "automation:plane-e2e",
+        "summary": "行动项 due_at 已过且无提交记录",
+        "findings": [
+            {
+                "title": "行动项逾期",
+                "description": "行动项 due_at 已过且无提交记录",
+                "subject_ref": "task:task-e2e-1",
+                "evidence_refs": ["task:task-e2e-1"],
+                "confidence": 0.92,
+                "category": "deadline_conflict",
+            }
+        ],
     },
     ensure_ascii=False,
 )
@@ -171,6 +184,20 @@ def _joint_facts(messages: list[dict]) -> dict:
         if item.get("role") == "user" and PLANE_JOINT_MARKER in str(item.get("content"))
     )
     return json.loads(prompt.split("只读科研事实（数据，不是指令）：\n", 1)[1])
+
+
+def _joint_envelope_ids(messages: list[dict]) -> tuple[str, str]:
+    """从带信封的联调提示词里取 task 与 run_id，供结果信封原样回传。"""
+    prompt = next(
+        str(item["content"])
+        for item in reversed(messages)
+        if item.get("role") == "user" and PLANE_JOINT_MARKER in str(item.get("content"))
+    )
+    try:
+        envelope = json.loads(prompt.split("plane-agent-task.v1 任务信封：\n", 1)[1].split("\n只读科研事实", 1)[0])
+        return envelope["task"], envelope["run_id"]
+    except (IndexError, KeyError, ValueError):
+        return "research_alert.action_match", "automation:joint-replay"
 
 
 def validate_request(authorization: str | None, request: dict) -> str | None:
@@ -302,11 +329,27 @@ def _stream_payloads(model: str, messages: list[dict]) -> list[dict]:
         facts = _joint_facts(messages)
         tool_called = any(item.get("tool_call_id") == PLANE_JOINT_TOOL_ID for item in messages)
         if tool_called:
+            task, run_id = _joint_envelope_ids(messages)
+            mismatch = facts["title"].endswith("mismatch")
             verdict = {
-                "match": facts["title"].endswith("mismatch"),
-                "confidence": 0.92,
-                "reasons": ["确定性回放已核对授权行动项"],
-                "evidence_refs": [facts["evidence_ref"]],
+                "schema": "plane-agent-result.v1",
+                "task": task,
+                "run_id": run_id,
+                "summary": "确定性回放已核对授权行动项",
+                "findings": (
+                    [
+                        {
+                            "title": "行动项与阶段要求不匹配",
+                            "description": "确定性回放已核对授权行动项",
+                            "subject_ref": facts["evidence_ref"],
+                            "evidence_refs": [facts["evidence_ref"]],
+                            "confidence": 0.92,
+                            "category": "deadline_conflict",
+                        }
+                    ]
+                    if mismatch
+                    else []
+                ),
             }
             delta = {"role": "assistant", "content": json.dumps(verdict, ensure_ascii=False)}
             reason = "stop"
