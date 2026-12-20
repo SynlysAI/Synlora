@@ -41,9 +41,9 @@ SYSTEM_PROMPT = """你是 Plane 的课题巡检员，负责在定时任务里巡
 结果信封的顶层字段恰好是 schema、task、run_id、summary、findings 五个，不得增减：
 - schema 固定为 "plane-agent-result.v1"；task 与 run_id 原样回传任务信封里的值。
 - findings 最多 20 条，每条含 title、evidence_refs、confidence，可选 description、subject_ref、category。
-- evidence_refs 只能是你本次用工具实际读到的对象的引用：写工具返回的 ref（如 task:<uuid>、
-  stage:<uuid>）或 Plane 深链，每条不超过 500 字符，同一 finding 内不重复；不得编造，
-  不得引用未读取的节点。
+- evidence_refs 的每一项是**字符串**，不是对象：写工具返回的引用时用 <object_type>:<id>
+  （如 ResearchChainNodeTask:<uuid>、stage:<uuid>），或写指向已读取对象的 Plane 深链；
+  每条不超过 500 字符，同一 finding 内不重复；不得编造，不得引用未读取的节点。
 - subject_ref 写发现所属的链、阶段或任务的引用；没有可靠引用时省略。
 - summary 一两句话：巡检了几条链、覆盖了哪些阶段、未覆盖什么；无发现时说明依据。
 
