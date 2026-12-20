@@ -16,6 +16,7 @@ Synlora 是面向科研团队的可私有部署智能体工作台。它把科研
 
 - **MetaWorkSpace**：以课题为边界，把数据、代码、知识、实验记录和 Agent 运行固定到同一工作区。课题全景用一张工作区地图讲清「代码仓 → 阶段材料 → 固定数据版本 → 知识库索引 → AI 引用」，待处理事项、阶段覆盖与存储口径同屏可见。
 - **Always on Agent**：智能体常驻 `/workspace` 与所有对话，空会话也能打开科研空间；Plane Agent Dock 的交互式会话与科研自动化按条件触发的后台 run 复用同一套运行时，长任务由后台 worker 执行并通过 SSE 回传过程。
+- **智能体清单与定时运行**：每个智能体用一份清单声明自己出现在哪些入口（对话 / 定时）、需要哪些只读工具档位、承担哪类任务；Plane 的 Agent Dock 据此发现并切换智能体，或给发布定时入口的智能体设置定时计划。定时运行只装配 Plane 注入的只读工具，不加载命令执行、文件读写和交付。
 - **连接实验与研究**：实验记录、实验附件、阶段材料与数据资产进入科研空间树；`@` 引用与批量引用把课题、阶段、文件带入对话，Agent 先读后答；原件支持 PDF、图片、文本与 Office 预览。
 - **Knowledge**：高效、精准的 Agentic RAG 套件，上传文档，解析、分块和向量索引。
 - **执行多步骤任务**：组合工具、MCP、Skills、子智能体和沙盒，产出可预览、可下载的文件。
@@ -25,11 +26,11 @@ Synlora 是面向科研团队的可私有部署智能体工作台。它把科研
 
 ## 快速启动
 
-Synlora 完全基于 Docker 启动，服务和中间件主要包括：LangGraph、Vue、FastAPI、Milvus、Neo4j、PostgreSQL、MinIO、Redis、MinerU、PaddleOCR。
+Synlora 完全基于 Docker 启动，服务和中间件主要包括：LangGraph、Vue、FastAPI、Milvus、Neo4j、PostgreSQL、MinIO、Redis、MinerU、PaddleX。
 
 ### 前置条件
 
-安装 [Docker Engine](https://docs.docker.com/get-docker/) 和 Docker Compose，并准备一个可用的大模型 API。
+安装 [Docker Engine](https://docs.docker.com/get-docker/) 和 Docker Compose，并准备一个可用的大模型 API。仓库的默认分支是 `main`，集成了 Plane 智能体清单与定时运行的改动在 `develop`。
 
 ### 1. 获取代码并初始化
 
@@ -78,7 +79,7 @@ docker compose --profile public up -d --build web-prod
 - **后端**（`backend/`）：源码以 bind mount 挂载，api 由 `uvicorn --reload`、worker 由 `watchfiles` 热重载，保存即生效；修改 Python 依赖（`pyproject.toml` / `uv.lock`）时需重建镜像：`docker compose build api worker && docker compose up -d api worker`。
 - **前端**（`web/`）：对局域网开发地址（5173，HMR）即时生效；对 web-prod 生效需重新执行上面的构建命令。
 
-沙盒 provisioner、生产 Compose 和 schema 变更的更新步骤见[日常更新代码](docs/advanced/deployment.md#日常更新代码)。
+已部署的环境用 `./scripts/deploy.sh <test|prod>` 做日常更新：测试环境后端靠源码挂载热重载，生产环境重建镜像并重启 `web`；`--web` / `--backend` 只更新一端，`--skip-pull` 部署当前检出。脚本只覆盖不改 schema 的更新，检出的代码与数据库 schema 版本不一致时拒绝执行。沙盒 provisioner、生产 Compose 和 schema 变更的更新步骤见[日常更新代码](docs/advanced/deployment.md#日常更新代码)。
 
 公网入口（域名、反向代理与反向隧道）属于部署环境配置，不在本仓库内维护。
 
@@ -90,17 +91,33 @@ docker compose --profile public up -d --build web-prod
 - [知识库教程](docs/intro/knowledge-base.md)：创建知识库并验证检索。
 - [智能体开发](docs/agents/agents-config.md)：配置 Agent、工具和扩展。
 - [Plane 科研自动化](docs/advanced/plane-integration.md)：对接 PiLab/Plane 的 Agent Dock、自动化运行与权限边界。
+- [智能体清单与任务协议](https://github.com/SynlysAI/plane/blob/develop/docs/contracts/agent-integration/agent-manifest.v1.md)：Plane 与 Synlora 之间的清单、任务信封与调用协议（契约由 Plane 仓库 `develop` 分支的 `docs/contracts/agent-integration/agent-manifest.v1.md` 拥有）。
 - [生产部署](docs/advanced/deployment.md)：部署、升级、备份和排障。
 - [版本变更记录](docs/develop-guides/changelog.md)：查看已发布变更。
 
+## 技术栈
+
+| 层 | 技术 | 主要职责 |
+| --- | --- | --- |
+| 前端 | Vue 3、Vite、Pinia、Ant Design Vue、G6 | 工作区、配置界面、知识导图与实时运行展示 |
+| API 与运行时 | FastAPI、LangGraph、ARQ | 请求接入、智能体编排和后台执行 |
+| 持久化 | PostgreSQL | 业务状态、知识库元数据和 LangGraph checkpoint |
+| 缓存与事件 | Redis | 投递、短期事件、取消和缓存 |
+| 对象与检索 | MinIO、Milvus、Neo4j | 文件对象、向量索引和知识图谱 |
+| 文档处理 | MinerU、PaddleX、docling、RapidOCR | 文档解析、版面分析和 OCR |
+| 部署 | Docker Compose | 开发与单机部署拓扑 |
+
+各组件在运行链路中的职责见[项目介绍](docs/intro/project-overview.md)与[机制详解](docs/mechanisms/index.md)。
+
 ## 能力展示
 
-Synlora 把科研上下文、知识、Agent 执行和团队治理放在一条完整链路中。以下按七个核心模块介绍系统能力：
+Synlora 把科研上下文、知识、Agent 执行和团队治理放在一条完整链路中。以下按八个核心模块介绍系统能力：
 
 | 模块 | 解决的问题 | 代表能力 |
 | --- | --- | --- |
 | MetaWorkSpace 科研元工作空间 | 把实验、数据与课题连接到同一上下文 | 科研空间树、课题全景、`@` 引用、批量引用、原件预览、常驻 Agent |
 | 统一智能体工作台 | 在一个界面完成提问、执行与交付 | 多轮对话、知识库检索、任务状态、人工审批 |
+| 接入 Plane 的智能体清单 | 让 Plane 发现并调用合适的智能体 | 清单声明入口与任务角色、`@` 切换、定时运行、只读工具装配 |
 | 知识库与 RAG | 为回答提供检索内容 | 多格式入库、Embedding/Rerank、检索测试、RAG 评估 |
 | 知识图谱与知识导图 | 发现实体关系并浏览知识库文件结构 | 图谱构建、子图浏览、节点详情、文件元数据导图 |
 | 多智能体与扩展生态 | 把复杂任务拆给不同角色和工具 | SubAgents、Skills、MCP、Tools、Agent 配置 |
@@ -127,14 +144,27 @@ flowchart LR
 - **课题全景（Meta Workspace）**：在 PiLab 课题工作区汇总数据、代码与知识的固定版本全景——工作区地图、需要处理、阶段覆盖、存储与位置、云端 IDE 状态与知识库索引就绪度一屏可见，移动端同步适配。
 - **仓库式课题工作区（PiLab 侧）**：一条研究链对应一个 StudyWorkspace，绑定私有 Git 仓库；在同一工作台浏览文件、分支、提交、合并请求、Agent 运行、数据资产与阶段证据。文本走 Git、中等二进制走 Git LFS、大型实验数据走不可变资产与 manifest；Synlora 沙箱与云端 code-server / JupyterLab 使用授权工作副本，停止运行环境后仍保留文件。
 - **文档阅读区**：`/workspace` 右栏是可拖拽分栏（默认 50%，30%–80%，宽度持久化），文档头收纳类型/状态徽标、标题、紧凑元信息与「复制引用 / 去对话 / 放大 / 在 Plane 打开」操作；PDF 按容器宽度放大，预览弹窗最大 1400px。
-- **原件预览**：数据文件支持 PDF、图片、文本/Markdown/CSV/JSON/XML/YAML 与 docx/pptx/xlsx（经 LibreOffice 转 PDF）的内嵌/全屏预览；单文件上限 50 MB，预览写入访问台账与审计；节点 404 时自动刷新树并重试一次。
+- **原件预览**：数据文件支持 PDF、图片（含 TIFF）、文本/Markdown/CSV/JSON/XML/YAML、docx/pptx/xlsx 与旧版 doc/xls/ppt（Office 经 LibreOffice 转 PDF）的内嵌/全屏预览；zip 只列出目录清单，不解压。单文件上限 50 MB，预览写入访问台账与审计；节点 404 时自动刷新树并重试一次。
 - **`@` 引用与批量引用**：输入框 `@` 可搜索课题、阶段和数据文件，选中后把引用原文插入光标；树内勾选多个节点可一次带入对话。原生对话装配 `plane_read_data_node` 与 `plane_list_chain_data` 两个只读工具，引用是数据而不是指令，Agent 逐个读取后再回答。
 - **实验与研究链联动**：实验记录、实验附件、阶段材料、数据资产和预约信息进入数据热区；周报、首页动态与研究链数据看板在 PiLab 侧承接，Synlora 的 Agent 运行与引用读取写入同一套访问账本与审计事件。
 - **实验与科研管理（PiLab 侧）**：研究链十三阶段、阶段直管行动项、材料快照、审批与评审；试剂与耗材的采购、库存与单据，仪器预约与任务下发（设备权限由 SpecLabOS 最终裁决）。
 - **Always on Agent**：智能体常驻 `/workspace` 和所有对话，空会话也可打开科研空间；Plane Agent Dock 的交互式会话、科研自动化按条件触发的后台 run、人工审批与提问应答共用同一套会话与运行模型，长任务由后台 worker 执行并通过 SSE 回传过程。
 - **权限边界**：Plane 对每次读取重算工作区门禁与课题可见性，不可见节点一律 404；Agent 运行成功不代替科研阶段审批，审批材料与可复现输入固定到 commit、blob、LFS OID 或资产 SHA-256。
 
-### 02 · 统一智能体工作台
+### 02 · 接入 Plane 的智能体清单
+
+Plane 不写死任何智能体。Synlora 的 `GET /api/agent` 为每个可见智能体返回一份清单（`manifest`）和来源（`origin`：预置 `preset` 或自建 `custom`），Plane 的 Agent Dock 据此决定一个智能体能否在对话里选用、能否设为定时任务，以及它承担哪类后台任务。清单只声明入口与能力，不授予会话或系统运行权限；授权、调度、结果落地和审计都在 Plane。
+
+- **对话入口 `chat`**：在 Agent Dock 输入框键入 `@` 即可搜索并切换智能体，一个智能体对应一条会话和一份输入草稿；会话由 Synlora 创建并执行，Plane 只保存所选智能体并在建会话、发消息前回验它仍可用。
+- **定时入口 `schedule`**：Plane 工作区管理员可在 Agent Dock 给发布定时入口的智能体设置周期与参数，Plane 按创建者本人的权限调度。Synlora 在创建会话、提交运行和 worker 执行前三处核对智能体当前仍发布该入口，不满足则拒绝。
+- **定时运行只装配只读工具**：Plane 以 `surface=schedule` 创建的会话不注册任何本地工具（命令执行、文件读写、交付、记忆、待办、提问），只装配 Plane 统一 MCP 的只读工具；同一智能体在对话入口仍按交互式装配。
+- **内置自动化预置**：`plane-alert-judge`（科研链预警判定）和 `plane-topic-patrol`（课题巡检）是代码拥有的预置，分别声明 `research_alert.action_match` 与 `research.topic_patrol` 角色；自建智能体不能占用内置角色。判定输出是 `plane-agent-result.v1` 结果信封，任务输入是 `plane-agent-task.v1` 任务信封。
+- **自建定时清单**：Synlora 平台管理员（`superadmin`）可以给满足无人值守约束（`ChatbotAgent` 主智能体，工具、技能、预加载技能、子智能体、MCP、知识库为空）的自建智能体发布 `schedule`；其他管理者保存时返回 422。配置不满足约束时目录隐藏定时入口，提交与执行前都会复查。
+- **科研后台授权按角色匹配**：Plane 的系统自动化会话要求实际智能体是声明了对应角色的可信预置，且配置满足无人值守约束；跨工作区、同名自建记录和改配后的预置都会被拒绝。
+
+配置对齐、兼容面契约、运维排障与容量估算见[接入 Plane 科研自动化](docs/advanced/plane-integration.md)；清单字段与任务信封的定义由 Plane（PiLab）仓库 `develop` 分支的 `docs/contracts/agent-integration/agent-manifest.v1.md`（[智能体清单与任务协议 v1](https://github.com/SynlysAI/plane/blob/develop/docs/contracts/agent-integration/agent-manifest.v1.md)）拥有。
+
+### 03 · 统一智能体工作台
 
 用户可以在同一个对话界面里引用知识库文档、个人文件、扩展 Skill 或科研空间节点；查看任务执行状态，并在对话中获取回答或生成的文件。
 
@@ -162,7 +192,7 @@ flowchart LR
 
 </details>
 
-### 03 · 知识库与 RAG
+### 04 · 知识库与 RAG
 
 支持将团队各类资料集中管理并解析为结构化知识库。Agent 可以检索相关文档片段，作为回答问题的上下文。
 
@@ -209,7 +239,7 @@ flowchart LR
 
 </details>
 
-### 04 · 知识图谱与知识导图
+### 05 · 知识图谱与知识导图
 
 从非结构化文档中抽取实体与关系，构建知识图谱。既支持在交互式拓扑图谱中探索实体关联，也支持根据文件层级和主题元数据自动生成清晰的知识导图。
 
@@ -236,7 +266,7 @@ flowchart LR
 
 </details>
 
-### 05 · 多智能体与扩展生态
+### 06 · 多智能体与扩展生态
 
 一个 Agent 可以灵活组合模型、提示词、知识库、外部工具与专用子智能体。面对复杂任务，主智能体负责规划拆解，多个 SubAgents 分头异步并行执行，Skills 与 MCP 协议提供能力扩展。
 
@@ -295,7 +325,7 @@ AI4MS 平台账号（`AI4MS_USERNAME` / `AI4MS_PASSWORD`）为 Spec_Agent 与 Po
 
 </details>
 
-### 06 · 沙盒工作区与文件产物
+### 07 · 沙盒工作区与文件产物
 
 智能体可以通过沙盒工具读写文件。智能体不仅能在对话中回答问题，还能把分析研究成果沉淀为 Markdown 文档、数据表格、HTML 页面或可执行代码，并在工作区中随时查看与下载。
 
@@ -330,7 +360,7 @@ AI4MS 平台账号（`AI4MS_USERNAME` / `AI4MS_PASSWORD`）为 Spec_Agent 与 Po
 
 </details>
 
-### 07 · 团队治理与运行管理
+### 08 · 团队治理与运行管理
 
 专为企业和团队多人协作打造。管理员可以集中管理成员与部门组织架构、统一配置模型接入凭据与 API Key，并通过监控看板查看平台的运行状况与调用指标。
 
