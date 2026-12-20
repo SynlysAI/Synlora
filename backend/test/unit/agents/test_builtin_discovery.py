@@ -345,3 +345,82 @@ async def test_runtime_tools_always_register_present_artifacts(monkeypatch):
     context = SimpleNamespace(tools=["ocr_parse_file"], mcps=[], plane_runtime=None, thread_id="thread-1")
     tools = await resolve_configured_runtime_tools(context)
     assert "present_artifacts" in {tool.name for tool in tools}
+
+
+@pytest.mark.asyncio
+async def test_unattended_runtime_tools_only_include_plane_readonly(monkeypatch):
+    """定时运行只装配 Plane 注入的只读工具：本地内置、交付、用户 MCP、Skill 工具都不注册。"""
+    from types import SimpleNamespace
+
+    from yuxi.agents.toolkits.service import resolve_configured_runtime_tools
+
+    plane_tool = SimpleNamespace(name="plane_get_context")
+
+    async def fake_build(thread_id, plane_mcp, **_kwargs):
+        assert thread_id == "thread-1"
+        assert plane_mcp == {"url": "http://plane.test/mcp/"}
+        return [plane_tool]
+
+    async def fake_mcp_tools(_name):
+        raise AssertionError("无人值守运行不应加载用户 MCP")
+
+    monkeypatch.setattr("yuxi.agents.skills.runtime.resolve_skill_gated_tools", lambda _context: [])
+    monkeypatch.setattr("yuxi.services.plane_mcp_client.build_plane_runtime_tools", fake_build)
+    monkeypatch.setattr("yuxi.agents.mcp.service.get_enabled_mcp_tools", fake_mcp_tools)
+    context = SimpleNamespace(
+        tools=["ocr_parse_file"],
+        mcps=["some-mcp"],
+        plane_runtime={"plane_mcp": {"url": "http://plane.test/mcp/"}},
+        thread_id="thread-1",
+    )
+
+    tools = await resolve_configured_runtime_tools(context, unattended=True)
+
+    assert [tool.name for tool in tools] == ["plane_get_context"]
+
+
+@pytest.mark.asyncio
+async def test_schedule_surface_graph_uses_isolated_assembly(monkeypatch):
+    """surface=schedule 的运行走隔离装配：只带 Plane 只读工具与三个中间件，不进通用中间件。"""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    backend = buildin.get_agent_backend("ChatbotAgent")
+    module = type(backend).__module__
+    import importlib
+
+    graph_module = importlib.import_module(module)
+    monkeypatch.setattr(graph_module, "sync_agent_context_skills", AsyncMock())
+    monkeypatch.setattr(graph_module, "_build_middlewares", AsyncMock(return_value=[]))
+    monkeypatch.setattr(graph_module, "create_agent_composite_backend", lambda _context: object())
+    monkeypatch.setattr(graph_module, "resolve_chat_model_spec", lambda spec: spec)
+    monkeypatch.setattr(graph_module, "build_prompt_with_context", lambda context: context.thread_id)
+    monkeypatch.setattr(graph_module, "load_chat_model", lambda **_kwargs: object())
+    monkeypatch.setattr(backend, "_get_checkpointer", AsyncMock(return_value=None))
+
+    seen = {}
+
+    async def fake_resolve(context, *, unattended=False):
+        seen["unattended"] = unattended
+        return []
+
+    monkeypatch.setattr(graph_module, "resolve_configured_runtime_tools", fake_resolve)
+    captured = {}
+    monkeypatch.setattr(
+        graph_module,
+        "create_agent",
+        lambda **kwargs: captured.update(kwargs) or object(),
+    )
+
+    context = SimpleNamespace(
+        _runtime_prepared=True,
+        model="test:model",
+        thread_id="thread-1",
+        uid="uid-1",
+        plane_runtime={"surface": "schedule", "plane_mcp": {"url": "http://plane.test/mcp/"}},
+    )
+    await backend.get_graph(context=context)
+
+    assert seen["unattended"] is True
+    middleware_names = [type(item).__name__ for item in captured["middleware"]]
+    assert middleware_names == ["PatchToolCallsMiddleware", "NetworkRetryMiddleware", "TokenUsageMiddleware"]

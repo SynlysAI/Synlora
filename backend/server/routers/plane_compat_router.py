@@ -12,7 +12,7 @@ import json
 import re
 import time
 from pathlib import PurePosixPath
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
@@ -275,6 +275,9 @@ class SessionCreateBody(BaseModel):
     research_context: ResearchContextMetadata | None = None
     plane_mcp: PlaneMcpRuntime | None = None
     plane_meta: dict | None = None
+    # Plane 的会话入口：chat 是 Dock 对话，schedule 是 Dock 定时计划的一次运行。
+    # schedule 会话在 Synlora 侧只装配 Plane 注入的只读工具，不注册任何本地工具。
+    surface: Literal["chat", "schedule"] = "chat"
 
     @field_validator("approval_mode")
     @classmethod

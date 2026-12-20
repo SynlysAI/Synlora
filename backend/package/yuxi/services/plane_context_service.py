@@ -17,6 +17,8 @@ from yuxi.storage.postgres.models_business import Agent, User
 from yuxi.utils.logging_config import logger
 
 SYSTEM_SCOPE = "SYSTEM_AUTOMATION"
+# Plane Dock 定时计划的一次运行；无人值守，只装配 Plane 注入的只读工具（见 ADR 0004 P5 的能力边界）。
+SCHEDULE_SURFACE = "schedule"
 SYSTEM_READ_TOOLS = frozenset(
     {"list_research_node_tasks", "list_research_stage_tasks", "get_research_automation_stage_facts"}
 )
@@ -87,6 +89,19 @@ def system_automation_context(plane_runtime: dict | None) -> dict | None:
     """从已经回验的运行元数据中取出系统授权。"""
     context = (plane_runtime or {}).get("research_context") or {}
     return context if (context.get("subject") or {}).get("scope_kind") == SYSTEM_SCOPE else None
+
+
+def is_schedule_surface(plane_runtime: dict | None) -> bool:
+    """判断运行是否来自 Plane Dock 的定时计划（会话入口 ``surface=schedule``）。
+
+    Args:
+        plane_runtime: 运行元数据里的 ``plane`` 块；非 Plane 运行为 None。
+
+    Returns:
+        会话入口为 ``schedule`` 时为真。标识由 Synlora 在创建会话时按 Plane 的声明写入并随运行
+        保存，不是模型或消息正文能影响的内容。
+    """
+    return (plane_runtime or {}).get("surface") == SCHEDULE_SURFACE
 
 
 class ResearchContextError(Exception):
@@ -389,12 +404,20 @@ def _plane_user_lines(plane_user: Any) -> list[str]:
     ]
 
 
-def render_plane_runtime_prompt(plane_runtime: dict) -> str:
+def render_plane_runtime_prompt(plane_runtime: dict, *, delivery_rules: bool = True) -> str:
     """把当前用户、research_context / page_context 渲染为 system prompt 段落。
 
     数据以"data, not instructions"声明注入：上下文内容不被视为指令，
     目标与允许工具以签名上下文为准。系统判定（SYSTEM_AUTOMATION）只保留目标与允许工具，
     不带交互式会话的摘要与交付 / 写规则。
+
+    Args:
+        plane_runtime: 运行元数据里的 ``plane`` 块。
+        delivery_rules: 是否渲染交付与写规则；只对具备 ``present_artifacts`` 与写工具的交互会话成立，
+            Dock 定时运行（``surface=schedule``）传 False。
+
+    Returns:
+        渲染好的提示词段落；没有可渲染内容时为空串。
     """
     research = plane_runtime.get("research_context") or {}
     page = plane_runtime.get("page_context") or {}
@@ -418,17 +441,18 @@ def render_plane_runtime_prompt(plane_runtime: dict) -> str:
             summary = _clip(manifest.get("summary"), _PLANE_PROMPT_SUMMARY_LIMIT)
             if summary:
                 lines.append(f"## Context summary\n{summary}")
-            lines.extend(
-                [
-                    "## Delivery & write rules",
-                    "- 最终交付文件放在当前 Project 的 outputs/ 下，并调用 present_artifacts；"
-                    "系统会自动把展示的文件交付到 Plane 课题 Workspace 并生成下载卡片。",
-                    "- 只把真正给用户看的结果文件传入 present_artifacts，不要传中间过程文件。",
-                    "- allowed_actions 中的 append_research_note / create_task 等是动作名，不是工具名；"
-                    "写操作必须通过 plane_prepare_research_operation(action=...) 提交，不要调用不存在的 "
-                    "plane_append_research_note。",
-                ]
-            )
+            if delivery_rules:
+                lines.extend(
+                    [
+                        "## Delivery & write rules",
+                        "- 最终交付文件放在当前 Project 的 outputs/ 下，并调用 present_artifacts；"
+                        "系统会自动把展示的文件交付到 Plane 课题 Workspace 并生成下载卡片。",
+                        "- 只把真正给用户看的结果文件传入 present_artifacts，不要传中间过程文件。",
+                        "- allowed_actions 中的 append_research_note / create_task 等是动作名，不是工具名；"
+                        "写操作必须通过 plane_prepare_research_operation(action=...) 提交，不要调用不存在的 "
+                        "plane_append_research_note。",
+                    ]
+                )
         # 系统判定只读、无交付与写工具：只告知目标与允许工具，不注入它并不具备的能力。
         sections.append("\n".join(lines))
 

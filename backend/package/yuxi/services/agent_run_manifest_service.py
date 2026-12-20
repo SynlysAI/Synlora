@@ -18,9 +18,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from yuxi.agents.backends.paths import runtime_workdir_path
 from yuxi.agents.buildin import get_agent_backend
 from yuxi.agents.context import BaseContext, prepare_agent_runtime_context
-from yuxi.repositories.agent_repository import AgentRepository, validate_unattended_agent
+from yuxi.repositories.agent_repository import AgentRepository, published_manifest, validate_unattended_agent
 from yuxi.services.plane_context_service import (
     ResearchContextMetadata,
+    is_schedule_surface,
     system_automation_context,
     validate_system_agent,
 )
@@ -157,6 +158,9 @@ async def prepare_run_execution(
     else:
         # 自建定时任务走用户身份：执行前同样复查无人值守约束，入队后改配的运行不执行。
         validate_unattended_agent(agent_item)
+        if is_schedule_surface(plane_runtime) and "schedule" not in published_manifest(agent_item).surfaces:
+            # 定时会话的智能体在入队后被改配成只剩 chat 入口：这次运行不再以定时装配执行。
+            raise ValueError("该智能体当前不提供定时入口")
     backend = get_agent_backend(agent_item.backend_id)
 
     context = backend.context_schema()

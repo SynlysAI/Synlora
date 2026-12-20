@@ -446,6 +446,80 @@ async def test_worker_rechecks_unattended_configuration_before_execution(integra
             await prepare_run_execution(run=run, user=user, db=db, workdir_binding=workdir, worker_id="test-worker")
 
 
+async def test_schedule_surface_session_is_marked_and_only_binds_schedule_agents(integration, monkeypatch):
+    """Dock 定时会话带 surface=schedule：只接受发布 schedule 入口的智能体，标识随运行保存到 worker。"""
+    from yuxi.services import agent_request_service, agent_run_service
+    from yuxi.services.agent_run_manifest_service import prepare_run_execution
+    from yuxi.services.workdir_service import resolve_authorized_workdir
+
+    async def enqueue_run(_run_id):
+        return None
+
+    monkeypatch.setattr(agent_request_service, "enqueue_agent_run", enqueue_run)
+    monkeypatch.setattr(agent_run_service, "require_accessible_chat_model", lambda *_args: None)
+    created = await integration.client.post(
+        "/api/agent", headers=integration.superadmin, json=agent_payload("surface-patrol", task_manifest())
+    )
+    assert created.status_code == 200, created.text
+
+    # 没有 schedule 入口的智能体不能建定时会话：否则它会以 Dock 对话的装配（带本地工具）无人值守运行。
+    rejected = await integration.client.post(
+        "/api/v1/sessions",
+        headers=integration.superadmin,
+        json={"title": "伪定时", "assistant_id": "default-chatbot", "surface": "schedule"},
+    )
+    assert rejected.status_code == 403, rejected.text
+    invalid = await integration.client.post(
+        "/api/v1/sessions",
+        headers=integration.superadmin,
+        json={"title": "非法入口", "surface": "automation"},
+    )
+    assert invalid.status_code == 422, invalid.text
+
+    session = await integration.client.post(
+        "/api/v1/sessions",
+        headers=integration.superadmin,
+        json={
+            "title": "定时",
+            "assistant_id": "surface-patrol",
+            "model_provider_id": "fixture:replay",
+            "surface": "schedule",
+        },
+    )
+    assert session.status_code == 201, session.text
+    assert session.json()["surface"] == "schedule"
+    thread = session.json()["id"]
+    async with integration.db() as db:
+        stored = (await db.scalars(select(Conversation).where(Conversation.thread_id == thread))).one()
+        assert stored.extra_metadata["plane"]["surface"] == "schedule"
+
+    submitted = await integration.client.post(
+        f"/api/v1/sessions/{thread}/runs",
+        headers=integration.superadmin,
+        json={"text": "巡检", "external_run_id": "surface-run-1", "model_provider_id": "fixture:replay"},
+    )
+    assert submitted.status_code == 202, submitted.text
+    async with integration.db() as db:
+        run = (await db.scalars(select(AgentRun).where(AgentRun.request_id == submitted.json()["run_id"]))).one()
+        assert run.origin_metadata["plane"]["surface"] == "schedule"
+        user = (await db.scalars(select(User).where(User.uid == run.uid))).one()
+        workdir = await resolve_authorized_workdir(thread_id=thread, uid=user.uid, db=db)
+        prepared = await prepare_run_execution(
+            run=run, user=user, db=db, workdir_binding=workdir, worker_id="test-worker"
+        )
+        assert prepared.context.plane_runtime["surface"] == "schedule"
+
+        # 入队后智能体改配成只剩 chat 入口：执行前复查拒绝，这次运行不再以定时装配执行。
+        await db.execute(
+            update(Agent)
+            .where(Agent.slug == "surface-patrol")
+            .values(config_json={"context": {}, "manifest": {"schema": SCHEMA, "surfaces": ["chat"]}})
+        )
+        await db.commit()
+        with pytest.raises(ValueError, match="不提供定时入口"):
+            await prepare_run_execution(run=run, user=user, db=db, workdir_binding=workdir, worker_id="test-worker")
+
+
 async def test_builtin_role_slug_stays_reserved_when_preset_row_is_missing(integration):
     # 模拟预置登记前缺行；自建 Agent 不能继承代码赋予该 slug 的角色。
     async with integration.db() as db:

@@ -1,4 +1,8 @@
-from yuxi.services.plane_context_service import render_plane_runtime_prompt, system_automation_context
+from yuxi.services.plane_context_service import (
+    is_schedule_surface,
+    render_plane_runtime_prompt,
+    system_automation_context,
+)
 from yuxi.utils.datetime_utils import shanghai_now
 
 PROMPT = """
@@ -42,6 +46,9 @@ def build_prompt_with_context(context):
     plane_runtime = getattr(context, "plane_runtime", None)
     if system_automation_context(plane_runtime) is not None:
         return _build_system_automation_prompt(current_date, context, plane_runtime)
+    if is_schedule_surface(plane_runtime):
+        # 定时运行与系统判定走同一条边界：没有文件、交付与写工具，不描述通用交互人设。
+        return _build_unattended_prompt(current_date, context, plane_runtime)
     workdir_path = str(getattr(context, "workdir_path", "") or "").rstrip("/")
     if not workdir_path:
         raise ValueError("Agent context 缺少当前 Workdir 路径")
@@ -87,4 +94,18 @@ def _build_system_automation_prompt(current_date: str, context, plane_runtime: d
     ChatbotAgent.get_graph，这里让提示词走同一条边界。
     """
     sections = [current_date, (context.system_prompt or "").strip(), render_plane_runtime_prompt(plane_runtime)]
+    return "\n\n".join(section for section in sections if section)
+
+
+def _build_unattended_prompt(current_date: str, context, plane_runtime: dict) -> str:
+    """Dock 定时运行的提示词：日期、智能体人设与 Plane 上下文，不带通用交互人设。
+
+    定时运行只装配 Plane 注入的只读工具，没有文件、交付与写工具，也没有人来回答提问；
+    通用交互人设与文件系统约束会描述它并不具备的能力；交付与写规则段落也不渲染。
+    """
+    sections = [
+        current_date,
+        (context.system_prompt or "").strip(),
+        render_plane_runtime_prompt(plane_runtime, delivery_rules=False),
+    ]
     return "\n\n".join(section for section in sections if section)

@@ -19,6 +19,7 @@ from fastapi import HTTPException
 from sqlalchemy import and_, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from yuxi.repositories.agent_repository import AgentRepository, published_manifest
 from yuxi.repositories.agent_run_repository import AgentRunRepository
 from yuxi.repositories.conversation_repository import ConversationRepository
 from yuxi.repositories.plane_account_link_repository import PlaneAccountLinkRepository
@@ -81,6 +82,9 @@ from yuxi.utils.logging_config import logger
 
 PLANE_SESSION_SOURCE = "plane"
 DEFAULT_PLANE_AGENT_SLUG = "default-chatbot"
+# Plane 会话入口：Dock 对话 / Dock 定时计划的一次运行。定时运行无人值守，装配时只给 Plane 注入的只读工具。
+SURFACE_CHAT = "chat"
+SURFACE_SCHEDULE = "schedule"
 V1_TERMINAL_TURN_EVENTS = ("turn/end", "turn/aborted")
 ARGS_PREVIEW_LIMIT = 600
 # Plane 科研自动化 run 的对账键前缀；来源筛拣与观测按此识别
@@ -211,12 +215,19 @@ class PlaneSessionCompatService:
                     "plane_mcp",
                     "plane_meta",
                     "model_provider_id",
+                    "surface",
                 )
             },
         }
+        surface = str(body.get("surface") or SURFACE_CHAT)
+        if surface not in (SURFACE_CHAT, SURFACE_SCHEDULE):
+            raise HTTPException(422, "surface 必须为 chat 或 schedule")
+        metadata["plane"]["surface"] = surface
         metadata["plane"]["workspace_tree_enabled"] = bool(getattr(plane_config, "plane_workspace_tree_enabled", False))
         # Plane 创建会话不带助手标识：请求体 → 部署配置 → 默认智能助手
         agent_slug = body.get("assistant_id") or plane_config.plane_agent_slug or DEFAULT_PLANE_AGENT_SLUG
+        if surface == SURFACE_SCHEDULE:
+            await self._require_schedule_agent(db=self.db, user=user, agent_slug=agent_slug)
         result = await create_thread_view(
             agent_slug=agent_slug,
             request_id=request_id,
@@ -229,6 +240,24 @@ class PlaneSessionCompatService:
         )
         conversation = await ConversationRepository(self.db).get_conversation_by_thread_id(result["id"])
         return self._session_doc(conversation)
+
+    @staticmethod
+    async def _require_schedule_agent(*, db: AsyncSession, user, agent_slug: str) -> None:
+        """定时会话只能绑定当前发布了 ``schedule`` 入口的智能体。
+
+        入口由 Plane 在创建会话时声明，不能只信这个声明：没有 ``schedule`` 入口的智能体
+        收到定时会话时，会以 Dock 对话的装配运行、带上本地工具。这里在创建会话时就读一次
+        目录，不一致直接拒绝。
+
+        Raises:
+            HTTPException: 智能体不存在（404）或当前没有发布 ``schedule`` 入口（403）。
+        """
+        agent = await AgentRepository(db).get_visible_by_slug(slug=agent_slug, user=user) if agent_slug else None
+        if agent is None:
+            raise HTTPException(404, "智能体不存在")
+        published = published_manifest(agent)
+        if "schedule" not in published.surfaces:
+            raise HTTPException(403, "该智能体当前不提供定时入口")
 
     async def get_own_session(self, thread_id: str, user) -> Conversation:
         """读取归属会话；别名身份只读，写操作由调用方拒绝。"""
@@ -293,6 +322,7 @@ class PlaneSessionCompatService:
             "research_context": plane_meta.get("research_context"),
             "plane_mcp": plane_meta.get("plane_mcp"),
             "plane_meta": plane_meta.get("plane_meta"),
+            "surface": plane_meta.get("surface") or SURFACE_CHAT,
             "origin": PLANE_SESSION_SOURCE
             if (conversation.extra_metadata or {}).get("source") == PLANE_SESSION_SOURCE
             else "SYNLORA",
@@ -401,6 +431,11 @@ class PlaneSessionCompatService:
             raise HTTPException(403, "Plane MCP 需要有效的科研上下文")
         if plane_meta is not None:
             plane_meta_store["plane_meta"] = plane_meta
+        surface = plane_meta_store.get("surface") or SURFACE_CHAT
+        if surface == SURFACE_SCHEDULE:
+            # 创建会话后智能体可能被改配成只剩 chat 入口：提交前再核对一次，否则这次运行会以
+            # Dock 对话的装配（带本地工具）跑在无人值守的定时计划里。
+            await self._require_schedule_agent(db=self.db, user=user, agent_slug=conversation.agent_id)
 
         if external_run_id:
             existing = await self.runs.get_by_external_run_id(external_run_id)
@@ -424,6 +459,8 @@ class PlaneSessionCompatService:
                 "plane_user": plane_user,
                 "research_context": effective_context.model_dump(mode="json") if effective_context else None,
                 "plane_mcp": effective_mcp.model_dump(mode="json") if effective_mcp else None,
+                # 会话入口随运行保存：worker 据此决定定时运行只装配 Plane 注入的只读工具
+                "surface": surface,
             },
         }
         request_view = await submit_agent_request(

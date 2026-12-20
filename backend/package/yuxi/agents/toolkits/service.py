@@ -94,7 +94,19 @@ def get_tool_instances_by_category(category: str) -> list[Any]:
     return tools
 
 
-async def resolve_configured_runtime_tools(context) -> list[Any]:
+async def resolve_configured_runtime_tools(context, *, unattended: bool = False) -> list[Any]:
+    """按智能体配置装配运行时工具。
+
+    Args:
+        context: 已准备的运行时 Context。
+        unattended: 无人值守运行（Plane Dock 定时计划）为真时，只装配 Plane 注入的只读工具：
+            不注册配置的内置工具、交付工具、用户 MCP 和 Skill 依赖的本地工具。
+            ``validate_headless_agent`` 只约束智能体自己声明的字段，而 ``ChatbotAgent`` 的基础
+            工具集里 ``execute``、文件读写等始终注册，不在这几个字段里——这个开关补上这道边界。
+
+    Returns:
+        装配好的工具对象列表。
+    """
     from yuxi.agents.mcp.service import get_enabled_mcp_tools
 
     selected_tools = []
@@ -102,59 +114,61 @@ async def resolve_configured_runtime_tools(context) -> list[Any]:
     selected_tool_sources: dict[str, str] = {}
     buildin_tools = {tool.name: tool for tool in get_tool_instances_by_category("buildin")}
 
-    for tool_name in getattr(context, "tools", None) or []:
-        if not isinstance(tool_name, str) or tool_name in selected_tool_names:
-            continue
-        tool = buildin_tools.get(tool_name)
-        if tool is None:
-            logger.warning(f"Configured buildin tool not found, skip: {tool_name}")
-            continue
-        selected_tools.append(tool)
-        selected_tool_names.add(tool_name)
-        selected_tool_sources[tool_name] = "local"
-
-    # 交付工具始终注册：present_artifacts 是 Plane 课题 Workspace 交付的入口，
-    # 不能依赖每个智能体都手动勾选。子智能体侧仍由 _SUBAGENT_DISABLED_TOOLS 隐藏。
-    delivery_tool = buildin_tools.get("present_artifacts")
-    if delivery_tool is not None and "present_artifacts" not in selected_tool_names:
-        selected_tools.append(delivery_tool)
-        selected_tool_names.add("present_artifacts")
-        selected_tool_sources["present_artifacts"] = "local"
-
-    # 去重后的 MCP server 列表(保持配置顺序)
-    selected_mcp_servers: set[str] = set()
-    server_names: list[str] = []
-    for server_name in getattr(context, "mcps", None) or []:
-        if not isinstance(server_name, str) or server_name in selected_mcp_servers:
-            continue
-        selected_mcp_servers.add(server_name)
-        server_names.append(server_name)
-
-    # 并发加载各 MCP server 的工具(单 server 33-300ms,串行 6 个累加 1-2s;
-    # 官方 deepagents-code 同款优化: asyncio.gather 并发,取 max 而非 sum)。
-    import asyncio
-
-    async def _load_one(name: str):
-        try:
-            return name, await get_enabled_mcp_tools(name)
-        except Exception as e:
-            logger.warning(f"Failed to load configured MCP tools '{name}': {e}")
-            return name, None
-
-    loaded = await asyncio.gather(*(_load_one(n) for n in server_names))
-
-    for server_name, mcp_tools in loaded:
-        if not mcp_tools:
-            logger.warning(f"Configured MCP unavailable, skip: {server_name}")
-            continue
-        for tool in mcp_tools:
-            if tool.name in selected_tool_names:
-                raise RuntimeError(
-                    f"工具名冲突：MCP '{server_name}' 的 '{tool.name}' 与 {selected_tool_sources[tool.name]} 工具同名"
-                )
+    if not unattended:
+        for tool_name in getattr(context, "tools", None) or []:
+            if not isinstance(tool_name, str) or tool_name in selected_tool_names:
+                continue
+            tool = buildin_tools.get(tool_name)
+            if tool is None:
+                logger.warning(f"Configured buildin tool not found, skip: {tool_name}")
+                continue
             selected_tools.append(tool)
-            selected_tool_names.add(tool.name)
-            selected_tool_sources[tool.name] = f"MCP '{server_name}'"
+            selected_tool_names.add(tool_name)
+            selected_tool_sources[tool_name] = "local"
+
+        # 交付工具始终注册：present_artifacts 是 Plane 课题 Workspace 交付的入口，
+        # 不能依赖每个智能体都手动勾选。子智能体侧仍由 _SUBAGENT_DISABLED_TOOLS 隐藏。
+        delivery_tool = buildin_tools.get("present_artifacts")
+        if delivery_tool is not None and "present_artifacts" not in selected_tool_names:
+            selected_tools.append(delivery_tool)
+            selected_tool_names.add("present_artifacts")
+            selected_tool_sources["present_artifacts"] = "local"
+
+        # 去重后的 MCP server 列表(保持配置顺序)
+        selected_mcp_servers: set[str] = set()
+        server_names: list[str] = []
+        for server_name in getattr(context, "mcps", None) or []:
+            if not isinstance(server_name, str) or server_name in selected_mcp_servers:
+                continue
+            selected_mcp_servers.add(server_name)
+            server_names.append(server_name)
+
+        # 并发加载各 MCP server 的工具(单 server 33-300ms,串行 6 个累加 1-2s;
+        # 官方 deepagents-code 同款优化: asyncio.gather 并发,取 max 而非 sum)。
+        import asyncio
+
+        async def _load_one(name: str):
+            try:
+                return name, await get_enabled_mcp_tools(name)
+            except Exception as e:
+                logger.warning(f"Failed to load configured MCP tools '{name}': {e}")
+                return name, None
+
+        loaded = await asyncio.gather(*(_load_one(n) for n in server_names))
+
+        for server_name, mcp_tools in loaded:
+            if not mcp_tools:
+                logger.warning(f"Configured MCP unavailable, skip: {server_name}")
+                continue
+            for tool in mcp_tools:
+                if tool.name in selected_tool_names:
+                    raise RuntimeError(
+                        f"工具名冲突：MCP '{server_name}' 的 '{tool.name}' "
+                        f"与 {selected_tool_sources[tool.name]} 工具同名"
+                    )
+                selected_tools.append(tool)
+                selected_tool_names.add(tool.name)
+                selected_tool_sources[tool.name] = f"MCP '{server_name}'"
 
     # Plane 统一 MCP（会话级短期凭证，只读工具面）；失败降级为空集不阻断装配
     plane_runtime = getattr(context, "plane_runtime", None)
@@ -169,19 +183,20 @@ async def resolve_configured_runtime_tools(context) -> list[Any]:
             selected_tool_names.add(tool.name)
             selected_tool_sources[tool.name] = "plane-mcp"
 
-    # Skill 依赖的本地工具：必须随基础工具一起注册进 create_agent 的 ToolNode 才可执行，
-    # 否则 Skill 激活后模型虽能发起调用，执行器仍报 "not a valid tool"。
-    # 默认绑定给模型的可见性由 SkillsMiddleware 按 Skill 激活状态门控（保持按需加载）。
-    from yuxi.agents.skills.runtime import resolve_skill_gated_tools
+    if not unattended:
+        # Skill 依赖的本地工具：必须随基础工具一起注册进 create_agent 的 ToolNode 才可执行，
+        # 否则 Skill 激活后模型虽能发起调用，执行器仍报 "not a valid tool"。
+        # 默认绑定给模型的可见性由 SkillsMiddleware 按 Skill 激活状态门控（保持按需加载）。
+        from yuxi.agents.skills.runtime import resolve_skill_gated_tools
 
-    for tool in resolve_skill_gated_tools(context):
-        if tool.name in selected_tool_names:
-            if selected_tool_sources[tool.name] != "local":
-                source = selected_tool_sources[tool.name]
-                raise RuntimeError(f"工具名冲突：Skill 本地工具 '{tool.name}' 与 {source} 同名")
-            continue
-        selected_tools.append(tool)
-        selected_tool_names.add(tool.name)
-        selected_tool_sources[tool.name] = "local"
+        for tool in resolve_skill_gated_tools(context):
+            if tool.name in selected_tool_names:
+                if selected_tool_sources[tool.name] != "local":
+                    source = selected_tool_sources[tool.name]
+                    raise RuntimeError(f"工具名冲突：Skill 本地工具 '{tool.name}' 与 {source} 同名")
+                continue
+            selected_tools.append(tool)
+            selected_tool_names.add(tool.name)
+            selected_tool_sources[tool.name] = "local"
 
     return selected_tools

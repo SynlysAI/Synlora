@@ -596,6 +596,11 @@ def _public_manifest(agent: Agent) -> AgentManifest:
     return AgentManifest(schema="synlora-agent-manifest.v1")
 
 
+def published_manifest(agent: Agent) -> AgentManifest:
+    """返回智能体当前对外发布的清单；定时会话等调用方据此核对入口是否仍有效。"""
+    return _public_manifest(agent)
+
+
 _warned: set[tuple[str, str]] = set()
 
 
