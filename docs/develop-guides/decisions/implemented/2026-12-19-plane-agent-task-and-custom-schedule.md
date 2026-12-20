@@ -35,7 +35,7 @@ P4 在测试机实例验收时的观察项是工作区级巡检的范围太大�
 试点首轮（2026-12-20）暴露了范围问题的真正根源，也暴露了一个能力边界：
 
 - 只靠人设收窄范围不够。模型仍从 `plane_list_containers` 枚举工作区（75 条链），事件分页过大被转存成文件后，它改用本地 `execute` 工具跑 Python 解析这些文件，15 分钟才出结果。所以范围改由 Plane 在任务信封的 `context.changed_chains` 里直接给出（按创建者可见性算的回看窗口内有事件的链），人设只按列表读。
-- **无人值守约束没有拦住本地工具。** `validate_headless_agent` 只要求 `tools`、`skills`、`preload_skills`、`subagents`、`mcps`、`knowledges` 为空，但 `ChatbotAgent` 的基础工具集里 `execute`、文件读写、`present_artifacts` 等是始终注册的，不在这几个字段里。也就是说一个声明了 `schedule` 的智能体在定时运行中能用沙盒命令。这次模型用它只是解析转存的工具结果，没有越界，但这不是约束的本意。定时运行里本地工具应该是零：`resolve_configured_runtime_tools` 需要一个"无人值守只装配 Plane 注入的只读工具"的开关，由 Plane 会话的 `surface=schedule` 或 `SYSTEM_AUTOMATION` 触发。这件事需要单独决定（会影响 Plane 会话在 Synlora 侧的标识方式），记在这里作为后续项；Plane 侧的人设已明确要求只用 `plane_` 开头的只读工具。
+- **无人值守约束没有拦住本地工具。** `validate_headless_agent` 只要求 `tools`、`skills`、`preload_skills`、`subagents`、`mcps`、`knowledges` 为空，但 `ChatbotAgent` 的基础工具集里 `execute`、文件读写、`present_artifacts` 等是始终注册的，不在这几个字段里。也就是说一个声明了 `schedule` 的智能体在定时运行中能用沙盒命令。试点的七轮运行每一轮都调用了它（首轮 15 次用于解析转存的工具结果，之后每轮 1–4 次），没有越界，但人设里写「只用 `plane_` 开头的只读工具」也拦不住，这不是约束的本意。定时运行里本地工具应该是零：`resolve_configured_runtime_tools` 需要一个"无人值守只装配 Plane 注入的只读工具"的开关，由 Plane 会话的 `surface=schedule` 或 `SYSTEM_AUTOMATION` 触发。这件事需要单独决定（会影响 Plane 会话在 Synlora 侧的标识方式），记在这里作为后续项；Plane 侧的人设已明确要求只用 `plane_` 开头的只读工具。
 
 ## 替代方案
 
