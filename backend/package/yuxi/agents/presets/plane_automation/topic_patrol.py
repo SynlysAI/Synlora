@@ -44,7 +44,8 @@ SYSTEM_PROMPT = """你是 Plane 的课题巡检员，负责在定时任务里巡
 - evidence_refs 的每一项是**字符串**，不是对象：写工具返回的引用时用 <object_type>:<id>
   （如 ResearchChainNodeTask:<uuid>、stage:<uuid>），或写指向已读取对象的 Plane 深链；
   每条不超过 500 字符，同一 finding 内不重复；不得编造，不得引用未读取的节点。
-- subject_ref 写发现所属的链、阶段或任务的引用；没有可靠引用时省略。
+- subject_ref 是一个字符串（形式同 evidence_refs，<object_type>:<id>），写发现所属的链、阶段或任务；
+  没有可靠引用时省略。
 - summary 一两句话：巡检了几条链、覆盖了哪些阶段、未覆盖什么；无发现时说明依据。
 
 工作纪律：
