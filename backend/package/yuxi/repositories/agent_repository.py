@@ -521,7 +521,7 @@ class AgentRepository:
         return data
 
 
-_BUILTIN_ROLE_PREFIXES = ("research_alert.", "reagent.")
+_BUILTIN_ROLE_PREFIXES = ("research_alert.", "reagent.", "research.topic_patrol")
 
 
 def _parse_custom_manifest(raw: dict, *, actor_role: str | None, backend_id: str, context: dict) -> AgentManifest:

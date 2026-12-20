@@ -107,3 +107,28 @@ def test_hidden_manifest_is_reported_once_per_record_and_reason(monkeypatch):
 def test_origin_marks_shipped_preset_records_and_everything_else_custom(changes, expected):
     """目录条目的来源：启动登记且未被改配的预置记录是 preset，其余都是 custom。"""
     assert agent_repository.agent_origin(_preset_row(**changes)) == expected
+
+
+def test_topic_patrol_preset_publishes_chat_and_schedule():
+    """课题巡检预置发布两个入口：Dock 对话列表与定时配置都靠它。"""
+    published = _published(_preset_row(slug="plane-topic-patrol"))
+
+    assert published["surfaces"] == ["chat", "schedule"]
+    assert published["task"]["roles"] == ["research.topic_patrol"]
+    assert published["task"]["result_kind"] == "findings"
+    assert published["schedule"]["default"] == {"every": "daily", "at": "08:00", "timezone": "Asia/Shanghai"}
+    assert set(published["schedule"]["params_schema"]["properties"]) == {"lookback_days", "max_stages_per_chain"}
+    assert "approved" not in published["schedule"]
+
+
+def test_custom_agent_cannot_claim_topic_patrol_role():
+    """自建智能体占用课题巡检角色时被拒绝，角色只属于代码拥有的预置。"""
+    manifest = {
+        "schema": SCHEMA,
+        "surfaces": ["chat", "schedule"],
+        "task": {"requires_tools": ["research.read"], "roles": ["research.topic_patrol"]},
+    }
+    with pytest.raises(agent_repository.AgentManifestError):
+        agent_repository._parse_custom_manifest(
+            manifest, actor_role="superadmin", backend_id="ChatbotAgent", context={}
+        )

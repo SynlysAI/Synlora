@@ -37,12 +37,18 @@ def test_preset_discovery_includes_shipping_roles():
         "sciverse",
         "academic-research",
         "plane-alert-judge",
+        "plane-topic-patrol",
         "plane-data-analyst",
     }
     assert found["deep-research"].context["subagents"] == ["research-explorer", "fact-verifier"]
     assert found["general-purpose"].context == {"tools": [], "skills": []}
     assert found["plane-alert-judge"].backend_id == "ChatbotAgent"
     assert found["plane-alert-judge"].context["tools"] == []
+    patrol = found["plane-topic-patrol"]
+    assert patrol.manifest is not None and patrol.manifest.schedule is not None
+    assert patrol.manifest.task.roles == ["research.topic_patrol"]
+    assert set(patrol.manifest.schedule.params_schema["properties"]) == {"lookback_days", "max_stages_per_chain"}
+    assert patrol.context["tools"] == []
     assert found["plane-alert-judge"].context["skills"] == []
     assert found["plane-alert-judge"].context["subagents"] == []
     judge = found["plane-alert-judge"]

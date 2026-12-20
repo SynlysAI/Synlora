@@ -20,11 +20,17 @@ Owner：backend/package/yuxi/repositories/agent_repository.py
 
 ### 自建 `schedule` 只对平台管理员开放
 
-自建清单声明 `schedule` 时，保存者必须是 `superadmin`，并且当前配置满足无人值守约束；声明内置自动化角色（`research_alert.*`、`reagent.*`）仍一律拒绝。批准标记 `schedule.approved` 随记录持久化（`Field(exclude=True)`，不进目录）；存量声明没有这个标记，目录按对话入口发布并告警一次。目录对自建定时清单还要求当前配置仍满足无人值守约束，不满足时隐藏定时入口。
+自建清单声明 `schedule` 时，保存者必须是 `superadmin`，并且当前配置满足无人值守约束；声明内置自动化角色（`research_alert.*`、`reagent.*`、`research.topic_patrol`）仍一律拒绝。批准标记 `schedule.approved` 随记录持久化（`Field(exclude=True)`，不进目录）；存量声明没有这个标记，目录按对话入口发布并告警一次。目录对自建定时清单还要求当前配置仍满足无人值守约束，不满足时隐藏定时入口。
 
 ### 提交和执行前复查无人值守约束
 
 新增 `validate_unattended_agent`：看智能体的**原始声明**而不是对外目录，声明了 `schedule`（自建须已批准）就要求当前配置满足无人值守约束。`submit_agent_request` 在拿到智能体后调用它，失败返回 403；`prepare_run_execution` 对非系统运行也调用它，失败时 run 以 `manifest_persist_failed` 收尾。不能用对外目录做这个判断：目录会把不合规的定时入口藏起来，藏起来不等于可以运行。
+
+### 课题巡检作为第二个代码拥有的预置
+
+ADR 0004 的 P5 试点把课题巡检做成预置 `plane-topic-patrol`，而不是继续用测试时建的自建智能体：预置的清单与人设由代码拥有，不需要平台管理员批准 `schedule.approved`，人设可以随版本升级（沿用 `superseded_system_prompts`）。它同时发布 `chat` 与 `schedule` 两个入口——Plane 的 Dock 只在当前对话智能体旁给出定时入口，只发布 `schedule` 的智能体在 Dock 里选不到，也就设不了定时（Plane 侧另行修复）。角色 `research.topic_patrol` 加入内置前缀，自建智能体不能占用。
+
+P4 在测试机实例验收时的观察项是工作区级巡检的范围太大：15 条链的工作区逐条读阶段清单与事件，一次运行 17 分钟、156 条消息。人设因此把范围收窄到「回看窗口内有事件的链」、限制每条链读取的阶段数，并把回看天数与阶段上限放进 `params_schema` 交给管理员核对。不新增工具档位，仍只用 `research.read`。
 
 ## 替代方案
 
