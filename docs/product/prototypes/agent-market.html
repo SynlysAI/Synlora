@@ -1,0 +1,721 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>智能体市场 · 交互原型</title>
+<link rel="icon" href="data:,">
+<style>
+  /* ===== Synlora 令牌（取自 web/src/assets/css/base.css 与 base.dark.css；原型内联一份是为了离线打开） ===== */
+  :root {
+    --main-700: #046a82; --main-600: #24839a; --main-500: #3996ae; --main-200: #a3d8e8; --main-100: #c4eaf5; --main-50: #e1f6fb; --main-30: #f7fbfd; --main-20: #f6f9fa; --main-10: #fafcfd;
+    --second-500: #c9983c; --second-100: #f4e8cc; --second-50: #faf3e2;
+    --gray-2000: #0c0d0d; --gray-1000: #151616; --gray-900: #1e1f1f; --gray-800: #323333; --gray-700: #4c4d4d; --gray-600: #697070; --gray-500: #979999; --gray-400: #bdbfbf; --gray-300: #d7d9d9; --gray-200: #e4e6e6; --gray-150: #eef0f0; --gray-100: #eff2f2; --gray-50: #f5f7f7; --gray-25: #f8fafa; --gray-10: #fbfcfc; --gray-0: #ffffff;
+    --color-success-50: #e6f7e6; --color-success-700: #389e0d;
+    --color-error-50: #fff2f0; --color-error-700: #cf1322;
+    --color-warning-50: #fffbe6; --color-warning-900: #ad6800;
+    --color-info-50: #e6f7ff; --color-info-700: #096dd9;
+    --chart-palette-5: #9581cc; --chart-palette-9: #e885ba; --chart-palette-7: #ff9d4d; --chart-palette-3: #f6bd16; --chart-palette-6: #6dc8ec; --color-accent-500: #13c2c2;
+    --header-60: rgba(255, 255, 255, 0.6);
+    color-scheme: light;
+  }
+  :root.dark {
+    --main-700: #82c3d6; --main-600: #5faec2; --main-500: #4a9fb8; --main-200: #046a82; --main-100: #035065; --main-50: #023944; --main-30: #010d14; --main-20: #010a0f; --main-10: #00070a;
+    --second-500: #d9ab52; --second-100: #6b4d14; --second-50: #4a350d;
+    --gray-2000: #f8fafa; --gray-1000: #f5f7f7; --gray-900: #eff2f2; --gray-800: #eef0f0; --gray-700: #e4e6e6; --gray-600: #d7d9d9; --gray-500: #bdbfbf; --gray-400: #979999; --gray-300: #697070; --gray-200: #4c4d4d; --gray-150: #323333; --gray-100: #1e1f1f; --gray-50: #151616; --gray-25: #0c0d0d; --gray-10: #080808; --gray-0: #030303;
+    --color-success-50: #162312; --color-success-700: #95de64;
+    --color-error-50: #2a1215; --color-error-700: #ff7875;
+    --color-warning-50: #2b2111; --color-warning-900: #ffc53d;
+    --color-info-50: #111d2c; --color-info-700: #69c0ff;
+    --header-60: rgba(3, 3, 3, 0.6);
+    color-scheme: dark;
+  }
+
+  /* ===== 基础 ===== */
+  * { box-sizing: border-box; -webkit-text-size-adjust: 100%; font-variant-ligatures: none; text-rendering: optimizeLegibility; -webkit-font-smoothing: antialiased; }
+  html, body { height: 100%; }
+  body { margin: 0; background: var(--gray-50); color: var(--gray-900); font-family: -apple-system, BlinkMacSystemFont, "Noto Sans SC", "Roboto", "HarmonyOS Sans SC", "Segoe UI", "Helvetica Neue", Arial, sans-serif; font-size: 14px; line-height: 1.6; }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.92em; }
+  [hidden] { display: none !important; }
+  :focus-visible { outline: 2px solid var(--main-200); outline-offset: 2px; }
+  .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+  svg.i { flex: 0 0 auto; }
+
+  /* ===== 按钮（对齐 ant-design-vue 4 与项目 lucide-icon-btn） ===== */
+  .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 32px; padding: 0 14px; border: 1px solid var(--gray-200); border-radius: 6px; background: var(--gray-0); color: var(--gray-900); font-size: 14px; font-weight: 400; white-space: nowrap; transition: border-color .16s ease, color .16s ease, background-color .16s ease; }
+  .btn:hover { border-color: var(--main-500); color: var(--main-700); }
+  .btn-primary { border-color: var(--main-700); background: var(--main-700); color: #fff; }
+  .btn-primary:hover { border-color: #035065; background: #035065; color: #fff; }
+  .btn-sm { height: 24px; padding: 0 8px; border-radius: 4px; font-size: 12px; }
+  .btn-text { border-color: transparent; background: transparent; box-shadow: none; color: var(--gray-700); }
+  .btn-text:hover { border-color: transparent; background: var(--gray-100); color: var(--main-700); }
+  .btn[disabled] { border-color: var(--gray-200); background: var(--gray-50); color: var(--gray-400); cursor: not-allowed; }
+  .btn-danger { border-color: var(--color-error-700); background: var(--color-error-700); color: #fff; }
+  .icon-btn { display: inline-flex; width: 32px; height: 32px; align-items: center; justify-content: center; padding: 0; border: 1px solid var(--gray-200); border-radius: 6px; background: var(--gray-0); color: var(--gray-700); }
+  .icon-btn:hover { border-color: var(--main-500); color: var(--main-700); }
+
+  /* ===== 原型工具栏（不属于产品界面） ===== */
+  .proto-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 40px; padding: 4px 12px; border-bottom: 1px solid var(--gray-150); background: var(--gray-0); color: var(--gray-600); font-size: 12px; }
+  .proto-tag { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 999px; background: var(--color-warning-50); color: var(--color-warning-900); font-size: 11px; font-weight: 500; white-space: nowrap; }
+  .proto-label { color: var(--gray-500); }
+  .proto-select { height: 28px; max-width: 240px; padding: 0 6px; border: 1px solid var(--gray-200); border-radius: 6px; background: var(--gray-0); color: var(--gray-900); font-size: 12px; }
+  .spacer { flex: 1 1 0; min-width: 8px; }
+
+  /* ===== 应用壳 ===== */
+  .app { display: grid; grid-template-columns: 200px minmax(0, 1fr); min-height: calc(100vh - 40px); }
+  .sidebar { display: flex; flex-direction: column; gap: 2px; padding: 12px 10px; border-right: 1px solid var(--gray-150); background: var(--gray-0); }
+  .brand { display: flex; align-items: center; gap: 8px; height: 32px; margin-bottom: 10px; padding: 0 8px; color: var(--gray-1000); font-size: 14px; font-weight: 600; }
+  .brand-mark { display: inline-flex; width: 22px; height: 22px; align-items: center; justify-content: center; border-radius: 6px; background: var(--main-700); color: #fff; }
+  .nav-item { display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 10px; border: 0; border-radius: 6px; background: transparent; color: var(--gray-700); font-size: 14px; text-align: left; }
+  .nav-item:hover { background: var(--gray-50); color: var(--gray-1000); }
+  .nav-item.active { background: var(--main-50); color: var(--main-700); font-weight: 500; }
+  .nav-item .count { margin-left: auto; padding: 0 6px; border-radius: 999px; background: var(--gray-100); color: var(--gray-600); font-size: 11px; }
+  .main { min-width: 0; }
+
+  /* ===== 页头：复刻 PageHeader.vue ===== */
+  .page-header { position: sticky; top: 0; z-index: 20; display: flex; align-items: center; justify-content: space-between; gap: 16px; height: 48px; padding: 0 18px; border-bottom: 1px solid var(--gray-150); background: var(--header-60); backdrop-filter: blur(10px); }
+  .page-header-left { display: flex; align-items: center; min-width: 0; }
+  .page-header-title { margin: 0; color: var(--gray-2000); font-size: 16px; font-weight: 600; white-space: nowrap; }
+  .page-header-tabs { display: inline-flex; align-items: center; gap: 2px; height: 18px; margin-left: 2px; padding-left: 12px; border-left: 1px solid var(--gray-200); line-height: 18px; }
+  .tab-item { display: inline-flex; align-items: center; height: 28px; padding: 0 10px; border: 1px solid transparent; border-radius: 6px; background: transparent; color: var(--gray-600); font-size: 14px; font-weight: 500; line-height: 1; }
+  .tab-item:hover { background: var(--gray-50); color: var(--gray-900); }
+  .tab-item.active { background: color-mix(in srgb, var(--gray-800) 6%, var(--gray-0)); color: var(--gray-2000); }
+  .page-header-right { display: flex; flex-shrink: 0; align-items: center; gap: 8px; }
+  .summary-strip { display: inline-flex; align-items: center; gap: 8px; color: var(--gray-600); font-size: 12px; }
+  .summary-strip span + span::before { content: "·"; margin-right: 8px; color: var(--gray-400); }
+
+  /* ===== 肩部：复刻 PageShoulder.vue ===== */
+  .shoulder { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 18px 0; }
+  .shoulder-left { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; min-width: 0; }
+  .search { display: inline-flex; width: 260px; height: 32px; align-items: center; gap: 8px; padding: 0 11px; border: 1px solid var(--gray-200); border-radius: 6px; background: var(--gray-0); color: var(--gray-500); transition: border-color .16s ease, box-shadow .16s ease; }
+  .search:focus-within { border-color: var(--main-500); box-shadow: 0 0 0 2px var(--main-50); }
+  .search input { flex: 1 1 auto; min-width: 0; border: 0; outline: none; background: transparent; color: var(--gray-900); font-size: 14px; }
+  .search input::placeholder { color: var(--gray-500); }
+  .chips { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .chip { display: inline-flex; align-items: center; height: 26px; padding: 0 10px; border: 1px solid var(--gray-200); border-radius: 6px; background: var(--gray-0); color: var(--gray-700); font-size: 12px; font-weight: 500; }
+  .chip:hover { border-color: var(--main-500); color: var(--main-700); }
+  .chip.active { border-color: var(--main-200); background: var(--main-50); color: var(--main-700); }
+  .chip .n { margin-left: 4px; color: var(--gray-500); font-weight: 400; }
+  .toggle { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 8px; border: 0; border-radius: 6px; background: transparent; color: var(--gray-600); font-size: 12px; }
+  .toggle[aria-pressed="true"] { background: var(--main-50); color: var(--main-700); }
+  .shoulder-right { display: flex; align-items: center; gap: 8px; }
+
+  /* ===== 待审横幅（a-alert warning） ===== */
+  .alert { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 12px 18px 0; padding: 8px 12px; border: 1px solid var(--second-100); border-radius: 6px; background: var(--second-50); color: var(--color-warning-900); font-size: 13px; }
+  .alert .lead { display: inline-flex; align-items: center; gap: 8px; font-weight: 500; }
+  .alert .btn { border-color: transparent; background: transparent; color: inherit; box-shadow: none; }
+  .alert .btn:hover { background: rgba(0, 0, 0, 0.06); }
+
+  /* ===== 卡片网格：对齐 ExtensionCardGrid + InfoCard ===== */
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 14px; padding: 14px 18px 24px; }
+  .card { display: flex; flex-direction: column; gap: 10px; padding: 16px; border: 1px solid var(--gray-150); border-radius: 8px; background: var(--gray-0); transition: border-color .2s ease, background-color .2s ease; }
+  .card:hover { border-color: var(--gray-300); background: var(--gray-25); }
+  .card-head { display: flex; align-items: flex-start; gap: 10px; }
+  .avatar { display: inline-flex; width: 40px; height: 40px; flex: 0 0 auto; align-items: center; justify-content: center; border: 1px solid var(--gray-150); border-radius: 7px; background: var(--gray-50); color: var(--gray-800); font-size: 15px; font-weight: 500; }
+  .avatar.sm { width: 18px; height: 18px; border-radius: 4px; font-size: 9px; }
+  .avatar.lg { width: 48px; height: 48px; border-radius: 8px; font-size: 18px; }
+  .av-0 { background: linear-gradient(135deg, var(--main-600), var(--color-info-700)); }
+  .av-1 { background: linear-gradient(135deg, var(--chart-palette-5), var(--chart-palette-9)); }
+  .av-2 { background: linear-gradient(135deg, var(--chart-palette-7), var(--chart-palette-3)); }
+  .av-3 { background: linear-gradient(135deg, var(--color-accent-500), var(--chart-palette-6)); }
+  .card-title { display: flex; min-width: 0; flex: 1 1 auto; flex-direction: column; gap: 2px; }
+  .card-name { display: flex; align-items: center; gap: 6px; overflow: hidden; color: var(--gray-900); font-size: 14px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+  .card-slug { overflow: hidden; color: var(--gray-600); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+  .badge { display: inline-flex; height: 18px; flex: 0 0 auto; align-items: center; gap: 3px; padding: 0 6px; border-radius: 999px; font-size: 11px; font-weight: 500; white-space: nowrap; }
+  .badge-gray { background: var(--gray-100); color: var(--gray-600); }
+  .badge-main { background: var(--main-50); color: var(--main-700); }
+  .badge-warn { background: var(--color-warning-50); color: var(--color-warning-900); }
+  .badge-ok { background: var(--color-success-50); color: var(--color-success-700); }
+  .badge-second { background: var(--second-50); color: var(--color-warning-900); }
+  .card-desc { display: -webkit-box; overflow: hidden; color: var(--gray-700); font-size: 13px; line-height: 1.55; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+  .cap-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; color: var(--gray-600); font-size: 12px; }
+  .cap-item { display: inline-flex; align-items: center; gap: 4px; }
+  .cap-item svg { color: var(--gray-500); }
+  .cap-sep { width: 1px; height: 12px; background: var(--gray-200); }
+  .sub-chain { display: flex; align-items: center; gap: 4px; color: var(--gray-500); font-size: 12px; }
+  .sub-chain .stack { display: inline-flex; }
+  .sub-chain .stack .avatar + .avatar { margin-left: -6px; box-shadow: 0 0 0 2px var(--gray-0); }
+  .sub-chain .more { margin-left: 2px; padding: 0 6px; border-radius: 999px; background: var(--gray-100); color: var(--gray-600); font-size: 11px; }
+  .card-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: auto; padding-top: 4px; }
+  .install-count { display: inline-flex; align-items: center; gap: 4px; color: var(--gray-500); font-size: 12px; }
+  .card-actions { display: flex; align-items: center; gap: 6px; }
+  .kebab { display: inline-flex; width: 28px; height: 28px; align-items: center; justify-content: center; border: 0; border-radius: 6px; background: transparent; color: var(--gray-500); }
+  .kebab:hover { background: var(--gray-100); color: var(--gray-900); }
+
+  /* ===== 空态 ===== */
+  .empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 96px 20px; text-align: center; }
+  .empty-icon { display: inline-flex; width: 48px; height: 48px; align-items: center; justify-content: center; border-radius: 12px; background: var(--gray-100); color: var(--gray-500); }
+  .empty-title { margin: 0; color: var(--gray-900); font-size: 14px; font-weight: 500; }
+  .empty-desc { margin: 0; color: var(--gray-500); font-size: 13px; }
+
+  /* ===== 详情抽屉（480px，overlay） ===== */
+  .drawer-mask { position: fixed; z-index: 40; inset: 0; background: rgba(0, 0, 0, 0.45); }
+  .drawer { position: fixed; z-index: 41; top: 0; right: 0; bottom: 0; display: flex; width: min(480px, 100vw); flex-direction: column; border-left: 1px solid var(--gray-150); background: var(--gray-0); box-shadow: -10px 0 30px -5px rgba(0, 0, 0, 0.08); }
+  .drawer-head { display: flex; flex: 0 0 auto; align-items: flex-start; gap: 12px; padding: 16px 16px 12px 20px; border-bottom: 1px solid var(--gray-150); }
+  .drawer-title { display: flex; min-width: 0; flex: 1 1 auto; flex-direction: column; gap: 4px; }
+  .drawer-title h2 { margin: 0; overflow: hidden; color: var(--gray-1000); font-size: 16px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+  .drawer-title .meta { color: var(--gray-500); font-size: 12px; }
+  .drawer-body { flex: 1 1 auto; overflow-y: auto; padding: 16px 20px 20px; }
+  .drawer-section + .drawer-section { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--gray-150); }
+  .drawer-section h3 { margin: 0 0 8px; color: var(--gray-900); font-size: 13px; font-weight: 600; }
+  .drawer-section p { margin: 0; color: var(--gray-700); font-size: 13px; line-height: 1.7; }
+  .tag-list { display: flex; flex-wrap: wrap; gap: 6px; }
+  .tag { display: inline-flex; align-items: center; gap: 4px; height: 24px; padding: 0 8px; border: 1px solid var(--gray-200); border-radius: 4px; background: var(--gray-50); color: var(--gray-700); font-size: 12px; }
+  .tag svg { color: var(--gray-500); }
+  .sub-list { display: flex; flex-direction: column; gap: 8px; }
+  .sub-item { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border: 1px solid var(--gray-150); border-radius: 8px; background: var(--gray-0); }
+  .sub-item .t { display: flex; min-width: 0; flex-direction: column; }
+  .sub-item .t b { color: var(--gray-900); font-size: 13px; font-weight: 500; }
+  .sub-item .t span { color: var(--gray-600); font-size: 12px; line-height: 1.5; }
+  .prompt-chips { display: flex; flex-direction: column; gap: 6px; }
+  .prompt-chip { display: flex; width: 100%; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid var(--gray-150); border-radius: 6px; background: var(--gray-25); color: var(--gray-800); font-size: 13px; text-align: left; }
+  .prompt-chip:hover { border-color: var(--main-200); background: var(--main-30); color: var(--main-700); }
+  .prompt-chip svg { color: var(--gray-500); }
+  .kv { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 6px 12px; margin: 0; font-size: 12px; }
+  .kv dt { color: var(--gray-500); }
+  .kv dd { margin: 0; color: var(--gray-800); overflow-wrap: anywhere; }
+  .drawer-foot { display: flex; flex: 0 0 auto; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 20px; border-top: 1px solid var(--gray-150); background: var(--gray-0); }
+  .drawer-foot .hint { color: var(--gray-500); font-size: 12px; }
+
+  /* ===== 审核抽屉（管理员） ===== */
+  .review-row { display: flex; align-items: center; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--gray-150); }
+  .review-row:last-child { border-bottom: 0; }
+  .review-row .t { display: flex; min-width: 0; flex: 1 1 auto; flex-direction: column; }
+  .review-row .t b { color: var(--gray-900); font-size: 13px; font-weight: 500; }
+  .review-row .t span { color: var(--gray-600); font-size: 12px; }
+  .review-row .acts { display: flex; flex: 0 0 auto; gap: 6px; }
+
+  /* ===== 编辑弹窗里的「能力清单」分组 ===== */
+  .modal-mask { position: fixed; z-index: 50; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, 0.45); }
+  .modal { position: fixed; z-index: 51; top: 50%; left: 50%; transform: translate(-50%, -50%); display: flex; width: min(880px, calc(100vw - 32px)); max-height: min(80vh, 680px); flex-direction: column; border-radius: 8px; background: var(--gray-0); box-shadow: 0 24px 60px rgba(0, 0, 0, 0.18); }
+  .modal-head { display: flex; flex: 0 0 auto; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 20px; border-bottom: 1px solid var(--gray-150); }
+  .modal-head h2 { margin: 0; color: var(--gray-900); font-size: 16px; font-weight: 600; }
+  .modal-head .acts { display: flex; gap: 8px; }
+  .modal-body { display: grid; grid-template-columns: 144px minmax(0, 1fr); min-height: 0; flex: 1 1 auto; overflow: hidden; }
+  .modal-nav { display: flex; flex-direction: column; gap: 4px; padding: 14px 10px; overflow-y: auto; border-right: 1px solid var(--gray-150); }
+  .modal-nav button { display: flex; width: 100%; min-height: 34px; align-items: center; justify-content: space-between; padding: 6px 9px; border: 1px solid transparent; border-radius: 7px; background: transparent; color: var(--gray-800); font-size: 13px; font-weight: 500; text-align: left; }
+  .modal-nav button:hover { background: var(--gray-50); color: var(--gray-900); }
+  .modal-nav button.active { border-color: var(--main-100); background: var(--gray-100); color: var(--gray-900); }
+  .modal-nav button.active span { font-weight: 600; }
+  .modal-nav .nv { display: inline-flex; align-items: center; gap: 8px; }
+  .modal-nav svg { color: var(--gray-600); }
+  .modal-nav button.active svg { color: var(--gray-700); }
+  .modal-main { min-width: 0; overflow: hidden auto; padding: 22px 18px 24px 24px; }
+  .form-item { display: flex; flex-direction: column; gap: 6px; margin-bottom: 16px; }
+  .form-item > label { color: var(--gray-800); font-size: 13px; font-weight: 500; }
+  .form-item .desc { color: var(--gray-500); font-size: 12px; }
+  .switch-row { display: flex; align-items: center; gap: 10px; }
+  .switch { position: relative; display: inline-block; width: 28px; height: 16px; flex: 0 0 auto; }
+  .switch input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
+  .switch i { position: absolute; inset: 0; border-radius: 999px; background: var(--gray-300); transition: background-color .16s ease; }
+  .switch i::after { content: ""; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: #fff; transition: transform .16s ease; }
+  .switch input:checked + i { background: var(--main-700); }
+  .switch input:checked + i::after { transform: translateX(12px); }
+  .switch input:focus-visible + i { outline: 2px solid var(--main-200); outline-offset: 2px; }
+  .inline-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .select, .input { display: inline-flex; height: 32px; align-items: center; padding: 0 11px; border: 1px solid var(--gray-200); border-radius: 6px; background: var(--gray-0); color: var(--gray-900); font-size: 14px; }
+  .select select { border: 0; outline: none; background: transparent; color: inherit; font-size: 14px; }
+  .input { min-width: 120px; }
+  .input input { width: 100%; border: 0; outline: none; background: transparent; color: inherit; font-size: 14px; }
+  .input input::placeholder { color: var(--gray-500); }
+  .input.sm { height: 26px; font-size: 12px; }
+  .field-list { display: flex; flex-direction: column; gap: 8px; }
+  .field-row { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1.2fr) 110px minmax(0, 1fr) 28px; gap: 8px; align-items: center; }
+  .field-row .input.sm { min-width: 0; width: 100%; }
+  .field-row .select { height: 26px; font-size: 12px; padding: 0 6px; }
+  .field-row .select select { font-size: 12px; }
+  .subform { padding: 12px; border: 1px solid var(--gray-150); border-radius: 8px; background: var(--gray-25); }
+  .subform + .subform { margin-top: 12px; }
+  .subform h4 { margin: 0 0 8px; color: var(--gray-900); font-size: 13px; font-weight: 600; }
+  .subform .form-item:last-child { margin-bottom: 0; }
+  .readonly-note { display: inline-flex; align-items: center; gap: 6px; padding: 8px 12px; border: 1px solid var(--gray-150); border-radius: 6px; background: var(--gray-50); color: var(--gray-600); font-size: 12px; }
+  .superadmin-only { color: var(--gray-500); font-size: 11px; }
+
+  @media (max-width: 900px) {
+    .app { grid-template-columns: 1fr; }
+    .sidebar { display: none; }
+  }
+  @media (max-width: 640px) {
+    .grid { grid-template-columns: 1fr; padding: 12px 14px 20px; }
+    .search { width: 100%; }
+    .field-row { grid-template-columns: 1fr 1fr; }
+    .modal-body { grid-template-columns: 1fr; }
+    .modal-nav { flex-direction: row; overflow-x: auto; border-right: 0; border-bottom: 1px solid var(--gray-150); }
+    .modal-nav button { width: auto; white-space: nowrap; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { transition: none !important; animation: none !important; }
+  }
+</style>
+</head>
+<body>
+<header class="proto-toolbar">
+  <span class="proto-tag">静态原型 · 示例数据</span>
+  <span class="proto-label">视角</span>
+  <select class="proto-select" id="role-select" aria-label="切换视角">
+    <option value="member">普通成员</option>
+    <option value="admin">管理员</option>
+  </select>
+  <span class="proto-label">场景</span>
+  <select class="proto-select" id="scene-select" aria-label="切换走查场景">
+    <option value="browse">浏览市场</option>
+    <option value="detail">打开详情抽屉</option>
+    <option value="search-empty">搜索无结果</option>
+    <option value="empty">市场为空</option>
+    <option value="review">管理员审核</option>
+    <option value="mine">我的智能体（卡片增强）</option>
+    <option value="manifest">编辑弹窗 · 能力清单</option>
+  </select>
+  <span class="spacer"></span>
+  <label class="proto-label" for="theme-select">主题</label>
+  <select class="proto-select" id="theme-select">
+    <option value="light">浅色</option>
+    <option value="dark">深色</option>
+  </select>
+</header>
+
+<div class="app">
+  <aside class="sidebar" aria-label="主导航（示意）">
+    <div class="brand"><span class="brand-mark"><i data-icon="sparkles" data-size="12"></i></span>Synlora</div>
+    <button class="nav-item" type="button" data-view="chat"><i data-icon="messageSquare" data-size="16"></i>新建对话</button>
+    <button class="nav-item active" type="button" data-view="market"><i data-icon="box" data-size="16"></i>智能体<span class="count" id="nav-count">8</span></button>
+    <button class="nav-item" type="button"><i data-icon="database" data-size="16"></i>科研空间</button>
+    <button class="nav-item" type="button"><i data-icon="bookOpen" data-size="16"></i>知识库 · 技能</button>
+  </aside>
+
+  <main class="main">
+    <header class="page-header">
+      <div class="page-header-left">
+        <h1 class="page-header-title">智能体管理</h1>
+        <nav class="page-header-tabs" aria-label="智能体管理视图切换" id="tabs"></nav>
+      </div>
+      <div class="page-header-right" id="header-info"></div>
+    </header>
+
+    <section id="panel-market" aria-label="智能体市场">
+      <div id="review-banner"></div>
+      <div class="shoulder">
+        <div class="shoulder-left">
+          <label class="search"><i data-icon="search" data-size="14"></i><input id="q" type="search" placeholder="搜索智能体名称、能力或分类" aria-label="搜索智能体"></label>
+          <div class="chips" id="cats" role="group" aria-label="分类"></div>
+          <button class="toggle" type="button" id="only-sched" aria-pressed="false"><i data-icon="calendarClock" data-size="14"></i>仅可定时</button>
+        </div>
+        <div class="shoulder-right">
+          <button class="btn" type="button" data-act="mine-link"><i data-icon="bot" data-size="14"></i>我的智能体</button>
+          <button class="btn btn-primary" type="button" data-act="new-agent"><i data-icon="plus" data-size="14"></i>新建智能体</button>
+        </div>
+      </div>
+      <div id="grid-host"></div>
+    </section>
+
+    <section id="panel-mine" hidden aria-label="我的智能体">
+      <div class="shoulder">
+        <div class="shoulder-left">
+          <label class="search"><i data-icon="search" data-size="14"></i><input id="q-mine" type="search" placeholder="搜索智能体..." aria-label="搜索我的智能体"></label>
+          <div class="chips" id="mine-filters" role="group" aria-label="状态筛选"></div>
+        </div>
+        <div class="shoulder-right">
+          <button class="icon-btn" type="button" aria-label="刷新智能体"><i data-icon="compass" data-size="14"></i></button>
+          <button class="btn btn-primary" type="button" data-act="new-agent"><i data-icon="plus" data-size="14"></i>新增智能体</button>
+        </div>
+      </div>
+      <div id="mine-host"></div>
+    </section>
+
+    <section id="panel-review" hidden aria-label="待审核智能体">
+      <div class="shoulder">
+        <div class="shoulder-left"><h2 style="margin:0;font-size:14px;font-weight:600">待审核</h2><span class="summary-strip"><span id="review-count"></span></span></div>
+        <div class="shoulder-right"><button class="btn" type="button" data-act="back-market">返回市场</button></div>
+      </div>
+      <div id="review-host" style="padding:12px 18px"></div>
+    </section>
+  </main>
+</div>
+
+<div id="drawer-host"></div>
+<div id="modal-host"></div>
+<div class="sr-only" aria-live="polite" id="live"></div>
+
+<script>
+(function () {
+  'use strict';
+  const $ = (selector, root = document) => root.querySelector(selector);
+  const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
+  const esc = (value) => String(value).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
+
+const ICONS = {
+    ellipsis: "<circle cx=\"12\" cy=\"12\" r=\"1\"></circle><circle cx=\"19\" cy=\"12\" r=\"1\"></circle><circle cx=\"5\" cy=\"12\" r=\"1\"></circle>",
+    wrench: "<path d=\"M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z\"></path>",
+    zap: "<path d=\"M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z\"></path>",
+    users: "<path d=\"M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2\"></path><circle cx=\"9\" cy=\"7\" r=\"4\"></circle><path d=\"M22 21v-2a4 4 0 0 0-3-3.87\"></path><path d=\"M16 3.13a4 4 0 0 1 0 7.75\"></path>",
+    library: "<path d=\"m16 6 4 14\"></path><path d=\"M12 6v14\"></path><path d=\"M8 8v12\"></path><path d=\"M4 4v16\"></path>",
+    clock: "<circle cx=\"12\" cy=\"12\" r=\"10\"></circle><polyline points=\"12 6 12 12 16 14\"></polyline>",
+    download: "<path d=\"M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4\"></path><polyline points=\"7 10 12 15 17 10\"></polyline><line x1=\"12\" x2=\"12\" y1=\"15\" y2=\"3\"></line>",
+    store: "<path d=\"m2 7 4.41-4.41A2 2 0 0 1 7.83 2h8.34a2 2 0 0 1 1.42.59L22 7\"></path><path d=\"M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8\"></path><path d=\"M15 22v-4a2 2 0 0 0-2-2h-2a2 2 0 0 0-2 2v4\"></path><path d=\"M2 7h20\"></path><path d=\"M22 7v3a2 2 0 0 1-2 2a2.7 2.7 0 0 1-1.59-.63.7.7 0 0 0-.82 0A2.7 2.7 0 0 1 16 12a2.7 2.7 0 0 1-1.59-.63.7.7 0 0 0-.82 0A2.7 2.7 0 0 1 12 12a2.7 2.7 0 0 1-1.59-.63.7.7 0 0 0-.82 0A2.7 2.7 0 0 1 8 12a2.7 2.7 0 0 1-1.59-.63.7.7 0 0 0-.82 0A2.7 2.7 0 0 1 4 12a2 2 0 0 1-2-2V7\"></path>",
+    check: "<path d=\"M20 6 9 17l-5-5\"></path>",
+    chevronRight: "<path d=\"m9 18 6-6-6-6\"></path>",
+    chevronDown: "<path d=\"m6 9 6 6 6-6\"></path>",
+    arrowLeft: "<path d=\"m12 19-7-7 7-7\"></path><path d=\"M19 12H5\"></path>",
+    x: "<path d=\"M18 6 6 18\"></path><path d=\"m6 6 12 12\"></path>",
+    search: "<circle cx=\"11\" cy=\"11\" r=\"8\"></circle><path d=\"m21 21-4.3-4.3\"></path>",
+    filter: "<polygon points=\"22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3\"></polygon>",
+    bot: "<path d=\"M12 8V4H8\"></path><rect width=\"16\" height=\"12\" x=\"4\" y=\"8\" rx=\"2\"></rect><path d=\"M2 14h2\"></path><path d=\"M20 14h2\"></path><path d=\"M15 13v2\"></path><path d=\"M9 13v2\"></path>",
+    sparkles: "<path d=\"M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z\"></path><path d=\"M20 3v4\"></path><path d=\"M22 5h-4\"></path><path d=\"M4 17v2\"></path><path d=\"M5 18H3\"></path>",
+    calendarClock: "<path d=\"M21 7.5V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h3.5\"></path><path d=\"M16 2v4\"></path><path d=\"M8 2v4\"></path><path d=\"M3 10h5\"></path><path d=\"M17.5 17.5 16 16.3V14\"></path><circle cx=\"16\" cy=\"16\" r=\"6\"></circle>",
+    fileJson: "<path d=\"M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z\"></path><path d=\"M14 2v4a2 2 0 0 0 2 2h4\"></path><path d=\"M10 12a1 1 0 0 0-1 1v1a1 1 0 0 1-1 1 1 1 0 0 1 1 1v1a1 1 0 0 0 1 1\"></path><path d=\"M14 18a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1 1 1 0 0 1-1-1v-1a1 1 0 0 0-1-1\"></path>",
+    plus: "<path d=\"M5 12h14\"></path><path d=\"M12 5v14\"></path>",
+    trash2: "<path d=\"M3 6h18\"></path><path d=\"M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6\"></path><path d=\"M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2\"></path><line x1=\"10\" x2=\"10\" y1=\"11\" y2=\"17\"></line><line x1=\"14\" x2=\"14\" y1=\"11\" y2=\"17\"></line>",
+    bell: "<path d=\"M10.268 21a2 2 0 0 0 3.464 0\"></path><path d=\"M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326\"></path>",
+    shieldCheck: "<path d=\"M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z\"></path><path d=\"m9 12 2 2 4-4\"></path>",
+    star: "<path d=\"M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.122 2.122 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.122 2.122 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.122 2.122 0 0 0 1.597-1.16z\"></path>",
+    info: "<circle cx=\"12\" cy=\"12\" r=\"10\"></circle><path d=\"M12 16v-4\"></path><path d=\"M12 8h.01\"></path>",
+    panelRight: "<rect width=\"18\" height=\"18\" x=\"3\" y=\"3\" rx=\"2\"></rect><path d=\"M15 3v18\"></path>",
+    pin: "<path d=\"M12 17v5\"></path><path d=\"M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z\"></path>",
+    maximize2: "<polyline points=\"15 3 21 3 21 9\"></polyline><polyline points=\"9 21 3 21 3 15\"></polyline><line x1=\"21\" x2=\"14\" y1=\"3\" y2=\"10\"></line><line x1=\"3\" x2=\"10\" y1=\"21\" y2=\"14\"></line>",
+    minimize2: "<polyline points=\"4 14 10 14 10 20\"></polyline><polyline points=\"20 10 14 10 14 4\"></polyline><line x1=\"14\" x2=\"21\" y1=\"10\" y2=\"3\"></line><line x1=\"3\" x2=\"10\" y1=\"21\" y2=\"14\"></line>",
+    history: "<path d=\"M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8\"></path><path d=\"M3 3v5h5\"></path><path d=\"M12 7v5l4 2\"></path>",
+    messageSquare: "<path d=\"M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z\"></path>",
+    layers: "<path d=\"M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z\"></path><path d=\"M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12\"></path><path d=\"M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17\"></path>",
+    bookOpen: "<path d=\"M12 7v14\"></path><path d=\"M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z\"></path>",
+    flaskConical: "<path d=\"M14 2v6a2 2 0 0 0 .245.96l5.51 10.08A2 2 0 0 1 18 22H6a2 2 0 0 1-1.755-2.96l5.51-10.08A2 2 0 0 0 10 8V2\"></path><path d=\"M6.453 15h11.094\"></path><path d=\"M8.5 2h7\"></path>",
+    penLine: "<path d=\"M12 20h9\"></path><path d=\"M16.376 3.622a1 1 0 0 1 3.002 3.002L7.368 18.635a2 2 0 0 1-.855.506l-2.872.838a.5.5 0 0 1-.62-.62l.838-2.872a2 2 0 0 1 .506-.854z\"></path>",
+    database: "<ellipse cx=\"12\" cy=\"5\" rx=\"9\" ry=\"3\"></ellipse><path d=\"M3 5V19A9 3 0 0 0 21 19V5\"></path><path d=\"M3 12A9 3 0 0 0 21 12\"></path>",
+    layoutGrid: "<rect width=\"7\" height=\"7\" x=\"3\" y=\"3\" rx=\"1\"></rect><rect width=\"7\" height=\"7\" x=\"14\" y=\"3\" rx=\"1\"></rect><rect width=\"7\" height=\"7\" x=\"14\" y=\"14\" rx=\"1\"></rect><rect width=\"7\" height=\"7\" x=\"3\" y=\"14\" rx=\"1\"></rect>",
+    circleCheck: "<circle cx=\"12\" cy=\"12\" r=\"10\"></circle><path d=\"m9 12 2 2 4-4\"></path>",
+    circleAlert: "<circle cx=\"12\" cy=\"12\" r=\"10\"></circle><line x1=\"12\" x2=\"12\" y1=\"8\" y2=\"12\"></line><line x1=\"12\" x2=\"12.01\" y1=\"16\" y2=\"16\"></line>",
+    hourglass: "<path d=\"M5 22h14\"></path><path d=\"M5 2h14\"></path><path d=\"M17 22v-4.172a2 2 0 0 0-.586-1.414L12 12l-4.414 4.414A2 2 0 0 0 7 17.828V22\"></path><path d=\"M7 2v4.172a2 2 0 0 0 .586 1.414L12 12l4.414-4.414A2 2 0 0 0 17 6.172V2\"></path>",
+    ban: "<circle cx=\"12\" cy=\"12\" r=\"10\"></circle><path d=\"m4.9 4.9 14.2 14.2\"></path>",
+    eye: "<path d=\"M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0\"></path><circle cx=\"12\" cy=\"12\" r=\"3\"></circle>",
+    externalLink: "<path d=\"M15 3h6v6\"></path><path d=\"M10 14 21 3\"></path><path d=\"M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6\"></path>",
+    compass: "<path d=\"m16.24 7.76-1.804 5.411a2 2 0 0 1-1.265 1.265L7.76 16.24l1.804-5.411a2 2 0 0 1 1.265-1.265z\"></path><circle cx=\"12\" cy=\"12\" r=\"10\"></circle>",
+    command: "<path d=\"M15 6v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3V6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3\"></path>",
+    boxes: "<path d=\"M2.97 12.92A2 2 0 0 0 2 14.63v3.24a2 2 0 0 0 .97 1.71l3 1.8a2 2 0 0 0 2.06 0L12 19v-5.5l-5-3-4.03 2.42Z\"></path><path d=\"m7 16.5-4.74-2.85\"></path><path d=\"m7 16.5 5-3\"></path><path d=\"M7 16.5v5.17\"></path><path d=\"M12 13.5V19l3.97 2.38a2 2 0 0 0 2.06 0l3-1.8a2 2 0 0 0 .97-1.71v-3.24a2 2 0 0 0-.97-1.71L17 10.5l-5 3Z\"></path><path d=\"m17 16.5-5-3\"></path><path d=\"m17 16.5 4.74-2.85\"></path><path d=\"M17 16.5v5.17\"></path><path d=\"M7.97 4.42A2 2 0 0 0 7 6.13v4.37l5 3 5-3V6.13a2 2 0 0 0-.97-1.71l-3-1.8a2 2 0 0 0-2.06 0l-3 1.8Z\"></path><path d=\"M12 8 7.26 5.15\"></path><path d=\"m12 8 4.74-2.85\"></path><path d=\"M12 13.5V8\"></path>",
+    lightbulb: "<path d=\"M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5\"></path><path d=\"M9 18h6\"></path><path d=\"M10 22h4\"></path>",
+    circleDot: "<circle cx=\"12\" cy=\"12\" r=\"10\"></circle><circle cx=\"12\" cy=\"12\" r=\"1\"></circle>",
+    gitFork: "<circle cx=\"12\" cy=\"18\" r=\"3\"></circle><circle cx=\"6\" cy=\"6\" r=\"3\"></circle><circle cx=\"18\" cy=\"6\" r=\"3\"></circle><path d=\"M18 9v2c0 .6-.4 1-1 1H7c-.6 0-1-.4-1-1V9\"></path><path d=\"M12 12v3\"></path>",
+    atSign: "<circle cx=\"12\" cy=\"12\" r=\"4\"></circle><path d=\"M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8\"></path>",
+    cloud: "<path d=\"M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z\"></path>",
+    chevronsUpDown: "<path d=\"m7 15 5 5 5-5\"></path><path d=\"m7 9 5-5 5 5\"></path>",
+    badgeCheck: "<path d=\"M3.85 8.62a4 4 0 0 1 4.78-4.77 4 4 0 0 1 6.74 0 4 4 0 0 1 4.78 4.78 4 4 0 0 1 0 6.74 4 4 0 0 1-4.77 4.78 4 4 0 0 1-6.75 0 4 4 0 0 1-4.78-4.77 4 4 0 0 1 0-6.76Z\"></path><path d=\"m9 12 2 2 4-4\"></path>",
+    box: "<path d=\"M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z\"></path><path d=\"m3.3 7 8.7 5 8.7-5\"></path><path d=\"M12 22V12\"></path>",
+    package: "<path d=\"M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73z\"></path><path d=\"M12 22V12\"></path><path d=\"m3.3 7 7.703 4.734a2 2 0 0 0 1.994 0L20.7 7\"></path><path d=\"m7.5 4.27 9 5.15\"></path>",
+    userRound: "<circle cx=\"12\" cy=\"8\" r=\"5\"></circle><path d=\"M20 21a8 8 0 0 0-16 0\"></path>",
+    building2: "<path d=\"M6 22V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v18Z\"></path><path d=\"M6 12H4a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h2\"></path><path d=\"M18 9h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-2\"></path><path d=\"M10 6h4\"></path><path d=\"M10 10h4\"></path><path d=\"M10 14h4\"></path><path d=\"M10 18h4\"></path>"
+  };
+  /** 生成一枚 lucide 图标；size 为像素值。 */
+  const icon = (name, size = 14) =>
+    `<svg class="i" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ''}</svg>`;
+
+  /* ---------- 示例数据：取自 93 上的真实智能体，能力数字是示意 ---------- */
+  const SUBS = {
+    explorer: { slug: 'research-explorer', name: '调研探索员', desc: '带网页搜索与知识库的多来源调研，较真、不编造。', av: 1 },
+    verifier: { slug: 'fact-verifier', name: '事实核查员', desc: '逐条核对结论与来源，标出无法证实的说法。', av: 2 },
+    web: { slug: 'web-search', name: '网页检索', desc: '只做网页搜索与摘要，不写入文件。', av: 3 },
+    sciverse: { slug: 'sciverse-lit', name: '科技文献检索专家', desc: 'Sciverse 文献检索：5 个工具，覆盖检索、全文、附件、元数据。', av: 0 },
+    poly: { slug: 'poly-agent', name: '高分子性能预测专家', desc: 'Poly_Agent 5 个算法：Tg 预测、电解液、拉曼、竞聚率、硅键评分。', av: 2 },
+    spec: { slug: 'spec-agent', name: '谱图解析专家', desc: 'Spec_Agent 8 个工具：核磁三件套与 NMR/IR/Raman/GPC/LC-MS 任务。', av: 1 },
+    general: { slug: 'general-purpose', name: '通用任务', desc: '无人设的兜底子智能体，默认配置。', av: 3 }
+  };
+  const AGENTS = [
+    { id: 'default', slug: 'default-chatbot', name: '智能助手', origin: 'default', category: 'general', desc: 'Synlora 默认对话入口：回答问题、读文件、跑代码、查知识库。', tools: 9, skills: 13, knowledges: 0, subs: ['general'], sched: false, installs: 0, model: 'HW-LOCAL:deepseek-v4.1-flash', base: ['读文件', '列目录', '搜索'], example: ['这个节点的材料还缺什么？', '帮我读一下 outputs/report.pdf 的结论'] },
+    { id: 'openeva', slug: 'openeva-assistant', name: 'openeva助手', origin: 'community', category: 'research', desc: '面向实验记录与文献的 OCR 助手，可向用户追问缺失信息。', tools: 2, skills: 12, knowledges: 1, subs: ['sciverse', 'general'], sched: false, installs: 38, model: 'HW-LOCAL:deepseek-v4.1-flash', base: ['读文件', '列目录'], example: ['把这张凝胶电泳图的条带读出来', '这篇文献的实验部分用了哪些表征手段？'] },
+    { id: 'reviewer', slug: 'chain-reviewer', name: '科研链审查', origin: 'community', category: 'research', desc: '以只读方式审查科研链阶段材料，给出修改建议，不改任何数据。', tools: 6, skills: 0, knowledges: 0, subs: [], sched: false, installs: 12, model: 'deepseek-v4.1-flash', base: ['读文件'], example: ['这个阶段的材料是否满足要求？'] },
+    { id: 'deep', slug: 'deep-research', name: '深度研究', origin: 'official', category: 'research', desc: '面向多来源、需事实核查的深度研究任务，输出带引用的结构化报告。', tools: 4, skills: 2, knowledges: 0, subs: ['explorer', 'verifier'], sched: false, installs: 26, model: 'HW-LOCAL:deepseek-v4.1-flash', base: ['读文件', '列目录', '搜索'], example: ['近五年钙钛矿稳定性报告了哪些加速老化方法？', '对比三条合成路线的收率与成本'] },
+    { id: 'academic', slug: 'academic-research', name: '学术研究助手', origin: 'official', category: 'writing', desc: '学术研究全流程：选题调研、证据综合、论文写作、模拟同行评审与修订定稿。', tools: 4, skills: 4, knowledges: 0, subs: [], sched: false, installs: 19, model: 'HW-LOCAL:deepseek-v4.1-flash', base: ['读文件', '列目录', '搜索'], example: ['按 Nature 风格改写这段引言', '模拟审稿人评审我的方法部分'] },
+    { id: 'patrol', slug: 'plane-topic-patrol', name: '课题巡检', origin: 'official', category: 'experiment', desc: '定时巡检科研链的进度风险：只看回看窗口内有事件的链，输出带证据引用的发现；使用运行时注入的只读 Plane 工具，不执行写操作。', tools: 4, skills: 0, knowledges: 0, subs: [], sched: true, installs: 7, model: 'HW-LOCAL:deepseek-v4.1-flash', base: [], example: ['巡检本课题的进度风险'] },
+    { id: 'analyst', slug: 'plane-data-analyst', name: '科研数据分析', origin: 'official', category: 'data', desc: '分析课题已有的实验数据，给出对比结论。', tools: 3, skills: 0, knowledges: 0, subs: [], sched: false, installs: 11, model: 'HW-LOCAL:deepseek-v4.1-flash', base: [], example: ['分析这个课题已有的实验数据'] },
+    { id: 'poly-main', slug: 'poly-predict', name: '高分子性能预测', origin: 'community', category: 'experiment', desc: '从 SMILES 预测玻璃化转变温度，或按配方预测电解液容量与效率。', tools: 5, skills: 1, knowledges: 0, subs: ['poly'], sched: false, installs: 4, model: 'HW-LOCAL:glm-5.3', base: ['读文件'], example: ['PMMA 的 Tg 是多少？', '这个氟代电解液配方的首效大概多少？'] },
+    { id: 'spectra', slug: 'spectra-analysis', name: '谱图解析', origin: 'community', category: 'data', desc: '上传 NMR / IR / Raman / GPC 谱图文件，返回峰识别、候选结构与分子量分布。', tools: 8, skills: 2, knowledges: 0, subs: ['spec'], sched: false, installs: 3, model: 'HW-LOCAL:deepseek-v4.1-flash', base: ['读文件'], example: ['解析这张氢谱并给出候选结构'] }
+  ];
+  const CATS = { all: '全部', research: '研究', writing: '写作', data: '数据', experiment: '实验', general: '通用' };
+  const ORIGIN = { default: ['默认', 'badge-main'], official: ['官方', 'badge-main'], community: ['社区', 'badge-second'] };
+
+  /* ---------- 状态 ---------- */
+  const state = { view: 'market', role: 'member', cat: 'all', q: '', onlySched: false, mineFilter: 'all', drawer: null, reviewOpen: false, modal: false, empty: false, installed: new Set() };
+  const pending = [
+    { slug: 'reagent-scout', name: '试剂选型助手', who: '李雨桐', when: '今天 09:41', cat: '实验', desc: '按实验路线推荐试剂规格与替代品，给出库存与价格参考。', tools: 3, skills: 1, subs: [] },
+    { slug: 'grant-drafter', name: '基金申请草稿', who: '周明', when: '昨天 17:20', cat: '写作', desc: '按 NSFC 模板生成研究内容与技术路线初稿，保留可编辑占位。', tools: 2, skills: 4, subs: [] },
+    { slug: 'instrument-scheduler', name: '仪器排程', who: '王倩', when: '12-18 11:02', cat: '通用', desc: '读取仪器预约与任务截止，给出本周排程建议。', tools: 4, skills: 0, subs: ['general'] }
+  ];
+
+  const MINE = [
+    ...AGENTS.filter((a) => ['openeva', 'reviewer', 'poly-main', 'spectra'].includes(a.id)).map((a) => ({ ...a, status: 'published' })),
+    { id: 'mine-1', slug: 'my-literature', name: '我的文献助手', origin: 'custom', category: 'research', desc: '把 arXiv 上与钙钛矿相关的论文按周汇总，标出与我方法相近的工作。', tools: 3, skills: 2, knowledges: 1, subs: ['sciverse'], sched: false, installs: 0, model: 'HW-LOCAL:deepseek-v4.1-flash', base: ['读文件', '列目录'], example: [], status: 'private' },
+    { id: 'mine-2', slug: 'my-grant', name: '基金申请草稿', origin: 'custom', category: 'writing', desc: '按 NSFC 模板生成研究内容与技术路线初稿，保留可编辑占位。', tools: 2, skills: 4, knowledges: 0, subs: [], sched: false, installs: 0, model: 'HW-LOCAL:deepseek-v4.1-flash', base: ['读文件'], example: [], status: 'pending' },
+    { id: 'mine-3', slug: 'my-reagent', name: '试剂选型助手', origin: 'custom', category: 'experiment', desc: '按实验路线推荐试剂规格与替代品，给出库存与价格参考。', tools: 3, skills: 1, knowledges: 0, subs: [], sched: false, installs: 0, model: 'HW-LOCAL:deepseek-v4.1-flash', base: ['读文件'], example: [], status: 'rejected', reason: '描述里写了「自动下单」，但工具里没有任何下单能力，请改成只给建议。' }
+  ];
+  const mine = () => MINE;
+
+  const subOf = (id) => SUBS[id];
+  const avatar = (agent, size = '') => `<span class="avatar ${size}" aria-hidden="true">${esc(agent.name.slice(0, 1))}</span>`;
+  const capRow = (agent) => {
+    const parts = [];
+    if (agent.tools) parts.push(`<span class="cap-item" title="工具 ${agent.tools} 个">${icon('wrench', 13)}${agent.tools}</span>`);
+    if (agent.skills) parts.push(`<span class="cap-item" title="技能 ${agent.skills} 个">${icon('zap', 13)}${agent.skills}</span>`);
+    if (agent.subs.length) parts.push(`<span class="cap-item" title="子智能体 ${agent.subs.length} 个">${icon('users', 13)}${agent.subs.length}</span>`);
+    if (agent.knowledges) parts.push(`<span class="cap-item" title="知识库 ${agent.knowledges} 个">${icon('library', 13)}${agent.knowledges}</span>`);
+    return parts.length ? parts.map((p, i) => (i ? '<span class="cap-sep" aria-hidden="true"></span>' : '') + p).join('') : '<span class="cap-item" title="基础能力：由 Plane 注入只读工具">' + icon('shieldCheck', 13) + '只读</span>';
+  };
+  const subChain = (agent) => {
+    if (!agent.subs.length) return '';
+    const shown = agent.subs.slice(0, 4);
+    const names = shown.map((id) => subOf(id).name).join('、');
+    return `<div class="sub-chain" title="${esc(names)}"><span>可派发</span><span class="stack">${shown.map((id) => `<span class="avatar sm" style="background:var(--gray-100);color:var(--gray-700);border:1px solid var(--gray-150)">${esc(subOf(id).name.slice(0, 1))}</span>`).join('')}</span><span>${esc(shown.map((id) => subOf(id).name).slice(0, 2).join('、'))}${agent.subs.length > 2 ? ` 等 ${agent.subs.length} 个` : ''}</span>${agent.subs.length > 4 ? `<span class="more">+${agent.subs.length - 4}</span>` : ''}</div>`;
+  };
+  const marketVisible = (a) => true;
+
+  /* ---------- 页头 ---------- */
+  function renderTabs() {
+    const tabs = [{ key: 'market', label: '市场' }, { key: 'mine', label: '我的' }, { key: 'providers', label: '模型供应商' }, { key: 'schedules', label: '定时任务 (beta)' }];
+    $('#tabs').innerHTML = tabs.map((t) => `<button class="tab-item${state.view === t.key ? ' active' : ''}" type="button" role="tab" aria-selected="${state.view === t.key}" data-view="${t.key}">${t.label}</button>`).join('');
+    const pub = AGENTS.filter(marketVisible).length;
+    $('#header-info').innerHTML = state.view === 'market'
+      ? `<span class="summary-strip"><span>${pub} 个已上架</span><span>${state.installed.size} 个已安装</span></span>`
+      : `<span class="summary-strip"><span>${mine().length} 个智能体</span><span>${mine().filter((a) => a.status === 'published').length} 个已上架</span></span>`;
+  }
+
+  /* ---------- 市场 ---------- */
+  function renderCats() {
+    const counts = {};
+    for (const a of AGENTS.filter(marketVisible)) counts[a.category] = (counts[a.category] || 0) + 1;
+    $('#cats').innerHTML = Object.entries(CATS).map(([key, label]) => {
+      const n = key === 'all' ? AGENTS.filter(marketVisible).length : counts[key] || 0;
+      return `<button class="chip${state.cat === key ? ' active' : ''}" type="button" aria-pressed="${state.cat === key}" data-cat="${key}">${label}<span class="n">${n}</span></button>`;
+    }).join('');
+  }
+
+  function filtered() {
+    const kw = state.q.trim().toLowerCase();
+    return AGENTS.filter(marketVisible)
+      .filter((a) => state.cat === 'all' || a.category === state.cat)
+      .filter((a) => !state.onlySched || a.sched)
+      .filter((a) => !kw || `${a.name} ${a.desc} ${CATS[a.category]} ${a.subs.map((id) => subOf(id).name).join(' ')}`.toLowerCase().includes(kw));
+  }
+
+  function cardHtml(a, opts = {}) {
+    const installed = state.installed.has(a.slug);
+    const [originLabel, originClass] = ORIGIN[a.origin] || ['自建', 'badge-gray'];
+    const status = opts.status || (installed ? 'installed' : 'published');
+    const badge = opts.status === 'pending' ? '<span class="badge badge-warn">' + icon('hourglass', 11) + '审核中</span>'
+      : opts.status === 'rejected' ? `<span class="badge badge-gray" title="${esc(opts.reason || '')}">${icon('circleAlert', 11)}已退回</span>`
+      : opts.status === 'published' || (!opts.status && a.origin !== 'custom') ? `<span class="badge badge-gray">${icon('badgeCheck', 11)}已上架</span>`
+      : `<span class="badge ${originClass}">${originLabel}</span>`;
+    const action = opts.isMine
+      ? `<button class="btn btn-sm btn-text" type="button" data-act="edit" data-slug="${a.slug}">${icon('penLine', 13)}编辑</button>`
+      : installed
+        ? `<button class="btn btn-sm" type="button" data-act="chat" data-slug="${a.slug}">${icon('messageSquare', 13)}去对话</button>`
+        : `<button class="btn btn-sm btn-primary" type="button" data-act="install" data-slug="${a.slug}">${icon('download', 13)}安装</button>`;
+    return `<article class="card" data-agent="${a.slug}">
+      <div class="card-head">
+        ${avatar(a)}
+        <div class="card-title">
+          <span class="card-name">${esc(a.name)}${a.origin === 'default' ? '<span class="badge badge-main">默认入口</span>' : ''}${a.sched ? `<span class="badge badge-gray" title="可在 Plane Dock 设定时">${icon('calendarClock', 11)}可定时</span>` : ''}</span>
+          <span class="card-slug">${esc(a.slug)}</span>
+        </div>
+        ${badge}
+      </div>
+      <p class="card-desc">${esc(a.desc)}</p>
+      <div class="cap-row">${capRow(a)}</div>
+      ${subChain(a)}
+      <div class="card-foot">
+        <span class="install-count">${icon('download', 12)}${a.installs}</span>
+        <div class="card-actions">
+          ${opts.isMine && a.origin !== 'official' && (opts.status === 'private' || opts.status === 'rejected') ? `<button class="btn btn-sm btn-text" type="button" data-act="submit" data-slug="${a.slug}">${icon('upload', 13)}申请上架</button>` : ''}
+          ${action}
+          <button class="kebab" type="button" aria-label="更多操作" title="更多操作">${icon('ellipsis', 16)}</button>
+        </div>
+      </div>
+    </article>`;
+  }
+
+  function renderMarket() {
+    const host = $('#grid-host');
+    const list = filtered();
+    const empty = state.empty || list.length === 0;
+    if (empty) {
+      const isSearch = !state.empty && (state.q.trim() || state.cat !== 'all' || state.onlySched);
+      host.innerHTML = `<div class="empty"><span class="empty-icon">${icon('store', 22)}</span><p class="empty-title">${isSearch ? `没有匹配「${esc(state.q.trim() || CATS[state.cat])}」的智能体` : '市场还没有智能体'}</p><p class="empty-desc">${isSearch ? '换个关键词，或清除筛选条件。' : '在「我的」里创建一个智能体，再申请上架，让整个团队都能用。'}</p><div style="display:flex;gap:8px">${isSearch ? '<button class="btn" type="button" data-act="clear-filter">清除筛选</button>' : '<button class="btn btn-primary" type="button" data-act="new-agent">创建第一个智能体</button>'}</div></div>`;
+      return;
+    }
+    host.innerHTML = `<div class="grid">${list.map((a) => cardHtml(a)).join('')}</div>`;
+  }
+
+  function renderBanner() {
+    const el = $('#review-banner');
+    if (state.view !== 'market' || state.role !== 'admin' || !pending.length) { el.innerHTML = ''; return; }
+    el.innerHTML = `<div class="alert" role="status"><span class="lead">${icon('hourglass', 14)}待审核 <b>${pending.length}</b> 个智能体申请上架</span><button class="btn btn-sm" type="button" data-act="open-review">查看</button></div>`;
+  }
+
+  /* ---------- 我的 ---------- */
+  function renderMine() {
+    const kw = ($('#q-mine').value || '').trim().toLowerCase();
+    const f = state.mineFilter;
+    const list = mine().filter((a) => (f === 'all' || (a.status || 'published') === f)).filter((a) => !kw || `${a.name} ${a.desc}`.toLowerCase().includes(kw));
+    const counts = { all: mine().length, published: 0, pending: 0, rejected: 0, private: 0 };
+    mine().forEach((a) => { counts[a.status || 'published'] += 1; });
+    $('#mine-filters').innerHTML = [['all', '全部'], ['published', '已上架'], ['pending', '审核中'], ['rejected', '已退回'], ['private', '未上架']].map(([k, l]) => `<button class="chip${f === k ? ' active' : ''}" type="button" aria-pressed="${f === k}" data-mine-filter="${k}">${l}<span class="n">${counts[k]}</span></button>`).join('');
+    $('#mine-host').innerHTML = list.length
+      ? `<div class="grid">${list.map((a) => cardHtml(a, { isMine: true, status: a.origin === 'custom' ? a.status : undefined })).join('')}</div>`
+      : `<div class="empty"><span class="empty-icon">${icon('bot', 22)}</span><p class="empty-title">没有匹配的智能体</p><p class="empty-desc">换个关键词，或清除状态筛选。</p><button class="btn" type="button" data-act="clear-mine">清除筛选</button></div>`;
+  }
+
+  /* ---------- 审核 ---------- */
+  function renderReview() {
+    $('#review-count').innerHTML = `<span>${pending.length} 个待处理</span>`;
+    $('#review-host').innerHTML = pending.length
+      ? pending.map((p, i) => `<div class="review-row"><span class="avatar av-${i % 4}">${esc(p.name.slice(0, 1))}</span><div class="t"><b>${esc(p.name)}</b><span>${esc(p.who)} · ${esc(p.when)} · ${esc(p.cat)} · 工具 ${p.tools} · 技能 ${p.skills}${p.subs.length ? ` · 子智能体 ${p.subs.length}` : ''}</span><span style="color:var(--gray-700);font-size:12px;margin-top:2px">${esc(p.desc)}</span></div><div class="acts"><button class="btn btn-sm" type="button" data-act="review-detail" data-i="${i}">查看</button><button class="btn btn-sm btn-primary" type="button" data-act="approve" data-i="${i}">通过</button><button class="btn btn-sm btn-danger" type="button" data-act="reject" data-i="${i}">拒绝</button></div></div>`).join('')
+      : `<div class="empty" style="padding:60px 20px"><span class="empty-icon">${icon('circleCheck', 22)}</span><p class="empty-title">没有待审核的申请</p><p class="empty-desc">新的申请会出现在这里。</p></div>`;
+  }
+
+  /* ---------- 详情抽屉 ---------- */
+  function renderDrawer() {
+    const host = $('#drawer-host');
+    const a = state.drawer;
+    if (!a) { host.innerHTML = ''; return; }
+    const installed = state.installed.has(a.slug);
+    const [originLabel, originClass] = ORIGIN[a.origin] || ['自建', 'badge-gray'];
+    const toolNames = { 9: ['读文件', '写文件', '列目录', '搜索', '执行命令', '联网搜索', '向用户提问', '交付文件', 'OCR'], 6: ['读文件', '列目录', 'Plane 只读 ×4'], 5: ['poly_tg_predict', 'poly_electrolyte_predict', 'poly_raman_analyze', 'poly_reactivity_fit', 'poly_silicon_bond'], 8: ['spec_nmr_forward', 'spec_nmr_reverse', 'spec_nmr_search', 'spec_task_nmr', 'spec_task_ir', 'spec_task_raman', 'spec_task_gpc', 'spec_task_lcms'], 4: ['读文件', '列目录', '搜索', '网页检索'], 3: ['读文件', '列目录', 'Plane 只读'], 2: ['OCR', '向用户提问'] };
+    const tools = toolNames[a.tools] || Array.from({ length: a.tools }, (_, i) => `工具 ${i + 1}`);
+    const skillNames = { 13: ['知识库', '深度研究', '学术写作', 'pdf', 'docx', 'xlsx', 'pptx', '网页读取', '高分子预测', '谱图解析', '文献检索', '图表', '交付'], 4: ['调研', '写作', '评审', '全流程'], 2: a.id === 'deep' ? ['deep-research', '网页读取'] : ['spec-nmr', 'spec-spectra'], 1: ['poly-prediction'] };
+    const skills = skillNames[a.skills] || [];
+    host.innerHTML = `
+      <div class="drawer-mask" data-act="close-drawer"></div>
+      <aside class="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title" tabindex="-1">
+        <header class="drawer-head">
+          ${avatar(a, 'lg')}
+          <div class="drawer-title">
+            <h2 id="drawer-title">${esc(a.name)}</h2>
+            <span class="meta">${esc(a.slug)} · <span class="badge ${originClass}">${originLabel}</span>${a.sched ? ' <span class="badge badge-gray">' + icon('calendarClock', 11) + '可定时</span>' : ''}</span>
+          </div>
+          <button class="icon-btn" type="button" data-act="close-drawer" aria-label="关闭">${icon('x', 16)}</button>
+        </header>
+        <div class="drawer-body">
+          <section class="drawer-section"><h3>简介</h3><p>${esc(a.desc)}</p></section>
+          <section class="drawer-section"><h3>能力</h3>
+            <div class="tag-list">${tools.map((t) => `<span class="tag">${icon('wrench', 12)}${esc(t)}</span>`).join('')}${skills.map((s) => `<span class="tag">${icon('zap', 12)}${esc(s)}</span>`).join('')}${a.knowledges ? `<span class="tag">${icon('library', 12)}知识库 × ${a.knowledges}</span>` : ''}</div>
+          </section>
+          ${a.subs.length ? `<section class="drawer-section"><h3>可派发的子智能体</h3><div class="sub-list">${a.subs.map((id) => { const s = subOf(id); return `<div class="sub-item"><span class="avatar sm" style="background:var(--gray-100);color:var(--gray-700);border:1px solid var(--gray-150)">${esc(s.name.slice(0, 1))}</span><div class="t"><b>${esc(s.name)}</b><span>${esc(s.desc)}</span></div></div>`; }).join('')}</div></section>` : ''}
+          ${a.example.length ? `<section class="drawer-section"><h3>可以这样问</h3><div class="prompt-chips">${a.example.map((e) => `<button class="prompt-chip" type="button" data-act="use-prompt" data-prompt="${esc(e)}">${icon('lightbulb', 13)}${esc(e)}</button>`).join('')}</div></section>` : ''}
+          <section class="drawer-section"><h3>信息</h3><dl class="kv"><dt>分类</dt><dd>${CATS[a.category]}</dd><dt>模型</dt><dd><code>${esc(a.model)}</code></dd><dt>来源</dt><dd>${originLabel}${a.origin === 'official' ? '（Synlora 预置）' : ''}</dd><dt>安装</dt><dd>${a.installs} 次</dd></dl></section>
+        </div>
+        <footer class="drawer-foot">
+          <span class="hint">${installed ? '已安装到「我的」，可直接对话。' : '安装会在「我的」里创建一份副本，你可以自由修改，不影响原智能体。'}</span>
+          ${installed ? `<button class="btn btn-primary" type="button" data-act="chat" data-slug="${a.slug}">${icon('messageSquare', 14)}去对话</button>` : `<button class="btn btn-primary" type="button" data-act="install" data-slug="${a.slug}">${icon('download', 14)}安装</button>`}
+        </footer>
+      </aside>`;
+    $('.drawer', host).focus();
+  }
+
+  /* ---------- 编辑弹窗：能力清单分组 ---------- */
+  function renderModal() {
+    const host = $('#modal-host');
+    if (!state.modal) { host.innerHTML = ''; return; }
+    const nav = [['basic', '基本信息', 'bot'], ['model', '模型配置', 'layers'], ['tools', '工具配置', 'wrench'], ['other', '其他配置', 'command'], ['manifest', '能力清单', 'fileJson']];
+    host.innerHTML = `
+      <div class="modal-mask" data-act="close-modal"></div>
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+        <header class="modal-head"><h2 id="modal-title">编辑智能体 · 我的文献助手</h2><div class="acts"><button class="btn" type="button" data-act="close-modal">取消</button><button class="btn btn-primary" type="button" data-act="save">保存（有修改）</button></div></header>
+        <div class="modal-body">
+          <nav class="modal-nav" aria-label="智能体配置分组">${nav.map(([k, l, i]) => `<button type="button" class="${k === 'manifest' ? 'active' : ''}">${icon(i, 16)}<span>${l}</span></button>`).join('')}</nav>
+          <div class="modal-main">
+            <div class="form-item"><label>入口</label><span class="desc">智能体出现在哪些地方。清单只声明能力，不授予权限。</span>
+              <div class="inline-row"><label class="switch-row"><span class="switch"><input type="checkbox" checked aria-label="对话入口"><i></i></span>对话入口（Synlora 对话与 Plane Dock 的 @）</label><label class="switch-row"><span class="switch"><input type="checkbox" aria-label="定时入口" data-superadmin><i></i></span>定时入口（Plane Dock 可设定时）<span class="superadmin-only">仅平台管理员</span></label></div>
+            </div>
+            <div class="subform"><h4>定时默认值</h4>
+              <div class="form-item"><label>周期</label><div class="inline-row"><span class="select"><select aria-label="周期"><option>每天</option><option>每小时</option><option>每周</option></select></span><span class="input"><input value="08:00" aria-label="时间" style="width:72px"></span><span class="readonly-note">Asia/Shanghai</span></div></div>
+            </div>
+            <div class="subform"><h4>参数表单</h4><span class="desc" style="display:block;color:var(--gray-500);font-size:12px;margin:-4px 0 8px">Plane 的定时配置按这里生成的表单预填；只支持一层标量字段。</span>
+              <div class="field-list">
+                <div class="field-row"><span class="input sm"><input value="lookback_days" aria-label="参数名"></span><span class="input sm"><input value="回看天数" aria-label="标题"></span><span class="select"><select aria-label="类型"><option>整数</option><option>数字</option><option>文本</option><option>布尔</option></select></span><span class="input sm"><input value="7" aria-label="默认值"></span><button class="kebab" type="button" aria-label="删除参数">${icon('trash2', 14)}</button></div>
+                <div class="field-row"><span class="input sm"><input value="max_stages_per_chain" aria-label="参数名"></span><span class="input sm"><input value="每条链最多读取的阶段数" aria-label="标题"></span><span class="select"><select aria-label="类型"><option>整数</option></select></span><span class="input sm"><input value="3" aria-label="默认值"></span><button class="kebab" type="button" aria-label="删除参数">${icon('trash2', 14)}</button></div>
+              </div>
+              <div style="margin-top:8px"><button class="btn btn-sm btn-text" type="button">${icon('plus', 13)}添加参数</button></div>
+            </div>
+            <div class="subform"><h4>入口提示</h4><span class="desc" style="display:block;color:var(--gray-500);font-size:12px;margin:-4px 0 8px">用户在指定页面键入 @ 时，这句提示会替代描述显示，并把它排到前面。</span>
+              <div class="field-list">
+                <div class="field-row" style="grid-template-columns:200px minmax(0,1fr) 28px"><span class="select"><select aria-label="页面类型"><option>研究链概览（research_chain）</option><option>研究链阶段</option><option>研究链节点</option></select></span><span class="input sm"><input value="巡检本课题的进度风险" aria-label="提示文案"></span><button class="kebab" type="button" aria-label="删除提示">${icon('trash2', 14)}</button></div>
+              </div>
+              <div style="margin-top:8px"><button class="btn btn-sm btn-text" type="button">${icon('plus', 13)}添加提示</button></div>
+            </div>
+            <p class="readonly-note" style="margin-top:14px">${icon('info', 13)}自建智能体的「定时入口」只对平台管理员开放保存；预置智能体的清单由代码拥有，这里只读。</p>
+          </div>
+        </div>
+      </div>`;
+    $('.modal', host).focus();
+  }
+
+  /* ---------- 渲染 ---------- */
+  function renderAll() {
+    $('#panel-market').hidden = state.view !== 'market' && state.view !== 'review';
+    $('#panel-mine').hidden = state.view !== 'mine';
+    $('#panel-review').hidden = state.view !== 'review';
+    $$('.nav-item[data-view]').forEach((b) => b.classList.toggle('active', b.dataset.view === 'market'));
+    $('#nav-count').textContent = AGENTS.filter(marketVisible).length + state.installed.size;
+    renderTabs(); renderCats(); renderBanner(); renderMarket(); renderMine(); renderReview(); renderDrawer(); renderModal();
+  }
+  const announce = (t) => { $('#live').textContent = t; };
+
+  /* ---------- 事件 ---------- */
+  document.addEventListener('click', (event) => {
+    const target = event.target.closest('[data-act], [data-view], [data-cat], [data-mine-filter], .card[data-agent]');
+    if (!target) return;
+    if (target.dataset.view) {
+      if (target.dataset.view === 'chat') { announce('示意：跳到新建对话'); return; }
+      state.view = target.dataset.view; state.reviewOpen = false; renderAll(); return;
+    }
+    if (target.dataset.cat) { state.cat = target.dataset.cat; renderCats(); renderMarket(); return; }
+    if (target.dataset.mineFilter) { state.mineFilter = target.dataset.mineFilter; renderMine(); return; }
+    if (target.classList.contains('card') && !event.target.closest('button')) {
+      const a = AGENTS.find((x) => x.slug === target.dataset.agent); if (a) { state.drawer = a; renderDrawer(); } return;
+    }
+    const act = target.dataset.act;
+    if (act === 'install') { state.installed.add(target.dataset.slug); state.drawer = null; renderAll(); announce('已安装到「我的」'); return; }
+    if (act === 'submit') { const m = mine().find((x) => x.slug === target.dataset.slug); if (m) m.status = 'pending'; renderMine(); renderTabs(); announce('已提交审核'); return; }
+    if (act === 'approve') { pending.splice(Number(target.dataset.i), 1); renderReview(); renderBanner(); announce('已通过，智能体已上架'); return; }
+    if (act === 'reject') { pending.splice(Number(target.dataset.i), 1); renderReview(); renderBanner(); announce('已拒绝'); return; }
+    if (act === 'review-detail') { const p = pending[Number(target.dataset.i)]; state.drawer = { ...AGENTS[0], ...p, slug: p.slug, id: p.slug, origin: 'custom', installs: 0, model: 'HW-LOCAL:deepseek-v4.1-flash', base: [], example: [], knowledges: 0 }; renderDrawer(); return; }
+    if (act === 'open-review') { state.view = 'review'; renderAll(); return; }
+    if (act === 'back-market' || act === 'mine-link') { state.view = act === 'mine-link' ? 'mine' : 'market'; renderAll(); return; }
+    if (act === 'close-drawer') { state.drawer = null; renderDrawer(); return; }
+    if (act === 'close-modal') { state.modal = false; renderModal(); return; }
+    if (act === 'new-agent' || act === 'edit' || act === 'save' || act === 'chat' || act === 'use-prompt' || act === 'clear-filter' || act === 'clear-mine') {
+      if (act === 'clear-filter') { state.q = ''; $('#q').value = ''; state.cat = 'all'; state.onlySched = false; $('#only-sched').setAttribute('aria-pressed', 'false'); renderCats(); renderMarket(); return; }
+      if (act === 'clear-mine') { $('#q-mine').value = ''; state.mineFilter = 'all'; renderMine(); return; }
+      if (act === 'use-prompt') { announce('示意：已填入「' + target.dataset.prompt + '」，安装后可发送'); return; }
+      if (act === 'edit') { state.modal = true; renderModal(); return; }
+      if (act === 'save') { state.modal = false; renderModal(); announce('示意：已保存清单'); return; }
+      announce('示意：' + ({ 'new-agent': '打开新建智能体弹窗', chat: '跳到该智能体的对话' }[act] || ''));
+    }
+  });
+  $('#q').addEventListener('input', (e) => { state.q = e.target.value; renderMarket(); });
+  $('#q-mine').addEventListener('input', renderMine);
+  $('#only-sched').addEventListener('click', (e) => { state.onlySched = !state.onlySched; e.currentTarget.setAttribute('aria-pressed', String(state.onlySched)); renderMarket(); });
+  $('#role-select').addEventListener('change', (e) => { state.role = e.target.value; if (state.role !== 'admin' && state.view === 'review') state.view = 'market'; renderAll(); });
+  $('#theme-select').addEventListener('change', (e) => { document.documentElement.classList.toggle('dark', e.target.value === 'dark'); });
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    if (state.modal) { state.modal = false; renderModal(); return; }
+    if (state.drawer) { state.drawer = null; renderDrawer(); }
+  });
+  $('#scene-select').addEventListener('change', (e) => {
+    const s = e.target.value;
+    state.view = 'market'; state.drawer = null; state.modal = false; state.empty = false; state.role = s === 'review' ? 'admin' : 'member';
+    $('#role-select').value = state.role; state.q = ''; $('#q').value = ''; state.cat = 'all'; state.onlySched = false; $('#only-sched').setAttribute('aria-pressed', 'false');
+    if (s === 'detail') state.drawer = AGENTS.find((a) => a.id === 'deep');
+    if (s === 'search-empty') { state.q = 'zzz'; $('#q').value = 'zzz'; }
+    if (s === 'empty') state.empty = true;
+    if (s === 'review') state.view = 'review';
+    if (s === 'mine') state.view = 'mine';
+    if (s === 'manifest') { state.view = 'mine'; state.modal = true; }
+    renderAll();
+  });
+
+  /* ---------- 启动 ---------- */
+  $$('i[data-icon]').forEach((p) => { p.outerHTML = icon(p.dataset.icon, Number(p.dataset.size || 14)); });
+  renderAll();
+})();
+</script>
+</body>
+</html>
