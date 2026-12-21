@@ -69,6 +69,30 @@ Authorization: Bearer yxkey_<your-secret>
 
 服务端会根据 `yxkey_` 前缀进入 API Key 校验；其他 Bearer token 按 JWT 校验。当前派生的 secret 由 `yxkey_` 加 48 位十六进制字符组成，总长度为 54 个字符；客户端不要记录或打印完整 secret。两种方式可以调用同一个受保护接口，但 API Key 的实际权限仍等于它绑定的用户。
 
+## 智能体市场接口
+
+市场接口与 Agent 管理 API 用同一套认证，权限按登录用户：
+
+| 方法   | 路径                                   | 权限                        | 说明                                     |
+| ------ | -------------------------------------- | --------------------------- | ---------------------------------------- |
+| `GET`  | `/api/agent/market`                    | 任何登录用户                | 已上架的智能体，`?category=` `?q=` 可选  |
+| `GET`  | `/api/agent/market/pending`            | 管理员                      | 待审核列表                               |
+| `POST` | `/api/agent/{slug}/market/submit`      | 创建者                      | 申请上架                                 |
+| `POST` | `/api/agent/{slug}/market/approve`     | 管理员                      | 通过并设为全局                           |
+| `POST` | `/api/agent/{slug}/market/reject`      | 管理员                      | 退回，body `{"reason": "..."}` 必填      |
+| `POST` | `/api/agent/{slug}/install`            | 任何登录用户（目标须已上架）| 复制一份到我名下                         |
+
+```bash
+curl --fail "$BASE_URL/api/agent/market" \
+  -H "Authorization: Bearer $API_KEY"
+
+curl --fail -X POST "$BASE_URL/api/agent/my-helper/market/submit" \
+  -H "Authorization: Bearer $API_KEY"
+
+curl --fail -X POST "$BASE_URL/api/agent/published-helper/install" \
+  -H "Authorization: Bearer $API_KEY"
+```
+
 ## 运行一次 Agent
 
 通用 Run API 分为创建线程、提交运行和读取事件三步。创建线程时，`agent_id` 的值是智能体 slug，不是数据库自增 ID：

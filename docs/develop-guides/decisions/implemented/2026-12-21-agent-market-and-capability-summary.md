@@ -1,6 +1,6 @@
 # 智能体市场与能力摘要
 
-状态：proposed
+状态：implemented
 类型：feature
 Owner：backend/package/yuxi/repositories/agent_repository.py
 
@@ -10,7 +10,7 @@ Synlora 的智能体只对自己「看得见配置」的人有意义。列表卡
 
 这四件事的根源相同：能力数据从未被发布，智能体缺少一个面向「使用」而不只是「配置」的产品层。
 
-## 提案
+## 决策
 
 在现有 Agent 模型上加两样东西：一个派生的 `capability_summary` 字段，一组放在 `config_json.market` 里的市场状态和六个接口。前端在「智能体」页加「市场」页签，编辑弹窗加「能力清单」分组。Plane 的 Dock 选择器透传摘要并改为双栏。不加表、不加列，不改权限模型，不改 Plane↔Synlora 的调度与授权契约。
 
@@ -18,7 +18,7 @@ Synlora 的智能体只对自己「看得见配置」的人有意义。列表卡
 
 **能力摘要（Synlora 后端）**
 
-`AgentRepository.serialize()` 新增 `data["capability_summary"]`，由 `build_capability_summary(agent, db, user)` 从已保存的 `config_json.context` 解析：`tools` 按 `"all"` 展开 `get_tool_metadata(category="buildin")`，输出 `{slug, name, tags}`；`skills` 输出 `{slug, name}`；`subagents` 批量 `list_by_slugs` 后输出 `{slug, name, description, icon}`；`knowledges` 只输出数量。另给一个 `base_tools` 列表表达 `ChatbotAgent` 恒有的只读基础工具（`ls/read_file/glob/grep`），`tool_approval_mode=always_trust` 或 Plane 绑定时追加写工具，子智能体不追加。摘要只是描述，不授权；只对 `user_can_access_agent` 为真的请求者返回，随 `GET /api/agent` 和 `GET /api/agent/{slug}` 一起下发，Plane 系统委托身份读目录时同样返回。
+`AgentRepository.serialize()` 新增 `data["capability_summary"]`，由 `agent_capability_service.build_capability_summary(db, agent, user=user)` 从已保存的 `config_json.context` 解析，缺省选择按智能体后端 Context 的默认值展开：`tools` 按 `"all"` 展开 `get_tool_metadata(category="buildin")`，输出 `{slug, name, tags}`；`skills` 输出 `{slug, name}`；`subagents` 批量 `list_by_slugs` 后输出 `{slug, name, description, icon}`；`knowledges` 只输出数量。另给一个 `base_tools` 列表表达 `ChatbotAgent` 恒有的只读基础工具（`ls/read_file/glob/grep`），`tool_approval_mode=always_trust` 时追加写工具，子智能体不追加；`readonly` 在主智能体没有配置任何本地工具与技能时为真——这类智能体运行时只拿到 Plane 注入的只读工具（课题巡检等预置）。摘要只是描述，不授权；只对 `user_can_access_agent` 为真的请求者返回，随 `GET /api/agent` 和 `GET /api/agent/{slug}` 一起下发，Plane 系统委托身份读目录时同样返回。
 
 **市场状态与接口（Synlora 后端）**
 
@@ -31,22 +31,23 @@ Synlora 的智能体只对自己「看得见配置」的人有意义。列表卡
 | `POST` | `/api/agent/{slug}/market/submit` | `user_can_manage_agent`，非内置非子智能体 | `private`/`rejected` → `pending`；已 `pending`/`published` 返回 409；记 `log_operation("agent.market.submit")` |
 | `POST` | `/api/agent/{slug}/market/approve` | `admin` / `superadmin` | `pending` → `published`，同时把 `read_scope` 设为 `global`；记 `log_operation("agent.market.approve")` |
 | `POST` | `/api/agent/{slug}/market/reject` | `admin` / `superadmin` | `pending` → `rejected`，body 带 `reason`（≤500 字）；不改 `share_config`；记 `log_operation` |
-| `POST` | `/api/agent/{slug}/install` | 任何登录用户，目标必须 `published` | 复制为新 Agent：`created_by=当前 uid`、`share_config` 私有、`config_json` 深拷贝但剥掉 `market` 键和 `manifest.schedule`；记 `log_operation("agent.market.install", details=源 slug)` |
+| `POST` | `/api/agent/{slug}/install` | 任何登录用户，目标必须 `published` | 复制为新 Agent：`created_by=当前 uid`、`share_config` 私有、`config_json` 深拷贝但剥掉 `market` 键和 `manifest.schedule` 与 `manifest.task`（副本不继承定时入口；只剥 `schedule` 会被清单校验按「有 task 无 schedule」拒绝），记 `installed_from` 指向来源，资源引用按安装者可见范围经 `prepare_agent_config_write` 重新校验；记 `log_operation("agent.market.install", details=源 slug)` |
 
-`install_count` 从 `operation_logs` 按 `operation='agent.market.install'` 和 `details`（源 slug）聚合，市场列表每次加载查一次。路由保持薄，用例进新 `services/agent_market_service.py`，持久化查询进 `AgentRepository`。
+`install_count` 从 `operation_logs` 按 `operation='agent.market.install'` 和 `details`（源 slug）聚合；当前用户是否已安装按副本的 `config_json.installed_from` 反查（源 slug → 副本 slug，市场卡片据此标「已安装」并把「去对话」指向副本）。市场列表每次加载各查一次。路由保持薄，用例进 `services/agent_market_service.py`，摘要派生进 `services/agent_capability_service.py`，市场状态的读写收口在 `AgentRepository`（`market_state / market_is_published / _save_market`）。
+
+`config_json` 顶层只放行 `context / manifest / market / installed_from` 四个键，其余一律拒绝（422）；`installed_from` 只能由安装路径经 `repo.create(installed_from=...)` 写入，普通保存不能改。普通用户通过 `PUT /api/agent/{slug}` 直接写 `config_json.market.status` 会被 `_save_market` 拒绝（422），只能改 `category`；`market: null` 不再删除状态而是原样保留（否则能绕过审核撤回申请）；已上架的智能体 owner 把共享范围收回为私有也会被拒（否则市场条目凭空消失而全局可见残留）。审核接口用 `_main_agent` 按 slug 直接取记录，不按审核人的可见范围过滤——待审的智能体在通过前仍是申请者私有的，按可见性过滤会让审核人永远看不到它。
 
 **前端（Synlora web）**
 
-`AgentManageView` 的页签加「市场」，普通成员默认落到市场。新组件 `AgentMarketPanel`（列表 + 详情抽屉 + 待审）、`AgentCardCapabilitySummary`（能力摘要行 + 子智能体链，市场与「我的」共用）、`AgentManifestForm`（能力清单表单）。`AgentEditModal` 的分组加第五项「能力清单」，仅 `manifest_editable` 时显示；表单覆盖 `surfaces` 开关、定时默认值、参数表单（一层标量）和入口提示（Plane 的 8 个 `page_kind`），保存时组装成 `config_json.manifest` 走现有 `PUT`。
+`AgentManageView` 的页签加「市场」，普通成员默认落到市场。新组件 `AgentMarketPanel`（列表 + 详情抽屉 + 待审）、`AgentCardCapabilitySummary`（能力摘要行 + 子智能体链，市场与「我的」共用）、`AgentManifestForm`（能力清单表单）。`AgentEditModal` 的分组加第五项「能力清单」，仅 `manifest_editable`（自建主智能体、有管理权、无代码清单）时显示——预置（含没有清单的预置）的分组不出现；表单覆盖 `surfaces` 开关、定时默认值、参数表单（一层标量）和入口提示（Plane 的 8 个 `page_kind`），保存时组装成 `config_json.manifest` 走现有 `PUT`。
 
 **Plane Agent Dock**
 
-`agent_dock_agents.py` 的 `DIRECTORY_FIELDS` 加 `capability_summary`；`TAgentDockDirectoryAgent` 加对应类型。`AgentPicker` 改为左列表 + 右详情：面板宽度 ≥480px 时渲染右栏（来源、可定时、本页入口提示、能力 chips、子智能体、开始对话 / 设定时），<480px 时退化为单列并在每行加一行能力摘要；读取中、目录不可用、旧版三态不渲染右栏。`findMention`、`orderAgentRows`、`filterAgentRows` 的逻辑不动。
+`agent_dock_agents.py` 的 `DIRECTORY_FIELDS` 加 `capability_summary`；`TAgentDockDirectoryAgent` 加对应类型。`AgentPicker` 改为左列表 + 右详情，右栏是引导式的三段：身份（头像、名称、来源、可定时）→ 一句话（命中 `entry_hints` 时用提示，否则用描述）→ 一行可展开的能力计数（工具 N · 技能 N · 子智能体 N，点开才列工具名、子智能体和 `slug`；只读预置不可展开）+ 一个主按钮（开始 / 继续对话，「设定时」是旁边的图标次按钮）。浮层自己用 `ResizeObserver` 测宽：≥480px 分两栏，<480px 退化为单列并在每行加一行计数；读取中、目录不可用、旧版三态不渲染右栏。右栏跟随键盘高亮项，不跟随鼠标悬停；点「展开」不拿焦点；切换高亮项时展开态收起。`findMention`、`orderAgentRows`、`filterAgentRows` 的逻辑不动。
 
 **原型**
 
-- Synlora：[`docs/product/prototypes/agent-market.html`](../../../product/prototypes/agent-market.html)，说明见[原型说明](../../../product/agent-market-prototype.md)。
-- Plane：`docs/product/prototypes/agent-dock-market.html`，说明见 `docs/product/agent-dock-market-prototype.md`。
+原型先行并按走查结果精简：Synlora 的 [`agent-market.html`](../../../product/prototypes/agent-market.html)（[说明](../../../product/agent-market-prototype.md)）与 Plane 的 `agent-dock-market.html`（Plane 仓库 `docs/product/agent-dock-market-prototype.md`）。Dock 原型第一版右栏一次摊开能力 chips、子智能体、slug 和两个等宽按钮，走查时觉得繁杂，改为上面的引导式三段后再实现。
 
 ## 替代方案
 
@@ -57,30 +58,22 @@ Synlora 的智能体只对自己「看得见配置」的人有意义。列表卡
 - **只做 G6 力导向图**：视觉冲击强，但信息密度低，回答不了「这个智能体能调用哪 5 个工具」这种具体问题。
 - **`install_count` 存在 `config_json.market.install_count` 上累加**：查询轻，但并发安装时要靠行锁；`operation_logs` 已经是审计事实，先复用。
 
-## 验收标准
+## 后果
 
-| 验收主张 | 失败面 | 语义 Owner | 直接证据 / 命令 | 负向案例 | 当前结果 |
-|---|---|---|---|---|---|
-| `capability_summary` 按保存的配置解析：`tools="all"` 展开全量、`[]` 为空、`subagents` 带描述、子智能体不含写工具 | 摘要与实际运行装配不一致 | `agent_repository.py` | unit: `test_build_capability_summary_*` | 把 `subagents` 解析改为不过滤 slug → 断言失败 | Not run |
-| `config_json.market` 不是清单的一部分，`parse_agent_manifest` 对含 `market` 的清单仍拒绝 | 市场状态污染清单校验 | `manifest.py` | unit: 在 manifest 里塞 `market` → `AgentManifestError`（`extra="forbid"`） | 去掉 `extra="forbid"` → 用例变绿 | Not run |
-| `submit`：本人私有智能体 → 200 + `pending`；他人 → 403；内置 → 422；重复 → 409 | 越权提交他人智能体 | `agent_router.py` + `agent_market_service.py` | integration（隔离 PG）：`test_agent_market_api.py::test_submit_*` | 去掉 `user_can_manage_agent` → 403 用例变 200 | Not run |
-| `approve`：admin → `published` 且 `read_scope=global`；非 admin → 403；对 `private` → 409 | 普通用户自行上架 | 同上 | `test_approve_*` | 去掉 role 检查 → 403 用例变 200 | Not run |
-| `install`：复制体 `created_by` 为当前用户、`share_config` 私有、无 `market` 键、无 `manifest.schedule`；对 `pending` → 404 | 复制品未经审核进入定时目录 | 同上 | `test_install_*` | 不剥 `manifest.schedule` → 断言失败 | Not run |
-| `GET /market` 只返回 `published && global`；`install_count` 按 `operation_logs` 聚合 | 待审或私有智能体泄漏到市场 | 同上 | `test_market_listing_*` | 放开过滤 → `pending` 出现在结果里 | Not run |
-| 每个市场接口都写一条 `OperationLog`，与业务同一事务 | 审计缺失 | `agent_market_service.py` | integration: 操作后 `operation_logs` 行数 +1 | 不调 `log_operation` → 行数不变 | Not run |
-| `buildManifestFromForm` / `manifestToForm` 往返一致；`categoryLabel` 正确 | 表单与清单字段错位 | `web/src/utils/agentMarket.js` | `pnpm run test:unit`（新增 `agentMarket.test.js`） | 改字段名 → 往返用例失败 | Not run |
-| Synlora web 通过 lint、unit、build | — | `web/` | `docker compose exec web pnpm run lint:check && pnpm run test:unit && pnpm run build` | — | Not run |
-| Plane `chat_directory` 透传 `capability_summary`；旧版无该字段时取到 `None` 不报错 | 旧版 Synlora 升级后 Dock 崩 | `agent_dock_agents.py` | `test_agent_dock_agents.py::test_directory_lists_chat_agents_with_display_fields_only` 补字段 | — | Not run |
-| `AgentPicker` 宽度 ≥480 渲染右栏且内容来自 `activeId`；<480 不渲染；`null` 时只显示名称描述 | 右栏显示错误智能体的能力 | `agent-picker.tsx` | `ai-assistant-panel-agents.test.tsx` 补 3 条 | — | Not run |
-| Plane web 通过 lint、unit、a11y、build | — | `apps/web` | 按测试规范执行 | — | Not run |
-| 真实页面：Synlora 市场页（浅/深、1440/768）、编辑弹窗能力清单；Plane Dock 双栏（宽 / 窄 / 错误态） | 原型与实现不一致 | — | Playwright 截图入 `docs/verification/` | — | Not run |
-| 两份原型在 Chromium 下走查无页面错误、深浅两色、窄屏无横向溢出 | 原型本身有缺陷 | — | 2026-12-21 Playwright 走查：Synlora 24 条、Plane 20 条全过 | — | Passed |
+- 普通成员第一次有了发布路径：申请 → 管理员审核 → 全局上架 → 任何人安装。安装是复制，副本可自由改，不跟随原版更新。
+- 不加表不加列：市场状态在 `config_json.market`，安装计数在 `operation_logs`，已安装标记在副本的 `config_json.installed_from`。代价是这三处都不是一等字段，查询要按 JSON 键过滤；数据量大时 `install_count` 的聚合可能变慢（超过 10 万行时退化为 `config_json.market.install_count` 累加）。
+- `capability_summary` 只描述「按保存配置、对请求者可见」的能力，不保证与运行时装配一致（运行时还会合并 Skill 依赖和 Plane 注入工具）；文档写明了这一点。
+- 上架审核没有通知：管理员靠市场页顶部常驻的待审横幅发现。第一版不做站内信。
+- Plane 的 Dock 选择器多了一个右栏：放大态（全屏）分两栏，固定态和浮动态（400px）走单列退化、每行多一行计数。`findMention`、`orderAgentRows`、`filterAgentRows` 的逻辑没有动，前一版原型确认的切换规则全部保留。
 
-## 风险
+## 验证
 
-- **Plane 仓库有另一会话的未提交改动**（`agent-schedule.tsx`、`ai-assistant-panel.tsx`、`use-assistant-chat.ts` 及测试）。本提案的 Plane 侧实施前必须重查 `git status`，确认基线后再动手，不擅自 rebase 或 stash。
-- **`capability_summary` 的 `tools` 计数与运行时装配可能漂移**：摘要从保存的配置解析，运行时还会合并 Skill 依赖工具和 Plane 注入工具。摘要只承诺「按保存配置」，文档要写明；`base_tools` 单独列出，不和配置工具混算。
-- **`install_count` 走 `operation_logs` 聚合**：数据量大时市场页首屏变慢。先观察，超过 10 万行时退化为 `config_json.market.install_count` 累加（替代方案已列）。
-- **复制体不跟随原版更新**：用户装了之后，原作者改了提示词，副本不会变。这是「复制到我名下」语义的既定代价，详情抽屉的底部说明写明了。
-- **上架审核没有通知**：管理员只能靠市场页顶部的待审横幅发现。第一版不做站内信，待审数量超过 0 时横幅常驻。
-- **普通成员的「智能体」页签目前只有管理员有意义**：市场页签对所有登录用户开放后，普通成员进入 `/agent-manage` 默认落到市场，避免看到空列表。
+- 后端单测 `test/unit/agents/test_agent_capability_summary.py` 4 条：`"all"` 展开、固定选择保序并对未知工具回落 slug 名、只读派生、基础工具随审批模式与子智能体规则变化。
+- 接口层集成（隔离 PostgreSQL，真实 HTTP）`test/integration/api/test_agent_market_api.py` 6 条：目录带摘要与市场状态且缺省选择按默认值展开；普通用户伪造 `status=published` 被拒而改分类允许；申请 → 他人 404（不可见即不存在）/ 预置 422 / 重复 409 → 管理员通过（状态 `published` + 共享范围 `global`）→ 拒绝必填原因 → 市场只列已上架且全局、分类筛选与搜索、每步写 `OperationLog`；安装复制体 `created_by` 为安装者、私有、无 `market`、`installed_from` 指向来源、清单剥掉 `schedule` 与 `task`（源带经批准的定时清单）、计数按源 slug 聚合、已安装标记对安装者为真对未装者为假、副本不进市场；伪造 `installed_from` 与未知顶层键 422、`market: null` 后状态仍为 `pending` 且管理员仍可审核、已上架后 owner 收回共享范围 422 而普通改名不受影响；摘要的子智能体按请求者可见范围过滤（admin 私有的子智能体不出现在 member 的摘要里）。
+- 既有清单集成 `test_plane_agent_manifest_api.py` 29 条不受影响（合计 39 条通过）；后端全量单测 `test/unit -m "not slow"` 3061 passed / 58 skipped。
+- `scripts/verify_engineering_contracts.py` 通过（80 decisions）。
+- 前端单测 `test/unit/agentMarket.test.js` 6 条：分类回落、能力计数（含只读）、`manifestToForm` ↔ `buildManifestFromForm` 往返（含定时参数与提示、`required` 标记）、关闭定时入口不输出 `task / schedule`、非 superadmin 看不到定时入口、空提示被丢弃、`manifestEquals` 忽略键顺序。`lint:check` 通过；`build` 通过；`test:unit` 466 条通过，1 条既有环境失败（`model_context_catalog_sync.test.js` 读容器内路径，与本次改动无关）。
+- 本机真实页面（开发栈 `:5173` + `:5050`，用 JWT 签了 admin / member / superadmin 三个验收账号）：市场列表两张卡片带能力摘要与子智能体链；详情抽屉四段；安装后卡片变「去对话」且刷新后保持；「我的」卡片带「已上架 / 审核中」徽标；管理员看到待审横幅与待审列表；成员的编辑弹窗「能力清单」分组里定时开关标「仅平台管理员」，superadmin 打开后出现定时默认值 / 参数表单 / 入口提示三块且能加参数；三个预置（深度研究、课题巡检、通用任务）的编辑弹窗都没有「能力清单」分组。截图：`/tmp/r1-walk/syn-*.png`（不入库）。
+- Plane 侧：后端契约 `test_agent_dock_agents.py` 19 条通过（目录透传 `capability_summary`）；前端 assistant 目录 9 个文件 201 条通过（含新增「选择器右栏」3 条）；`oxlint` 0 告警；重建 `@plane/types` / `@plane/constants` 后 `tsc --noEmit` 0 错误；`build` 通过；仓库自带浏览器夹具 `scenario=market` 下放大态双栏、固定态单列、深色各截图走查通过。
+- 独立 Review 发现并修掉的缺陷：`install()` 只剥 `schedule` 没剥 `task` 导致带定时清单的上架智能体装不上（422）；`installed_from` 与任意顶层键可经 `PUT` 伪造；`PUT market: null` 能绕过审核撤回申请，上架后 owner 能把共享范围收回；`readonly` 用 4 个硬编码工具名派生，在真实只读预置上恒为假；参数表单空名行落库 `param_N`；`manifestChanged` 用 `JSON.stringify` 对键序敏感。走查中修掉的缺陷：编辑弹窗缺 `position: fixed`；「我的」数据每次重建导致申请上架的状态丢失；Dock 错误态仍占右栏宽度；`install()` 未经 `prepare_agent_config_write` 导致资源引用「未经过权限校验」；审核接口按可见性过滤导致管理员看不到待审的私有智能体；`SubAgentContext` 没有 `subagents` 字段；预置（没有代码清单的）被判为清单可编辑；i18n 键写成了带命名空间前缀的数组。
+- 未验证：Plane 真实 Dock 在本机 `:3300` 登录态下的走查（本机实例的 Synlora 指向另一端口，且另一会话正在改同一面板的标题栏）；触屏和其他浏览器；`install_count` 在大数据量下的性能。

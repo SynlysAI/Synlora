@@ -2,9 +2,9 @@
 
 | 项目     | 内容                                                                                                                   |
 | -------- | ---------------------------------------------------------------------------------------------------------------------- |
-| 文档状态 | 待确认（2026-12-21 出稿）                                                                                              |
+| 文档状态 | 已确认并实现（2026-12-21）                                                                                              |
 | 日期     | 2026-12-21                                                                                                             |
-| 对应决策 | [智能体市场与能力摘要](../develop-guides/decisions/proposed/2026-12-21-agent-market-and-capability-summary.md)（proposed） |
+| 对应决策 | [智能体市场与能力摘要](../develop-guides/decisions/implemented/2026-12-21-agent-market-and-capability-summary.md)         |
 | 上游规范 | [产品体验与界面设计规范](../develop-guides/design.md)                                                                    |
 | 原型     | [`prototypes/agent-market.html`](prototypes/agent-market.html)，自包含静态页面，示例数据，不连接后端                    |
 
@@ -75,8 +75,9 @@
 
 保存时前端把表单组装成 `config_json.manifest`，走现有的 `PUT /api/agent/{slug}`；后端现有的 `_save_custom_manifest` 校验原样生效，表单不做二次校验。
 
-## 7. 未验证
+## 7. 验证与未验证
 
-- 原型只在 Chromium 1440×900、768×1024 和深浅两色下走查，没有在触屏和其他浏览器上试过。
-- 示例数据里的能力数字、安装量和三个待审智能体是为原型编的；智能体名称与描述取自 93 上的真实记录。
-- 没有写组件测试，也没有定 i18n 文案（Synlora 前端目前只有中文）。
+- 已按本稿实现：`AgentMarketPanel.vue`（市场列表、详情抽屉、待审列表、退回原因弹窗）、`AgentCardCapabilitySummary.vue`（能力摘要行 + 子智能体链，市场与「我的」共用）、`AgentManifestForm.vue`（能力清单表单，参数与入口提示可增删改）；「智能体」页签顺序为 市场 / 我的 / 模型供应商 / 定时任务。
+- 与原型的差异：市场卡片的「官方 / 社区」徽标按 `origin` 判定，默认助手也进市场并标「默认入口」；已安装状态由后端按副本的 `installed_from` 返回，刷新后保持；「拒绝」改为弹窗填写原因，不再硬编码。
+- 本机真实页面走查（admin / member / superadmin 三个验收账号）：市场两张卡片、详情抽屉四段、安装后变「去对话」、「我的」徽标、待审横幅与列表、成员与 superadmin 的能力清单表单、预置无该分组；浅色截图在 `/tmp/r1-walk/syn-*.png`（不入库）。
+- 未验证：触屏和其他浏览器；上架后的通知（第一版不做）。
