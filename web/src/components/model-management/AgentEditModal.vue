@@ -8,11 +8,11 @@ import {
   Settings2,
   SlidersHorizontal,
   Upload,
-  Wrench
-} from '@lucide/vue'
+  Wrench, FileJson } from '@lucide/vue'
 
 import { userApi } from '@/apis/user_api'
 import AgentRuntimeConfigForm from '@/components/AgentRuntimeConfigForm.vue'
+import AgentManifestForm from '@/components/agent-market/AgentManifestForm.vue'
 import ShareConfigForm from '@/components/ShareConfigForm.vue'
 import FallbackAvatar from '@/components/common/FallbackAvatar.vue'
 import { isBuiltinAgent, useAgentStore } from '@/stores/agent'
@@ -20,6 +20,7 @@ import { useUserStore } from '@/stores/user'
 import { generatePixelAvatar } from '@/utils/pixelAvatar'
 import { MAX_IMAGE_UPLOAD_SIZE_BYTES, MAX_IMAGE_UPLOAD_SIZE_MB } from '@/utils/upload_limits'
 import { normalizeAgent } from '@/utils/agentConfigUtils'
+import { manifestEquals } from '@/utils/agentMarket'
 
 const props = defineProps({
   backendOptions: { type: Array, default: () => [] }
@@ -137,7 +138,24 @@ const captureProfileBaseline = () => {
   originalShareConfig.value = snapshotShareConfig()
 }
 
-const hasAnyUnsavedChanges = computed(() => agentStore.hasConfigChanges || hasProfileChanges.value)
+const hasAnyUnsavedChanges = computed(
+  () => agentStore.hasConfigChanges || hasProfileChanges.value || manifestChanged.value
+)
+
+const manifestDraft = ref(null)
+const originalManifest = ref(null)
+const editingDetail = ref(null)
+/** 只有自建主智能体且请求者有管理权时清单可编辑；后端用同一个字段控制。 */
+const manifestEditable = computed(
+  () => Boolean(editingAgentId.value) && editingDetail.value?.manifest_editable === true
+)
+const isSuperAdmin = computed(() => userStore.isSuperAdmin)
+const manifestChanged = computed(
+  () => manifestEditable.value && !manifestEquals(manifestDraft.value, originalManifest.value)
+)
+const updateManifest = (next) => {
+  manifestDraft.value = next
+}
 
 const agentModalMenuItems = computed(() => {
   const items = [{ key: 'basic', label: '基本信息', icon: Bot }]
@@ -147,6 +165,7 @@ const agentModalMenuItems = computed(() => {
       { key: 'tools', label: '工具配置', icon: Wrench },
       { key: 'other', label: '其他配置', icon: Settings2 }
     )
+    if (manifestEditable.value) items.push({ key: 'manifest', label: '能力清单', icon: FileJson })
   }
   return items
 })
@@ -262,6 +281,9 @@ const openEdit = async (agent) => {
   }
 
   editingAgentId.value = detail.id
+  editingDetail.value = detail
+  manifestDraft.value = detail.manifest ? JSON.parse(JSON.stringify(detail.manifest)) : null
+  originalManifest.value = detail.manifest ? JSON.parse(JSON.stringify(detail.manifest)) : null
   agentModalActiveTab.value = 'basic'
   Object.assign(agentForm, {
     slug: detail.id || detail.slug || '',
@@ -359,8 +381,10 @@ const saveAgent = async () => {
   try {
     const payload = buildAgentPayload()
     if (editingAgentId.value) {
-      if (agentStore.hasConfigChanges) {
-        payload.config_json = { context: agentStore.changedAgentConfig }
+      if (agentStore.hasConfigChanges || manifestChanged.value) {
+        payload.config_json = {}
+        if (agentStore.hasConfigChanges) payload.config_json.context = agentStore.changedAgentConfig
+        if (manifestChanged.value) payload.config_json.manifest = manifestDraft.value
       }
       const updated = await agentStore.updateAgentProfile(editingAgentId.value, payload)
       captureProfileBaseline()
@@ -429,6 +453,7 @@ defineExpose({
             <span>{{ item.label }}</span>
           </span>
           <span v-if="item.key === 'model' && agentStore.hasConfigChanges" class="nav-dirty-dot" />
+          <span v-if="item.key === 'manifest' && manifestChanged" class="nav-dirty-dot" />
         </button>
       </aside>
 
@@ -544,6 +569,18 @@ defineExpose({
           class="agent-modal-section runtime-section"
         >
           <AgentRuntimeConfigForm :segment="runtimeConfigSegment" :show-segmented="false" />
+        </section>
+
+        <section
+          v-if="editingAgentId && manifestEditable"
+          v-show="agentModalActiveTab === 'manifest'"
+          class="agent-modal-section"
+        >
+          <AgentManifestForm
+            :manifest="manifestDraft"
+            :can-schedule="isSuperAdmin"
+            @update="updateManifest"
+          />
         </section>
       </div>
     </div>

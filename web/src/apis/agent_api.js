@@ -57,6 +57,30 @@ export const agentApi = {
 
   getAgentBackends: () => apiGet('/api/agent/backends'),
 
+  /** 已上架的智能体；category 与 q 可选。 */
+  getMarketAgents: ({ category, q } = {}) => {
+    const params = new URLSearchParams()
+    if (category && category !== 'all') params.set('category', category)
+    if (q) params.set('q', q)
+    const query = params.toString()
+    return apiGet(query ? `/api/agent/market?${query}` : '/api/agent/market')
+  },
+
+  /** 待审核列表；仅管理员。 */
+  getMarketPending: () => apiGet('/api/agent/market/pending'),
+
+  /** 把自己的智能体提交上架审核。 */
+  submitMarketReview: (agentId) => apiPost(`/api/agent/${agentId}/market/submit`, {}),
+
+  /** 管理员通过审核：上架并把共享范围设为全局。 */
+  approveMarketReview: (agentId) => apiPost(`/api/agent/${agentId}/market/approve`, {}),
+
+  /** 管理员拒绝审核；reason 必填。 */
+  rejectMarketReview: (agentId, reason) => apiPost(`/api/agent/${agentId}/market/reject`, { reason }),
+
+  /** 把已上架的智能体复制一份到我名下。 */
+  installMarketAgent: (agentId) => apiPost(`/api/agent/${agentId}/install`, {}),
+
   /**
    * 获取单个智能体详情
    * @param {string} agentId - 智能体ID

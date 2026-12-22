@@ -70,6 +70,20 @@ metadata 可以定义展示名称、说明、控件类型、选项和角色权�
 
 编辑页只提交修改过的配置字段；通过 API 更新 `config_json.context` 时，省略字段保留原值。修改非空资源列表时，后端保留当前管理员不可访问的既有引用，并拒绝新增无权访问的引用；保留的引用维持原相对顺序，新选择追加到末尾。「清空全部」移除所有引用（包括不可访问项），切换到「全部（含新增）」则整体替换固定选择范围。界面会显示当前不在可选范围内的既有选择数量。
 
+## 能力摘要与市场
+
+`GET /api/agent` 和 `GET /api/agent/{slug}` 的每个主智能体带一个派生的 `capability_summary`：按**已保存的配置、对请求者可见**的资源，列出工具（`slug / name / tags`）、技能（`slug / name`）、子智能体（`slug / name / description / icon`）和知识库数量，另给 `base_tools`（`ChatbotAgent` 恒有的只读基础工具；审批放开时含写工具，子智能体不含）和 `readonly`（主智能体没有配置任何本地工具与技能；这类智能体运行时只拿到 Plane 注入的只读工具）。它只是描述，不授权；缺省的资源选择按后端 Context 的默认值展开。运行时还会合并 Skill 依赖工具和 Plane 注入工具，摘要不保证与实际装配完全一致。Plane 的 Agent Dock 用它在选择器右栏展示能力。
+
+智能体市场复用现有的共享范围，不新建表：
+
+- 每个智能体带 `market: {status, category}`，`status` 是 `private / pending / published / rejected` 之一，存放在 `config_json.market`。普通用户通过 `PUT /api/agent/{slug}` 只能改 `category`，直接写 `status` 会被拒绝（422）；管理员可以改。`market: null` 不会删除状态（原样保留），已上架的智能体不能把共享范围收回为私有。`config_json` 顶层只放行 `context / manifest / market / installed_from`，其余键拒绝。
+- 「申请上架」把 `private` / `rejected` 推到 `pending`（`POST /api/agent/{slug}/market/submit`，只有创建者可以，预置返回 422，已在审核中或已上架返回 409）。
+- 管理员审核：`approve` 把状态推到 `published` 并把共享范围设为全局；`reject` 退回 `rejected` 并记录 `rejection_reason`（必填，≤500 字）。待审的智能体在通过前仍是申请者私有的，审核接口不按审核人的可见范围过滤，只对管理员开放。
+- 上架必须同时满足 `status=published` 且共享范围为全局；任一不满足时市场里不出现。
+- 「安装」是把已上架的智能体复制一份到请求者名下（`POST /api/agent/{slug}/install`）：副本私有、`created_by` 是安装者，`config_json` 剥掉 `market`、`manifest.schedule` 和 `manifest.task`（副本不继承定时入口，也没有上架状态），并记 `installed_from` 指向来源；资源引用按安装者的可见范围重新校验。副本不跟随原版更新。
+- `install_count` 从 `operation_logs` 按 `operation='agent.market.install'` 和源 slug 聚合；每个市场接口都写一条 `OperationLog`，与业务同一事务。
+- 编辑弹窗的「能力清单」分组只对自建主智能体的管理者可编辑（后端 `manifest_editable`）；预置的清单由代码拥有，分组不显示。定时入口的开关只对平台管理员开放。
+
 ## 定时运行
 
 智能体支持用户定时任务（Beta）：为智能体配置 5 段 cron 和 IANA 时区后，worker 到期自动在独立 Conversation 中触发一次运行，也支持手动立即运行；停机错过的多个周期合并为一次，已有未完成执行时跳过并记录。任务的定义、触发与恢复边界见 [Agent 运行时上下文](../mechanisms/agent-runtime.md#用户定时-agent)。

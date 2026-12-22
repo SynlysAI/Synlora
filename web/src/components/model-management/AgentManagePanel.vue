@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { message, Modal } from 'ant-design-vue'
-import { Plus, RefreshCw, Trash2, SquarePen, Bot, ChevronRight } from '@lucide/vue'
+import { Plus, RefreshCw, Trash2, SquarePen, Bot, ChevronRight, Upload } from '@lucide/vue'
 import { useRouter } from 'vue-router'
 
 import { agentApi } from '@/apis/agent_api'
@@ -11,9 +11,11 @@ import PageShoulder from '@/components/shared/PageShoulder.vue'
 import InfoCard from '@/components/shared/InfoCard.vue'
 import FallbackAvatar from '@/components/common/FallbackAvatar.vue'
 import ExtensionCardGrid from '@/components/extensions/ExtensionCardGrid.vue'
+import AgentCardCapabilitySummary from '@/components/agent-market/AgentCardCapabilitySummary.vue'
 import { normalizeAgent, normalizeAgentBackendOption } from '@/utils/agentConfigUtils'
 import { generatePixelAvatar } from '@/utils/pixelAvatar'
 import { getShareConfigLabel } from '@/utils/shareConfig'
+import { MARKET_STATUS_LABELS } from '@/utils/agentMarket'
 
 const agentStore = useAgentStore()
 const router = useRouter()
@@ -67,8 +69,11 @@ const agentStats = computed(() => ({
 const canManageAgent = (agent) => !!agent?.can_manage
 const getAgentDefaultIconSrc = (agent) => (agent.id ? generatePixelAvatar(agent.id) : '')
 
-/** 返回智能体共享范围的简短展示文案。 */
-const getAgentShareLabel = (agent) => getShareConfigLabel(agent?.share_config)
+/** 返回智能体共享范围的简短展示文案；标上「共享」是因为「只读全局」会被误读成能力上的只读。 */
+const getAgentShareLabel = (agent) => {
+  const label = getShareConfigLabel(agent?.share_config)
+  return label === '仅所有者' ? '仅自己' : `共享：${label}`
+}
 
 // ============ Agent Operations ============
 const loadAgentBackends = async () => {
@@ -122,6 +127,29 @@ const openAgentChat = (agent) => {
 
 const refreshAgentLists = async () => {
   await Promise.all([loadAgents(), agentStore.fetchAgents()])
+}
+
+/** 卡片上的市场状态徽标；未上架或预置时不显示。 */
+const marketBadge = (agent) => {
+  const status = agent.market?.status || 'private'
+  if (status === 'private' || isBuiltinAgent(agent)) return null
+  return MARKET_STATUS_LABELS[status] || null
+}
+/** 只有自己创建、未上架或已退回的主智能体可以申请上架。 */
+const canSubmitMarket = (agent) =>
+  canManageAgent(agent) &&
+  !isBuiltinAgent(agent) &&
+  !agent.is_subagent &&
+  ['private', 'rejected'].includes(agent.market?.status || 'private')
+
+const submitMarket = async (agent) => {
+  try {
+    await agentApi.submitMarketReview(agent.id)
+    message.success(`已提交「${agent.name}」的上架申请`)
+    await refreshAgentLists()
+  } catch (error) {
+    message.error(error.message || '申请上架失败')
+  }
 }
 
 const deleteAgent = async (agent) => {
@@ -202,7 +230,6 @@ defineExpose({
             :subtitle="agent.slug || agent.id"
             :description="agent.description || '暂无描述'"
             :default-icon="Bot"
-            :tags="[{ name: getAgentShareLabel(agent), color: 'gray' }]"
             class="config-card agent-card"
             @click="canManageAgent(agent) && openEditAgentModal(agent)"
           >
@@ -222,6 +249,12 @@ defineExpose({
 
             <template v-if="canManageAgent(agent)" #card-more-action-corner>
               <a-menu>
+                <a-menu-item v-if="canSubmitMarket(agent)" key="market" @click.stop="submitMarket(agent)">
+                  <span class="lucide-menu-item">
+                    <Upload :size="14" />
+                    <span>申请上架</span>
+                  </span>
+                </a-menu-item>
                 <a-menu-item key="edit" @click.stop="openEditAgentModal(agent)">
                   <span class="lucide-menu-item">
                     <SquarePen :size="14" />
@@ -240,6 +273,14 @@ defineExpose({
                   </span>
                 </a-menu-item>
               </a-menu>
+            </template>
+
+            <template #tags>
+              <AgentCardCapabilitySummary v-if="!agent.is_subagent" :summary="agent.capability_summary" />
+              <span class="card-tag tag-gray">{{ getAgentShareLabel(agent) }}</span>
+              <span v-if="marketBadge(agent)" class="card-tag" :class="`tag-${marketBadge(agent).color}`">
+                {{ marketBadge(agent).label }}
+              </span>
             </template>
 
             <template v-if="group.key === 'agents'" #tag-actions>
