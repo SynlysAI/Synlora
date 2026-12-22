@@ -5,7 +5,6 @@ from __future__ import annotations
 from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
-
 from yuxi.agents.buildin import get_agent_backend
 from yuxi.agents.toolkits.service import get_tool_metadata
 from yuxi.repositories.agent_repository import READONLY_BASE_TOOLS, SENSITIVE_BASE_TOOLS
@@ -75,10 +74,17 @@ def capability_summary_from_config(
     by_slug = {item.get("slug"): item for item in tool_options}
     tools_value = _selection(context.get("tools", getattr(defaults, "tools", "all")))
     if tools_value == "all":
-        tools = [{"slug": item["slug"], "name": str(item.get("name") or item["slug"]), "tags": list(item.get("tags") or [])} for item in tool_options]
+        tools = [
+            {"slug": item["slug"], "name": str(item.get("name") or item["slug"]), "tags": list(item.get("tags") or [])}
+            for item in tool_options
+        ]
     elif tools_value:
         tools = [
-            {"slug": slug, "name": str(by_slug.get(slug, {}).get("name") or slug), "tags": list(by_slug.get(slug, {}).get("tags") or [])}
+            {
+                "slug": slug,
+                "name": str(by_slug.get(slug, {}).get("name") or slug),
+                "tags": list(by_slug.get(slug, {}).get("tags") or []),
+            }
             for slug in tools_value
         ]
     else:

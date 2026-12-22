@@ -489,7 +489,9 @@ class AgentRepository:
                 backend_id=backend_id,
             )
         _reject_unknown_top_level_keys(config, existing=None)
-        _save_market(config, existing=None, actor_role=getattr(creator, "role", None), share_config=normalized_share_config)
+        _save_market(
+            config, existing=None, actor_role=getattr(creator, "role", None), share_config=normalized_share_config
+        )
         if installed_from:
             # 只有安装路径能写入来源；普通创建请求里带了会被上面的白名单拒绝。
             config["installed_from"] = installed_from
