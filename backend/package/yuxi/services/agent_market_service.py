@@ -7,12 +7,11 @@ from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
-
 from yuxi.agents.buildin import get_agent_backend
 from yuxi.repositories.agent_repository import (
     MARKET_PENDING,
-    MARKET_PUBLISHED,
     MARKET_PRIVATE,
+    MARKET_PUBLISHED,
     MARKET_REJECTED,
     AgentRepository,
     agent_origin,
@@ -229,16 +228,20 @@ async def installed_copies(db: AsyncSession, *, user: User, sources: list[str]) 
     copies = list(
         (
             await db.execute(
-                select(Agent).where(Agent.created_by == str(user.uid), Agent.is_subagent.is_(False)).order_by(Agent.id.desc())
+                select(Agent)
+                .where(Agent.created_by == str(user.uid), Agent.is_subagent.is_(False))
+                .order_by(Agent.id.desc())
             )
-        ).scalars().all()
+        )
+        .scalars()
+        .all()
     )
     result: dict[str, str] = {}
-    for copy in copies:
-        config = copy.config_json if isinstance(copy.config_json, dict) else {}
+    for installed_copy in copies:
+        config = installed_copy.config_json if isinstance(installed_copy.config_json, dict) else {}
         source = config.get("installed_from")
         if source in sources and source not in result:
-            result[source] = copy.slug
+            result[source] = installed_copy.slug
     return result
 
 
