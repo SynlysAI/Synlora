@@ -1,10 +1,11 @@
 <script setup>
 /**
  * 能力清单（manifest）的表单化编辑：入口开关、定时默认值、参数表单、入口提示。
+ * 参数和入口提示默认收起，标题带计数；没有定时入口保存权限的人看不到那个开关。
  * 每次改动整体回写 manifest；父组件负责放进 config_json 并保存。预置智能体只读。
  */
 import { computed, ref, watch } from 'vue'
-import { Plus, Trash2 } from '@lucide/vue'
+import { ChevronDown, ChevronRight, Plus, Trash2 } from '@lucide/vue'
 import { PAGE_KIND_OPTIONS, paramTypeLabel } from '@/utils/agentMarket'
 
 const props = defineProps({
@@ -36,6 +37,8 @@ const params = computed(() => {
   }))
 })
 const hints = computed(() => model.value.entry_hints || [])
+const paramsOpen = ref(false)
+const hintsOpen = ref(false)
 
 const setSurface = (key, enabled) => {
   const next = new Set(surfaces.value)
@@ -96,26 +99,36 @@ const writeParams = (rows) => {
   }
   emit('update', { ...model.value, schedule: next })
 }
-const addParam = () => writeParams([...draftParams.value, { name: '', title: '', type: 'string', default: '', required: false }])
-const removeParam = (index) => writeParams(draftParams.value.filter((_, position) => position !== index))
+const addParam = () =>
+  writeParams([
+    ...draftParams.value,
+    { name: '', title: '', type: 'string', default: '', required: false }
+  ])
+const removeParam = (index) =>
+  writeParams(draftParams.value.filter((_, position) => position !== index))
 const updateParam = (index, patch) =>
-  writeParams(draftParams.value.map((row, position) => (position === index ? { ...row, ...patch } : row)))
+  writeParams(
+    draftParams.value.map((row, position) => (position === index ? { ...row, ...patch } : row))
+  )
 
 const updateHint = (index, patch) =>
   emit('update', {
     ...model.value,
-    entry_hints: hints.value.map((hint, position) => (position === index ? { ...hint, ...patch } : hint))
+    entry_hints: hints.value.map((hint, position) =>
+      position === index ? { ...hint, ...patch } : hint
+    )
   })
 const addHint = () =>
   emit('update', { ...model.value, entry_hints: [...hints.value, { page_kinds: [], label: '' }] })
 const removeHint = (index) =>
-  emit('update', { ...model.value, entry_hints: hints.value.filter((_, position) => position !== index) })
+  emit('update', {
+    ...model.value,
+    entry_hints: hints.value.filter((_, position) => position !== index)
+  })
 </script>
 
 <template>
   <div class="manifest-form">
-    <p class="manifest-desc">智能体出现在哪些地方。清单只声明能力，不授予权限。</p>
-
     <div class="manifest-row">
       <label class="manifest-switch">
         <a-switch
@@ -124,22 +137,22 @@ const removeHint = (index) =>
           size="small"
           @change="(value) => setSurface('chat', value)"
         />
-        <span>对话入口<small>Synlora 对话与 Plane Dock 的 @</small></span>
+        <span>对话入口</span>
       </label>
-      <label class="manifest-switch">
+      <label v-if="canSchedule || hasSchedule" class="manifest-switch">
         <a-switch
           :checked="hasSchedule"
-          :disabled="readonly || !canSchedule"
+          :disabled="readonly"
           size="small"
           @change="(value) => setSurface('schedule', value)"
         />
-        <span>定时入口<small>Plane Dock 可设定时{{ canSchedule ? '' : ' · 仅平台管理员' }}</small></span>
+        <span>定时入口</span>
       </label>
     </div>
 
     <template v-if="hasSchedule">
       <div class="manifest-subform">
-        <h4>定时默认值</h4>
+        <h4>默认周期</h4>
         <div class="manifest-inline">
           <a-select
             :value="schedule.default.every"
@@ -178,100 +191,128 @@ const removeHint = (index) =>
       </div>
 
       <div class="manifest-subform">
-        <h4>参数表单</h4>
-        <p class="manifest-desc">Plane 的定时配置按这里生成的表单预填；只支持一层标量字段。</p>
-        <div v-if="draftParams.length" class="manifest-params">
-          <div v-for="(param, index) in draftParams" :key="index" class="manifest-param-row">
-            <a-input
-              :value="param.name"
-              :disabled="readonly"
-              size="small"
-              placeholder="参数名"
-              @change="(event) => updateParam(index, { name: event.target.value })"
-            />
-            <a-input
-              :value="param.title"
-              :disabled="readonly"
-              size="small"
-              placeholder="标题"
-              @change="(event) => updateParam(index, { title: event.target.value })"
-            />
+        <button
+          type="button"
+          class="manifest-fold"
+          :aria-expanded="paramsOpen"
+          @click="paramsOpen = !paramsOpen"
+        >
+          <ChevronRight v-if="!paramsOpen" :size="14" aria-hidden="true" />
+          <ChevronDown v-else :size="14" aria-hidden="true" />
+          <span>参数{{ draftParams.length ? `（${draftParams.length}）` : '' }}</span>
+        </button>
+        <template v-if="paramsOpen">
+          <p class="manifest-desc">Plane 的定时配置按这里生成的表单预填；只支持一层标量字段。</p>
+          <div v-if="draftParams.length" class="manifest-params">
+            <div v-for="(param, index) in draftParams" :key="index" class="manifest-param-row">
+              <a-input
+                :value="param.name"
+                :disabled="readonly"
+                size="small"
+                placeholder="参数名"
+                @change="(event) => updateParam(index, { name: event.target.value })"
+              />
+              <a-input
+                :value="param.title"
+                :disabled="readonly"
+                size="small"
+                placeholder="标题"
+                @change="(event) => updateParam(index, { title: event.target.value })"
+              />
+              <a-select
+                :value="param.type"
+                :disabled="readonly"
+                size="small"
+                :options="paramTypeOptions"
+                @change="(value) => updateParam(index, { type: value })"
+              />
+              <a-input
+                :value="String(param.default)"
+                :disabled="readonly"
+                size="small"
+                placeholder="默认值"
+                @change="(event) => updateParam(index, { default: event.target.value })"
+              />
+              <a-button
+                v-if="!readonly"
+                type="text"
+                size="small"
+                class="lucide-icon-btn"
+                aria-label="删除参数"
+                @click="removeParam(index)"
+              >
+                <Trash2 :size="13" />
+              </a-button>
+            </div>
+          </div>
+          <a-button
+            v-if="!readonly"
+            type="link"
+            size="small"
+            class="manifest-add"
+            @click="addParam"
+          >
+            <Plus :size="13" />添加参数
+          </a-button>
+        </template>
+      </div>
+    </template>
+
+    <div class="manifest-subform">
+      <button
+        type="button"
+        class="manifest-fold"
+        :aria-expanded="hintsOpen"
+        @click="hintsOpen = !hintsOpen"
+      >
+        <ChevronRight v-if="!hintsOpen" :size="14" aria-hidden="true" />
+        <ChevronDown v-else :size="14" aria-hidden="true" />
+        <span>入口提示{{ hints.length ? `（${hints.length}）` : '' }}</span>
+      </button>
+      <template v-if="hintsOpen">
+        <p class="manifest-desc">
+          用户在指定页面键入 @ 时，这句提示会替代描述显示，并把它排到前面。
+        </p>
+        <div v-if="hints.length" class="manifest-hints">
+          <div v-for="(hint, index) in hints" :key="index" class="manifest-hint-row">
             <a-select
-              :value="param.type"
+              :value="hint.page_kinds"
+              mode="multiple"
               :disabled="readonly"
               size="small"
-              :options="paramTypeOptions"
-              @change="(value) => updateParam(index, { type: value })"
+              :options="PAGE_KIND_OPTIONS"
+              class="manifest-hint-select"
+              placeholder="页面类型"
+              @change="(value) => updateHint(index, { page_kinds: value })"
             />
             <a-input
-              :value="String(param.default)"
+              :value="hint.label"
               :disabled="readonly"
               size="small"
-              placeholder="默认值"
-              @change="(event) => updateParam(index, { default: event.target.value })"
+              class="manifest-hint-input"
+              placeholder="提示文案"
+              @change="(event) => updateHint(index, { label: event.target.value })"
             />
             <a-button
               v-if="!readonly"
               type="text"
               size="small"
               class="lucide-icon-btn"
-              aria-label="删除参数"
-              @click="removeParam(index)"
+              aria-label="删除提示"
+              @click="removeHint(index)"
             >
               <Trash2 :size="13" />
             </a-button>
           </div>
         </div>
-        <p v-else class="manifest-empty">没有参数，定时配置只填周期。</p>
-        <a-button v-if="!readonly" type="link" size="small" class="manifest-add" @click="addParam">
-          <Plus :size="13" />添加参数
+        <a-button v-if="!readonly" type="link" size="small" class="manifest-add" @click="addHint">
+          <Plus :size="13" />添加提示
         </a-button>
-      </div>
-    </template>
-
-    <div class="manifest-subform">
-      <h4>入口提示</h4>
-      <p class="manifest-desc">用户在指定页面键入 @ 时，这句提示会替代描述显示，并把它排到前面。</p>
-      <div v-if="hints.length" class="manifest-hints">
-        <div v-for="(hint, index) in hints" :key="index" class="manifest-hint-row">
-          <a-select
-            :value="hint.page_kinds"
-            mode="multiple"
-            :disabled="readonly"
-            size="small"
-            :options="PAGE_KIND_OPTIONS"
-            class="manifest-hint-select"
-            placeholder="页面类型"
-            @change="(value) => updateHint(index, { page_kinds: value })"
-          />
-          <a-input
-            :value="hint.label"
-            :disabled="readonly"
-            size="small"
-            class="manifest-hint-input"
-            placeholder="提示文案"
-            @change="(event) => updateHint(index, { label: event.target.value })"
-          />
-          <a-button
-            v-if="!readonly"
-            type="text"
-            size="small"
-            class="lucide-icon-btn"
-            aria-label="删除提示"
-            @click="removeHint(index)"
-          >
-            <Trash2 :size="13" />
-          </a-button>
-        </div>
-      </div>
-      <p v-else class="manifest-empty">没有入口提示，列表里显示智能体描述。</p>
-      <a-button v-if="!readonly" type="link" size="small" class="manifest-add" @click="addHint">
-        <Plus :size="13" />添加提示
-      </a-button>
+      </template>
     </div>
 
     <p v-if="readonly" class="manifest-readonly">预置智能体的清单由代码拥有，这里只读。</p>
-    <p v-else-if="!canSchedule" class="manifest-readonly">自建智能体的「定时入口」只对平台管理员开放保存。</p>
+    <p v-else-if="!canSchedule" class="manifest-readonly">定时入口由平台管理员配置。</p>
   </div>
 </template>
 
@@ -302,13 +343,6 @@ const removeHint = (index) =>
   font-size: 13px;
   font-weight: 500;
   cursor: pointer;
-
-  small {
-    display: block;
-    color: var(--gray-500);
-    font-size: 12px;
-    font-weight: 400;
-  }
 }
 
 .manifest-subform {
@@ -322,6 +356,29 @@ const removeHint = (index) =>
     color: var(--gray-900);
     font-size: 13px;
     font-weight: 600;
+  }
+}
+
+.manifest-fold {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: -2px 0 0 -4px;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--gray-900);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+
+  &:hover {
+    background: var(--gray-100);
+  }
+
+  svg {
+    color: var(--gray-500);
   }
 }
 
@@ -381,12 +438,6 @@ const removeHint = (index) =>
   margin-top: 6px;
   padding: 0;
   height: auto;
-}
-
-.manifest-empty {
-  margin: 0;
-  color: var(--gray-500);
-  font-size: 12px;
 }
 
 .manifest-readonly {

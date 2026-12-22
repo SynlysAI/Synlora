@@ -40,6 +40,12 @@ const counts = computed(() => {
   for (const item of items.value) result[item.category] = (result[item.category] || 0) + 1
   return result
 })
+/** 分类筛选里只列出有智能体的分类；当前选中的分类即使清零也保留，避免选中项消失。 */
+const visibleCategories = computed(() =>
+  [{ key: 'all', label: '全部' }, ...MARKET_CATEGORIES].filter(
+    (cat) => cat.key === 'all' || cat.key === category.value || counts.value[cat.key]
+  )
+)
 const filtered = computed(() =>
   items.value.filter((item) => {
     if (category.value !== 'all' && item.category !== category.value) return false
@@ -48,7 +54,11 @@ const filtered = computed(() =>
   })
 )
 const isInstalled = (item) => Boolean(installed.value[item.slug])
-
+const clearFilters = () => {
+  query.value = ''
+  category.value = 'all'
+  onlySchedulable.value = false
+}
 
 /** 读市场与待审列表；普通成员不读待审。 */
 const load = async () => {
@@ -59,10 +69,14 @@ const load = async () => {
     if (query.value.trim()) params.q = query.value.trim()
     const [market, pendingResult] = await Promise.all([
       agentApi.getMarketAgents(params),
-      isAdmin.value ? agentApi.getMarketPending().catch(() => ({ items: [] })) : Promise.resolve({ items: [] })
+      isAdmin.value
+        ? agentApi.getMarketPending().catch(() => ({ items: [] }))
+        : Promise.resolve({ items: [] })
     ])
     items.value = market.items || []
-    installed.value = Object.fromEntries(items.value.filter((item) => item.installed).map((item) => [item.slug, item.installed_slug]))
+    installed.value = Object.fromEntries(
+      items.value.filter((item) => item.installed).map((item) => [item.slug, item.installed_slug])
+    )
     pending.value = pendingResult.items || []
     emit('stats', { total: items.value.length, pending: pending.value.length })
   } catch (err) {
@@ -158,7 +172,7 @@ watch(isAdmin, load)
         <template #filters>
           <div class="market-chips" role="group" aria-label="分类">
             <button
-              v-for="cat in [{ key: 'all', label: '全部' }, ...MARKET_CATEGORIES]"
+              v-for="cat in visibleCategories"
               :key="cat.key"
               type="button"
               class="market-chip"
@@ -209,22 +223,32 @@ watch(isAdmin, load)
             <div class="market-card-title">
               <span class="market-card-name">
                 {{ item.name }}
-                <span v-if="schedulable(item)" class="market-badge" :title="'可在 Plane Dock 设定时'">
+                <span
+                  v-if="schedulable(item)"
+                  class="market-badge"
+                  :title="'可在 Plane Dock 设定时'"
+                >
                   <Clock :size="11" />可定时
                 </span>
               </span>
               <span class="market-card-slug">{{ item.slug }}</span>
             </div>
-            <span class="market-badge" :class="item.origin === 'preset' ? 'is-preset' : 'is-community'">
+            <span
+              class="market-badge"
+              :class="item.origin === 'preset' ? 'is-preset' : 'is-community'"
+            >
               {{ item.origin === 'preset' ? '官方' : '社区' }}
             </span>
           </header>
-          <p class="market-card-desc" :title="item.description">{{ item.description || '暂无描述' }}</p>
+          <p class="market-card-desc" :title="item.description">
+            {{ item.description || '暂无描述' }}
+          </p>
           <AgentCardCapabilitySummary :summary="item.capability_summary" />
           <footer class="market-card-foot">
-            <span class="market-installs"><Download :size="12" />{{ item.installs || 0 }}</span>
             <div class="market-card-actions" @click.stop>
-              <a-button v-if="isInstalled(item)" size="small" @click="openChat(item)">去对话</a-button>
+              <a-button v-if="isInstalled(item)" size="small" @click="openChat(item)"
+                >去对话</a-button
+              >
               <a-button v-else size="small" type="primary" @click="install(item)">
                 <Download :size="13" />安装
               </a-button>
@@ -238,14 +262,22 @@ watch(isAdmin, load)
           <template #description>
             <div class="market-empty-text">
               <p class="market-empty-title">
-                {{ query || category !== 'all' || onlySchedulable ? `没有匹配「${query || categoryLabel(category)}」的智能体` : '市场还没有智能体' }}
+                {{
+                  query || category !== 'all' || onlySchedulable
+                    ? `没有匹配「${query || categoryLabel(category)}」的智能体`
+                    : '市场还没有智能体'
+                }}
               </p>
               <p class="market-empty-desc">
-                {{ query || category !== 'all' || onlySchedulable ? '换个关键词，或清除筛选条件。' : '在「我的」里创建一个智能体，再申请上架，让整个团队都能用。' }}
+                {{
+                  query || category !== 'all' || onlySchedulable
+                    ? '换个关键词，或清除筛选条件。'
+                    : '在「我的」里创建一个智能体，再申请上架，让整个团队都能用。'
+                }}
               </p>
             </div>
           </template>
-          <a-button @click="query = ''; category = 'all'; onlySchedulable = false">清除筛选</a-button>
+          <a-button @click="clearFilters">清除筛选</a-button>
         </a-empty>
       </div>
     </template>
@@ -253,7 +285,9 @@ watch(isAdmin, load)
     <template v-else>
       <PageShoulder search-placeholder="搜索待审核...">
         <template #search>
-          <h2 class="market-review-title">待审核 <span class="market-review-count">{{ pending.length }} 个</span></h2>
+          <h2 class="market-review-title">
+            待审核 <span class="market-review-count">{{ pending.length }} 个</span>
+          </h2>
         </template>
         <template #actions>
           <a-button @click="view = 'market'"><ArrowLeft :size="14" />返回市场</a-button>
@@ -272,7 +306,14 @@ watch(isAdmin, load)
           />
           <div class="market-review-main">
             <b>{{ item.name }}</b>
-            <span>{{ item.category ? categoryLabel(item.category) : '通用' }} · 工具 {{ item.capability_summary?.tools?.length || 0 }} · 技能 {{ item.capability_summary?.skills?.length || 0 }}<template v-if="item.capability_summary?.subagents?.length"> · 子智能体 {{ item.capability_summary.subagents.length }}</template></span>
+            <span
+              >{{ item.category ? categoryLabel(item.category) : '通用' }} · 工具
+              {{ item.capability_summary?.tools?.length || 0 }} · 技能
+              {{ item.capability_summary?.skills?.length || 0
+              }}<template v-if="item.capability_summary?.subagents?.length">
+                · 子智能体 {{ item.capability_summary.subagents.length }}</template
+              ></span
+            >
             <span class="market-review-desc">{{ item.description || '暂无描述' }}</span>
           </div>
           <div class="market-review-actions" @click.stop>
@@ -347,26 +388,37 @@ watch(isAdmin, load)
         </section>
         <section class="market-drawer-section">
           <h3>能力</h3>
-          <div class="market-tag-list">
-            <span v-for="tool in drawer.capability_summary?.tools || []" :key="tool.slug" class="market-tag">
-              {{ tool.name }}
-            </span>
-            <span v-for="skill in drawer.capability_summary?.skills || []" :key="skill.slug" class="market-tag">
-              {{ skill.name }}
-            </span>
-            <span v-if="drawer.capability_summary?.knowledges" class="market-tag">
-              知识库 × {{ drawer.capability_summary.knowledges }}
-            </span>
-            <span v-if="drawer.capability_summary?.readonly" class="market-tag">只读 · Plane 注入工具</span>
-            <span v-if="!(drawer.capability_summary?.tools?.length || drawer.capability_summary?.skills?.length)" class="market-tag">
-              无配置工具
-            </span>
-          </div>
+          <p v-if="drawer.capability_summary?.readonly" class="market-cap-line">
+            只读 · Plane 注入工具
+          </p>
+          <p
+            v-else-if="
+              drawer.capability_summary?.tools?.length || drawer.capability_summary?.skills?.length
+            "
+            class="market-cap-line"
+          >
+            {{
+              [
+                ...(drawer.capability_summary?.tools || []),
+                ...(drawer.capability_summary?.skills || [])
+              ]
+                .map((item) => item.name)
+                .join(' · ')
+            }}
+            <template v-if="drawer.capability_summary?.knowledges">
+              · 知识库 × {{ drawer.capability_summary.knowledges }}</template
+            >
+          </p>
+          <p v-else class="market-cap-line is-muted">无配置工具</p>
         </section>
         <section v-if="drawer.capability_summary?.subagents?.length" class="market-drawer-section">
           <h3>可派发的子智能体</h3>
           <div class="market-sub-list">
-            <div v-for="sub in drawer.capability_summary.subagents" :key="sub.slug" class="market-sub-item">
+            <div
+              v-for="sub in drawer.capability_summary.subagents"
+              :key="sub.slug"
+              class="market-sub-item"
+            >
               <FallbackAvatar
                 :src="sub.icon"
                 default-src=""
@@ -387,19 +439,30 @@ watch(isAdmin, load)
         <section class="market-drawer-section">
           <h3>信息</h3>
           <dl class="market-kv">
-            <dt>分类</dt><dd>{{ categoryLabel(drawer.category) }}</dd>
-            <dt>来源</dt><dd>{{ drawer.origin === 'preset' ? '官方（Synlora 预置）' : '社区' }}</dd>
-            <dt>安装</dt><dd>{{ drawer.installs || 0 }} 次</dd>
+            <dt>分类</dt>
+            <dd>{{ categoryLabel(drawer.category) }}</dd>
+            <dt>来源</dt>
+            <dd>{{ drawer.origin === 'preset' ? '官方（Synlora 预置）' : '社区' }}</dd>
+            <dt>安装</dt>
+            <dd>{{ drawer.installs || 0 }} 次</dd>
           </dl>
         </section>
       </template>
       <template v-if="drawer" #footer>
         <div class="market-drawer-foot">
           <span class="market-drawer-hint">
-            {{ isInstalled(drawer) ? '已安装到「我的」，可直接对话。' : '安装会在「我的」里创建一份副本，你可以自由修改，不影响原智能体。' }}
+            {{
+              isInstalled(drawer)
+                ? '已安装到「我的」，可直接对话。'
+                : '安装会在「我的」里创建一份副本，你可以自由修改，不影响原智能体。'
+            }}
           </span>
-          <a-button v-if="isInstalled(drawer)" type="primary" @click="openChat(drawer)">去对话</a-button>
-          <a-button v-else type="primary" @click="install(drawer)"><Download :size="14" />安装</a-button>
+          <a-button v-if="isInstalled(drawer)" type="primary" @click="openChat(drawer)"
+            >去对话</a-button
+          >
+          <a-button v-else type="primary" @click="install(drawer)"
+            ><Download :size="14" />安装</a-button
+          >
         </div>
       </template>
     </a-drawer>
@@ -559,22 +622,10 @@ watch(isAdmin, load)
 .market-card-foot {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 8px;
   margin-top: auto;
   padding-top: 4px;
-}
-
-.market-installs {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  color: var(--gray-500);
-  font-size: 12px;
-
-  svg {
-    color: var(--gray-400);
-  }
 }
 
 .market-card-actions {
@@ -711,23 +762,15 @@ watch(isAdmin, load)
   }
 }
 
-.market-tag-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
+.market-cap-line {
+  color: var(--gray-800);
+  font-size: 13px;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
 
-.market-tag {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 24px;
-  padding: 0 8px;
-  border: 1px solid var(--gray-200);
-  border-radius: 4px;
-  background: var(--gray-50);
-  color: var(--gray-700);
-  font-size: 12px;
+  &.is-muted {
+    color: var(--gray-500);
+  }
 }
 
 .market-sub-list {

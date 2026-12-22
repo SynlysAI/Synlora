@@ -69,8 +69,11 @@ const agentStats = computed(() => ({
 const canManageAgent = (agent) => !!agent?.can_manage
 const getAgentDefaultIconSrc = (agent) => (agent.id ? generatePixelAvatar(agent.id) : '')
 
-/** 返回智能体共享范围的简短展示文案。 */
-const getAgentShareLabel = (agent) => getShareConfigLabel(agent?.share_config)
+/** 返回智能体共享范围的简短展示文案；标上「共享」是因为「只读全局」会被误读成能力上的只读。 */
+const getAgentShareLabel = (agent) => {
+  const label = getShareConfigLabel(agent?.share_config)
+  return label === '仅所有者' ? '仅自己' : `共享：${label}`
+}
 
 // ============ Agent Operations ============
 const loadAgentBackends = async () => {
