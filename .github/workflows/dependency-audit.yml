@@ -59,7 +59,29 @@ jobs:
           python-version: "3.12"
       - name: Audit locked Python vulnerabilities
         working-directory: backend
-        run: uv audit --locked --no-dev
+        # 以下公告在 uv audit 时均显示 "No fix versions available"，orjson 3.13.0 与 Pillow 13.0.0
+        # 已是各自最新版且仍在受影响范围内，升级无法消除，只能按公告 ID 临时忽略（不按包名整体忽略）：
+        #   orjson 3.12.0（GHSA 与对应 PYSEC 别名各 4 条）：
+        #     GHSA-8w9h-qcf8-jg86 / PYSEC-2026-4403  哈希碰撞导致 loads() 复用错误的 JSON object key
+        #     GHSA-x24x-6cph-g679 / PYSEC-2026-4406  关闭嵌套数组时写出输出缓冲区
+        #     GHSA-xx49-6mph-j9xm / PYSEC-2026-4405  解码已释放 memoryview 时 use-after-free
+        #     GHSA-gxwc-9pfr-x84p / PYSEC-2026-4404  dumps() 序列化字符串后跟数字时堆溢出
+        #   Pillow 13.0.0：
+        #     GHSA-rr9w-vmjp-9cg9  ImageMath 整数除法/取模触发硬件异常
+        # 复查日期 2027-01-21：到期后重新执行不带 ignore 的 uv audit，上游一旦发布修复版本，
+        # 立即升级并删除对应 --ignore；仍无修复的公告在重新评估暴露面前不得静默续期。
+        # 任何情况下都不得把 aiohttp 或 GHSA-cq5v-8q36-5273 加入此列表，它们是下方负向控制的靶标。
+        run: >
+          uv audit --locked --no-dev
+          --ignore GHSA-8w9h-qcf8-jg86
+          --ignore GHSA-x24x-6cph-g679
+          --ignore GHSA-xx49-6mph-j9xm
+          --ignore GHSA-gxwc-9pfr-x84p
+          --ignore PYSEC-2026-4403
+          --ignore PYSEC-2026-4404
+          --ignore PYSEC-2026-4405
+          --ignore PYSEC-2026-4406
+          --ignore GHSA-rr9w-vmjp-9cg9
       - name: Exercise Python audit negative control
         run: |
           if uv audit --script scripts/dependency-audit-fixtures/vulnerable.py >python-audit-negative.log 2>&1; then
