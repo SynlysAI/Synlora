@@ -58,7 +58,7 @@ dependencies = [
     "pymilvus>=2.5.8",
     "pymongo>=4.10",
     "pymysql>=1.1.0",
-    "pypdf>=6.13.3",
+    "pypdf>=7.2.0",
     "pypdfium2>=5.0.0",
     "pypinyin>=0.55.0",
     "python-dotenv>=1.1.0",
@@ -78,7 +78,7 @@ dependencies = [
     "tomli-w",
     "tqdm>=4.66.4",
     "typer>=0.16.0",
-    "wcmatch>=8.0.0",
+    "wcmatch>=13.0.0",
     # Markdown 解析语义切分相关依赖
     "markdown-it-py>=3.0.0",
     "mdit-py-plugins>=0.4.0",
