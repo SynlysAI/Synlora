@@ -117,7 +117,11 @@ def test_topic_patrol_preset_publishes_chat_and_schedule():
     assert published["task"]["roles"] == ["research.topic_patrol"]
     assert published["task"]["result_kind"] == "findings"
     assert published["schedule"]["default"] == {"every": "daily", "at": "08:00", "timezone": "Asia/Shanghai"}
-    assert set(published["schedule"]["params_schema"]["properties"]) == {"lookback_days", "max_stages_per_chain"}
+    assert set(published["schedule"]["params_schema"]["properties"]) == {
+        "lookback_days",
+        "max_stages_per_chain",
+        "grace_hours",
+    }
     assert "approved" not in published["schedule"]
 
 

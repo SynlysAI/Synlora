@@ -721,3 +721,39 @@ async def test_model_provider_owner_schema_upgrade_from_v14() -> None:
         assert await manager.get_schema_versions() == {"business": BUSINESS_SCHEMA_VERSION}
     finally:
         await _drop_isolated_schema(schema, admin_engine, scoped_engine)
+
+
+async def test_bot_notification_schema_upgrade_from_v16() -> None:
+    """v16 存量库补 notification_config 列并收敛到 v17，重复执行幂等。"""
+    schema, admin_engine, scoped_engine, manager = await _create_isolated_manager("bot_notification")
+
+    try:
+        await manager.create_schema_version_table()
+        async with scoped_engine.begin() as connection:
+            await connection.execute(text("CREATE TABLE bot_instances (id VARCHAR(64) PRIMARY KEY)"))
+        await manager.record_schema_version("business", 16)
+
+        await manager.upgrade_bot_notification_schema()
+
+        async with scoped_engine.connect() as connection:
+            assert (
+                await connection.scalar(
+                    text(
+                        "SELECT count(*) FROM information_schema.columns "
+                        "WHERE table_schema = current_schema() "
+                        "AND table_name = 'bot_instances' AND column_name = 'notification_config'"
+                    )
+                )
+                == 1
+            )
+            assert (
+                await connection.scalar(
+                    text("SELECT version FROM yuxi_schema_migrations WHERE domain = 'business'")
+                )
+                == BUSINESS_SCHEMA_VERSION
+            )
+
+        await manager.upgrade_bot_notification_schema()
+        assert await manager.get_schema_versions() == {"business": BUSINESS_SCHEMA_VERSION}
+    finally:
+        await _drop_isolated_schema(schema, admin_engine, scoped_engine)

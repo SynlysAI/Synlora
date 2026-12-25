@@ -1591,6 +1591,8 @@ class BotInstance(Base):
     daily_unattended_limit = Column(Integer, nullable=False, default=20)
     display_name = Column(String(255), nullable=False, default="")
     display_avatar = Column(JSON_VALUE, nullable=False, default=dict)
+    # 实例级通知与升级覆盖值；声明默认值在序列化时合并。
+    notification_config = Column(JSON_VALUE, nullable=False, default=dict)
     revision = Column(Integer, nullable=False, default=1)
     creation_request_id = Column(String(64), nullable=False)
     creation_intent_hash = Column(String(64), nullable=False, default="")

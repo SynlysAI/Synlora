@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from yuxi.agents.bot_manifest import declaration_revision
+from yuxi.agents.bot_manifest import BotDeclarationError, declaration_revision, parse_notification_config
 from yuxi.repositories.agent_repository import AgentRepository, published_bot, user_can_access_agent
 from yuxi.repositories.bot_repository import BotRepository, encode_cursor
 from yuxi.services import plane_bot_client
@@ -139,6 +139,22 @@ async def resolve_bot(db: AsyncSession, *, bot_slug: str, user: User | None = No
 # ---------------------------------------------------------------------------
 
 
+def _notification_config(instance: BotInstance) -> dict[str, Any]:
+    """合并声明默认值与实例覆盖值；两者都为空时返回空对象。"""
+    defaults = (instance.manifest_snapshot or {}).get("notification_defaults") or {}
+    overrides = instance.notification_config or {}
+    merged: dict[str, Any] = {}
+    for section in ("recipients", "escalation", "channels", "limits"):
+        base = defaults.get(section) if isinstance(defaults, dict) else None
+        extra = overrides.get(section) if isinstance(overrides, dict) else None
+        if isinstance(base, dict) or isinstance(extra, dict):
+            merged[section] = {
+                **(base if isinstance(base, dict) else {}),
+                **(extra if isinstance(extra, dict) else {}),
+            }
+    return merged
+
+
 def serialize_instance(instance: BotInstance, *, counts: dict[str, int] | None = None) -> dict[str, Any]:
     """序列化为 ``bot-instance.v1``。"""
     payload: dict[str, Any] = {
@@ -165,6 +181,9 @@ def serialize_instance(instance: BotInstance, *, counts: dict[str, int] | None =
         payload["invalid_reason"] = instance.invalid_reason
     if instance.approval_mode:
         payload["approval_mode"] = instance.approval_mode
+    notification = _notification_config(instance)
+    if notification:
+        payload["notification"] = notification
     payload.update(
         {
             "memory_enabled": bool(instance.memory_enabled),
@@ -489,6 +508,14 @@ def _validate_team(value: Any, *, visibility: str) -> dict[str, Any]:
     return {"department_ids": department_ids[:50], "user_uids": user_uids[:200]}
 
 
+def _validate_notification(value: Any) -> dict[str, Any]:
+    """校验实例通知配置覆盖值，返回规范化 JSON。"""
+    try:
+        return parse_notification_config(value)
+    except BotDeclarationError as exc:
+        raise BotError("bot_invalid_request", f"notification 不合法：{exc}") from exc
+
+
 async def create_instance(db: AsyncSession, *, user: User, payload: dict[str, Any]) -> BotInstance:
     """启用一个实例；工作区绑定确认前为 ``PENDING_BINDING``。"""
     require_enabled()
@@ -511,6 +538,7 @@ async def create_instance(db: AsyncSession, *, user: User, payload: dict[str, An
     )
     if concurrency_limit < 1 or daily_limit < 0:
         raise BotError("bot_invalid_request", "并发上限至少为 1，每日无值守上限不能为负")
+    notification = _validate_notification(payload.get("notification"))
 
     intent = {
         "bot_slug": bot_slug,
@@ -524,6 +552,8 @@ async def create_instance(db: AsyncSession, *, user: User, payload: dict[str, An
         "concurrency_limit": concurrency_limit,
         "daily_unattended_limit": daily_limit,
     }
+    if notification:
+        intent["notification"] = notification
     intent_hash = _intent_hash(intent)
     repo = BotRepository(db)
     existing = await repo.get_instance_by_creation_request(request_id)
@@ -554,6 +584,7 @@ async def create_instance(db: AsyncSession, *, user: User, payload: dict[str, An
         instance.memory_upkeep_enabled = intent["memory_upkeep_enabled"]
         instance.concurrency_limit = concurrency_limit
         instance.daily_unattended_limit = daily_limit
+        instance.notification_config = notification
         instance.display_name = str(agent.name or bot_slug)
         instance.display_avatar = snapshot.get("avatar") or {}
         instance.creation_request_id = request_id
@@ -584,6 +615,7 @@ async def create_instance(db: AsyncSession, *, user: User, payload: dict[str, An
             memory_upkeep_enabled=intent["memory_upkeep_enabled"],
             concurrency_limit=concurrency_limit,
             daily_unattended_limit=daily_limit,
+            notification_config=notification,
             display_name=str(agent.name or bot_slug),
             display_avatar=snapshot.get("avatar") or {},
             revision=1,
@@ -601,7 +633,7 @@ async def create_instance(db: AsyncSession, *, user: User, payload: dict[str, An
 
 def bind_payload(instance: BotInstance) -> dict[str, Any]:
     """构造 Plane ``PUT /bind`` 的请求体。"""
-    return {
+    payload = {
         "instance_id": str(instance.id),
         "bot_slug": instance.bot_slug,
         "visibility": instance.visibility,
@@ -610,6 +642,10 @@ def bind_payload(instance: BotInstance) -> dict[str, Any]:
         "status": "PAUSED" if instance.status == "PAUSED" else "ACTIVE",
         "manifest_revision": instance.manifest_revision,
     }
+    notification = _notification_config(instance)
+    if notification:
+        payload["notification"] = notification
+    return payload
 
 
 async def bind_instance_now(db: AsyncSession, *, instance: BotInstance) -> bool:
@@ -689,6 +725,9 @@ async def update_instance(
         if value < 0:
             raise BotError("bot_invalid_request", "每日无值守上限不能为负")
         instance.daily_unattended_limit = value
+    notification_changed = "notification" in payload
+    if "notification" in payload:
+        instance.notification_config = _validate_notification(payload.get("notification"))
     if "plane_workspace" in payload and instance.plane_workspace_id:
         plane_workspace = _validate_plane_workspace(payload.get("plane_workspace"), visibility=instance.visibility)
         if plane_workspace:
@@ -699,7 +738,7 @@ async def update_instance(
     instance.last_intent_hash = intent_hash
     instance.updated_at = utc_now_naive()
     await db.commit()
-    if instance.plane_workspace_id and status is not None:
+    if instance.plane_workspace_id and (status is not None or notification_changed):
         await bind_instance_now(db, instance=instance)
     await sync_instance_subscriptions(db, instance=instance)
     return instance

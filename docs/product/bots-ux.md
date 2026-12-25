@@ -28,7 +28,7 @@ Synlora 侧要回答：常驻 Bot 在侧栏怎么被看见、怎么进入它的�
 | `home-automations` | 打开自动化页签 | 周期、事件、四处看看、夜间整理各一行；新建走两步；故障选「保存失败」时表单留在原地 |
 | `home-memory` | 打开记忆页签 | 笔记、修订、diff 与「撤销到上一版」；切成成员身份时只看到无权限说明 |
 | `runs` | 打开运行页签 | 运行列表与详情；可取消、回答、重跑；失败运行写稳定错误码 |
-| `settings` | 打开设置页签 | 可见性三档、审批模式、记忆与自发任务开关、并发与每日上限；工作区实例写明由管理员在 Plane 上架 |
+| `settings` | 打开设置页签 | 可见性三档、审批模式、记忆与自发任务开关、并发与每日上限、通知与升级（收件人、升级时限、渠道、限额）；工作区实例写明由管理员在 Plane 上架 |
 | `main-chat` | 在输入框键入 `@`，选一个 Bot，发送 | 浮层列出可派发 Bot；选中只插入派发标记，不换会话；发送后出现一行事项状态 |
 | `no-plane` | 身份切到未绑定 Plane | 只显示自己的纯 Synlora 实例；没有工作区徽标；底部说明没有收件箱；空事项有说明 |
 | `errors` | 工具栏切换状态与故障 | 目录不可用时 Bot 区降级并给重试，主对话照常可用；实例失效整行危险底色并停跑；接入中禁用派发；并发已满不排队；授权失败不跑；决策过期只给「重新发起」 |
@@ -84,7 +84,7 @@ Synlora 侧要回答：常驻 Bot 在侧栏怎么被看见、怎么进入它的�
 | 自动化 | `bot-automation.v1` 的 `kind`、`schedule`、`events`、`enabled`、`next_run_at`、`last_run` |
 | 记忆 | 实例记忆正文、修订列表与 diff 摘要 |
 | 运行 | `bot-run.v1` 的 `kind`、`status`、`requester`、时间、错误与结果 |
-| 设置与草稿 | `bot-instance.v1` 的可见性、谁能问、审批模式、开关与配额；声明的 `purpose`、`avatar`、`capabilities`、`automation_defaults` |
+| 设置与草稿 | `bot-instance.v1` 的可见性、谁能问、审批模式、开关与配额、`notification`；声明的 `purpose`、`avatar`、`capabilities`、`automation_defaults`、`notification_defaults` |
 | 模板库 | 目录的 `bot`、`automation_state` 与 `capability_summary` |
 
 不做的事：

@@ -23,7 +23,7 @@ from yuxi.utils import logger
 from yuxi.utils.singleton import SingletonMeta
 
 AGENT_RUN_TERMINAL_STATUS_SQL = ", ".join(f"'{status}'" for status in AGENT_RUN_TERMINAL_STATUSES)
-BUSINESS_SCHEMA_VERSION = 16
+BUSINESS_SCHEMA_VERSION = 17
 KNOWLEDGE_SCHEMA_VERSION = 2
 SCHEMA_VERSION_TABLE = "yuxi_schema_migrations"
 # 常驻 Bot 账本表：迁移时按模型定义创建，避免手写 DDL 与模型漂移。
@@ -705,7 +705,7 @@ class PostgresManager(metaclass=SingletonMeta):
             version = await conn.scalar(
                 text(f"SELECT version FROM {SCHEMA_VERSION_TABLE} WHERE domain = 'business' FOR UPDATE")
             )
-            if version == BUSINESS_SCHEMA_VERSION:
+            if version in (16, BUSINESS_SCHEMA_VERSION):
                 return
             if version not in (None, 15):
                 raise RuntimeError(f"Unsupported business schema version: {version}")
@@ -719,6 +719,32 @@ class PostgresManager(metaclass=SingletonMeta):
                 text(
                     f"ALTER TABLE agent_runs ADD CONSTRAINT {AGENT_RUN_SHAPE_CONSTRAINT_NAME} "
                     f"CHECK ({AGENT_RUN_SHAPE_CONSTRAINT_SQL}) NOT VALID"
+                )
+            )
+            await conn.execute(
+                text(f"""
+                    INSERT INTO {SCHEMA_VERSION_TABLE} (domain, version, applied_at)
+                    VALUES ('business', 16, CURRENT_TIMESTAMP)
+                    ON CONFLICT (domain) DO UPDATE
+                    SET version = 16, applied_at = EXCLUDED.applied_at
+                """)
+            )
+
+    async def upgrade_bot_notification_schema(self) -> None:
+        """为常驻 Bot 实例补通知配置列并原子记录 business v17。"""
+        self._check_initialized()
+        async with self.async_engine.begin() as conn:
+            version = await conn.scalar(
+                text(f"SELECT version FROM {SCHEMA_VERSION_TABLE} WHERE domain = 'business' FOR UPDATE")
+            )
+            if version == BUSINESS_SCHEMA_VERSION:
+                return
+            if version not in (None, 16):
+                raise RuntimeError(f"Unsupported business schema version: {version}")
+            await conn.execute(
+                text(
+                    "ALTER TABLE IF EXISTS bot_instances "
+                    "ADD COLUMN IF NOT EXISTS notification_config JSONB NOT NULL DEFAULT '{}'::jsonb"
                 )
             )
             await conn.execute(

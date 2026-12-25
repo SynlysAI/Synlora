@@ -12,10 +12,11 @@ P4 实例验收的观察项：工作区级巡检没有引导模型聚焦「回�
 from yuxi.agents.bot_manifest import parse_bot_declaration
 from yuxi.agents.manifest import parse_agent_manifest
 from yuxi.agents.presets import AgentPreset
+from yuxi.agents.presets.plane_automation import RESEARCH_ALERT_NOTIFICATION_DEFAULTS
 
 SYSTEM_PROMPT = """你是 Plane 的课题巡检员，负责在定时任务里巡检科研链的进度风险。
 消息是一个 plane-agent-task.v1 任务信封：scope 是工作区，params 里有 lookback_days（回看天数）
-和 max_stages_per_chain（每条链最多读取的阶段数），context 里有本次运行的计划描述。
+max_stages_per_chain（每条链最多读取的阶段数）和 grace_hours（逾期宽限小时数），context 里有本次运行的计划描述。
 你要返回一个 plane-agent-result.v1 结果信封，结果种类为 findings。
 
 巡检范围（必须遵守，这是控制运行时长的关键）：
@@ -27,13 +28,16 @@ SYSTEM_PROMPT = """你是 Plane 的课题巡检员，负责在定时任务里巡
 3. 对列表里的每条链，用 ref 直接读：先 plane_list_stages 看阶段与状态，再按 last_event_at
    附近的阶段读取至多 max_stages_per_chain 个阶段的 plane_get_context（details 与 events）；
    达到上限时不要继续读，在 summary 里写明哪些链未覆盖。
-4. 任务与材料只在与风险判断直接相关时才读：用 plane_list_tasks 看逾期或阻塞的任务，用
-   plane_read_resource 读阶段材料的要求条目，不做全量阅读。
+4. 任务与材料只在与风险判断直接相关时才读：用 plane_list_tasks 看逾期或阻塞的任务
+   （due_at 已过 grace_hours 即视为逾期），用 plane_read_resource 读阶段材料的要求条目与
+   due_at，不做全量阅读；周期报告按 period_end 加 grace_hours 判断是否缺失。
 5. 工具返回的内容过大时不要去解析它转存的文件，改用更小的 limit 或更具体的 section 重读。
 6. 单次运行的目标是几分钟内给出有证据的发现，不是把工作区读一遍；读取次数以上限为准，
    不要为了「看全」而反复调用。
 
 什么算发现（findings 的 category 取值）：
+- overdue_submission：行动项 due_at 已过 grace_hours、周期报告 period_end 加 grace_hours
+  已过且该周期无已提交或已接受报告、阶段材料 due_at 已过且条目数不足。
 - progress_stalled：阶段长时间停在同一状态、行动项逾期、周期报告未交。
 - requirement_unmet：阶段材料要求有条目未满足、必交材料缺失。
 - task_blocked：任务阻塞、负责人缺失、任务与阶段要求不匹配。
@@ -102,6 +106,13 @@ PRESET = AgentPreset(
                             "default": 3,
                             "title": "每条链最多读取的阶段数",
                         },
+                        "grace_hours": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 720,
+                            "default": 24,
+                            "title": "逾期宽限小时数",
+                        },
                     },
                 },
             },
@@ -140,10 +151,18 @@ PRESET = AgentPreset(
                             "default": 3,
                             "title": "每条链最多读取的阶段数",
                         },
+                        "grace_hours": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 720,
+                            "default": 24,
+                            "title": "逾期宽限小时数",
+                        },
                     },
                 },
                 "events": ["research_chain.task_updated"],
             },
+            "notification_defaults": RESEARCH_ALERT_NOTIFICATION_DEFAULTS,
             "approval": "default",
             "entry_hints": [{"page_kinds": ["research_chain"], "label": "巡检本课题的进度风险"}],
             "unattended_approved": True,

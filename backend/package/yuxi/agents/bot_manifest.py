@@ -43,7 +43,13 @@ BUILTIN_AVATAR_KEYS = (
 BOT_CATEGORIES = ("patrol", "review", "data", "research", "admin", "general")
 BOT_SURFACES = ("dispatch", "automation")
 # v2 工具档位词表；展开与收窄由 Plane 负责，未登记的档位不能绑定。
-BOT_TOOL_TIERS = ("research.read", "workspace.read", "workspace.propose", "research.propose")
+BOT_TOOL_TIERS = (
+    "research.read",
+    "research.experiment_read",
+    "workspace.read",
+    "workspace.propose",
+    "research.propose",
+)
 # v1 事件键词表由 Plane 拥有。
 BOT_EVENT_KEYS = (
     "research_chain.stage_submitted",
@@ -53,7 +59,7 @@ BOT_EVENT_KEYS = (
     "reagent.alert_created",
 )
 # 内置自动化角色只留给可信预置；自建 Bot 不能占用。
-BUILTIN_ROLE_PREFIXES = ("research_alert.", "reagent.", "research.topic_patrol")
+BUILTIN_ROLE_PREFIXES = ("research_alert.", "reagent.", "research.topic_patrol", "research.experiment_watch")
 
 AUTOMATION_STATE_NONE = "none"
 AUTOMATION_STATE_PENDING = "pending_approval"
@@ -218,6 +224,63 @@ class _Memory(_DeclarationModel):
     enabled: bool = False
 
 
+class _NotificationRecipients(_DeclarationModel):
+    """通知收件人：启用者、可问成员或 Plane 角色。"""
+
+    mode: Literal["owner", "ask_scope", "roles"] = "owner"
+    roles: _Identifiers = Field(default_factory=list)
+    include_owner: bool = True
+
+    @model_validator(mode="after")
+    def _validate_roles(self) -> Self:
+        if self.mode == "roles" and not self.roles:
+            raise ValueError("roles 模式必须填写 roles")
+        if self.mode != "roles" and self.roles:
+            raise ValueError("只有 roles 模式可以填写 roles")
+        return self
+
+
+class _NotificationEscalation(_DeclarationModel):
+    """待处理决策超时后的升级策略。"""
+
+    enabled: bool = True
+    after_hours: int = Field(default=24, ge=1, le=720)
+    mode: Literal["owner", "roles"] = "owner"
+    roles: _Identifiers = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _validate_roles(self) -> Self:
+        if self.mode == "roles" and not self.roles:
+            raise ValueError("roles 模式必须填写 roles")
+        if self.mode != "roles" and self.roles:
+            raise ValueError("只有 roles 模式可以填写 roles")
+        return self
+
+
+class _NotificationChannels(_DeclarationModel):
+    """通知渠道；v1 只实现站内收件箱，邮件与 Webhook 字段保留但不投递。"""
+
+    inbox: bool = True
+    email: bool = False
+    webhook: bool = False
+
+
+class _NotificationLimits(_DeclarationModel):
+    """同一工作区的通知频率限制。"""
+
+    daily_cap: int = Field(default=5, ge=0, le=100)
+    cooldown_hours: int = Field(default=24, ge=0, le=720)
+
+
+class _Notification(_DeclarationModel):
+    """Bot 实例的通用通知与升级配置；默认值由声明提供，实例可覆盖。"""
+
+    recipients: _NotificationRecipients = Field(default_factory=_NotificationRecipients)
+    escalation: _NotificationEscalation = Field(default_factory=_NotificationEscalation)
+    channels: _NotificationChannels = Field(default_factory=_NotificationChannels)
+    limits: _NotificationLimits = Field(default_factory=_NotificationLimits)
+
+
 class BotDeclaration(_DeclarationModel):
     """带 ``bot`` 声明的主智能体的对外声明。"""
 
@@ -230,6 +293,7 @@ class BotDeclaration(_DeclarationModel):
     )
     capabilities: _Capabilities | None = None
     automation_defaults: _AutomationDefaults | None = None
+    notification_defaults: _Notification | None = None
     approval: Literal["default", "always_trust"] = "default"
     entry_hints: list[_EntryHint] | None = None
     # 存储标记：自建 Bot 必须由平台管理员置真才能启用无值守自动化；不进目录。
@@ -279,6 +343,29 @@ def parse_bot_declaration(raw: dict) -> BotDeclaration:
         raise BotDeclarationError(str(exc)) from exc
     _validate_json_size(declaration.persisted())
     return declaration
+
+
+def parse_notification_config(raw: Any) -> dict[str, Any]:
+    """解析实例通知配置的覆盖值；空对象表示沿用声明默认值。
+
+    Args:
+        raw: 实例提交的通知配置覆盖值。
+
+    Returns:
+        规范化后的 JSON 对象，只保留显式设置的字段。
+
+    Raises:
+        BotDeclarationError: 配置不合法。
+    """
+    if raw in (None, {}):
+        return {}
+    if not isinstance(raw, dict):
+        raise BotDeclarationError("notification 必须是对象")
+    try:
+        parsed = _Notification.model_validate(raw)
+    except ValidationError as exc:
+        raise BotDeclarationError(str(exc)) from exc
+    return parsed.model_dump(mode="json", exclude_none=True, exclude_unset=True)
 
 
 def declaration_revision(declaration: dict[str, Any]) -> str:
