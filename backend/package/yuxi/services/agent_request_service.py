@@ -34,6 +34,7 @@ from yuxi.services.agent_request_queue_service import (
     validate_queue_policy,
 )
 from yuxi.services.agent_run_service import create_agent_run_input_message, enqueue_agent_run, resolve_agent_run_config
+from yuxi.services.conversation_service import ensure_conversation_writable
 from yuxi.services.input_message_service import AgentRunInputMessage
 from yuxi.services.project_service import create_implicit_project
 from yuxi.services.workdir_service import WorkdirBinding, resolve_conversation_workdir_binding
@@ -148,6 +149,7 @@ async def submit_agent_request(
         project = await ProjectRepository(db).get_for_user(conversation.project_id, str(current_user.uid))
         if project is None or project.status != "active":
             raise HTTPException(status_code=404, detail="Project 不存在或不可访问")
+        ensure_conversation_writable(conversation)
         return await request_view(repo=AgentRunRequestRepository(db), request=existing_request)
 
     try:
@@ -192,6 +194,7 @@ async def submit_agent_request(
             conversation = await conversation_repo.get_conversation_by_thread_id(request_input.thread_id)
             if not conversation:
                 raise
+    ensure_conversation_writable(conversation)
 
     request_metadata = dict(request_input.request_metadata or {})
     request_metadata["channel"] = origin.channel
@@ -276,6 +279,7 @@ async def _persist_request(
         thread_id=thread_id,
         lock=True,
     )
+    ensure_conversation_writable(conversation)
     if workdir_binding is None:
         workdir_binding = await resolve_conversation_workdir_binding(
             conversation=conversation,

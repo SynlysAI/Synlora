@@ -103,6 +103,39 @@ def test_validate_schedule_normalizes_and_rejects():
         assert excinfo.value.code == "bot_automation_invalid"
 
 
+@pytest.mark.asyncio
+async def test_list_team_options_returns_only_display_fields(monkeypatch):
+    class FakeDepartmentRepository:
+        def __init__(self, db):
+            assert db == "db"
+
+        async def list_name_options(self, *, limit):
+            assert limit == 200
+            return [(2, "生命科学学院"), (3, "化学学院")]
+
+    class FakeUserRepository:
+        def __init__(self, db):
+            assert db == "db"
+
+        async def list_member_options(self, *, limit):
+            assert limit == 500
+            return [("u1", "成员一", 2), ("u2", "成员二", None)]
+
+    monkeypatch.setattr(bot_service, "DepartmentRepository", FakeDepartmentRepository)
+    monkeypatch.setattr(bot_service, "UserRepository", FakeUserRepository)
+
+    assert await bot_service.list_team_options("db") == {
+        "departments": [
+            {"id": 2, "name": "生命科学学院"},
+            {"id": 3, "name": "化学学院"},
+        ],
+        "users": [
+            {"uid": "u1", "name": "成员一", "department_id": 2},
+            {"uid": "u2", "name": "成员二", "department_id": None},
+        ],
+    }
+
+
 def test_next_run_at_for_each_cadence():
     after = datetime(2026, 12, 25, 1, 30)  # UTC 周五 01:30
 
@@ -149,9 +182,7 @@ def test_validate_params_against_schema():
         "mode": "fast",
     }
     assert bot_service.validate_params(schema, {}) == {"lookback_days": 7}
-    assert bot_service.validate_params(schema, {"lookback_days": 99}) == {
-        "lookback_days": 30
-    }
+    assert bot_service.validate_params(schema, {"lookback_days": 99}) == {"lookback_days": 30}
     assert bot_service.validate_params(None, {}) == {}
     for invalid in (
         {"lookback_days": "3"},

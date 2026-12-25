@@ -183,25 +183,14 @@
               </div>
 
               <div
-                v-if="botDispatchNotice"
-                class="bot-dispatch-notice"
+                v-if="currentThreadArchived"
+                class="archived-thread-notice"
                 role="status"
                 aria-live="polite"
               >
-                <span>已交给 {{ botDispatchNotice.name }}，事项已创建</span>
-                <button
-                  type="button"
-                  @click="openBotItem(botDispatchNotice.instanceId, botDispatchNotice.itemId)"
-                >
-                  查看事项
-                </button>
-                <button
-                  type="button"
-                  class="bot-dispatch-close"
-                  aria-label="关闭 Bot 派发提示"
-                  @click="botDispatchNotice = null"
-                >
-                  <span aria-hidden="true">×</span>
+                旧智能体会话已归档，只读查看；新对话固定使用主助手。
+                <button type="button" @click="startNewConversationFromArchived">
+                  新建对话
                 </button>
               </div>
 
@@ -223,7 +212,7 @@
                   <button
                     type="button"
                     class="queued-request-continue"
-                    :disabled="currentThreadState?.continueQueueInFlight"
+                    :disabled="currentThreadArchived || currentThreadState?.continueQueueInFlight"
                     @click="handleContinueQueue"
                   >
                     <Play :size="14" fill="currentColor" />
@@ -302,7 +291,7 @@
                     ref="agentInputAreaRef"
                     v-model="userInput"
                     :is-loading="shouldShowStopButton"
-                    :disabled="!currentAgent || currentToolApprovalVisible"
+                    :disabled="!currentAgent || currentToolApprovalVisible || currentThreadArchived"
                     :send-button-disabled="isSendButtonDisabled"
                     :mention="botMentionConfig"
                     :thread-id="currentChatId"
@@ -324,6 +313,7 @@
                     <template #actions-left-extra>
                       <ToolApprovalModeSelector
                         upward
+                        :disabled="currentThreadArchived"
                         :model-value="currentToolApprovalMode"
                         @update:model-value="handleToolApprovalModeSelect"
                       />
@@ -380,7 +370,13 @@
               />
 
               <div class="bottom-actions" v-if="conversations.length > 0">
-                <p class="note">当前智能体：{{ currentThreadAgentName }}；请注意辨别内容的可靠性</p>
+                <p class="note">
+                  {{
+                    currentThreadArchived
+                      ? `归档会话：${currentThreadAgentName}（只读）`
+                      : `当前智能体：${currentThreadAgentName}；请注意辨别内容的可靠性`
+                  }}
+                </p>
               </div>
             </div>
           </div>
@@ -959,7 +955,7 @@ import {
   shouldSuggestContextCompression as isContextCompressionSuggested
 } from '@/utils/contextUsage'
 import { AgentValidator } from '@/utils/agentValidator'
-import { useAgentStore } from '@/stores/agent'
+import { BUILTIN_AGENT_ID, useAgentStore } from '@/stores/agent'
 import { useBotsStore } from '@/stores/bots'
 import { useChatThreadsStore } from '@/stores/chatThreads'
 import { useChatUIStore } from '@/stores/chatUI'
@@ -1001,6 +997,7 @@ import AttachmentTmpUploadModal from '@/components/AttachmentTmpUploadModal.vue'
 import ProjectSelectionSection from '@/components/ProjectSelectionSection.vue'
 import FallbackAvatar from '@/components/common/FallbackAvatar.vue'
 import { enrichTaskToolCalls, parseToolCallArgs } from '@/components/ToolCallingResult/toolRegistry'
+import { markHistoricalBotDraftToolCalls } from '@/utils/botDraftHistory'
 import { getConversationDisplayItems } from '@/utils/messageGrouping'
 import { makeChildThreadId } from '@/utils/subagentThread'
 import { isSubagentLaunchToolName, mergeSubagentRunsForDisplay } from '@/utils/subagentRuns'
@@ -1011,8 +1008,7 @@ import {
 import { AUTO_PROJECT_ID } from '@/utils/projectSelection'
 import { createSingleFlight } from '@/utils/singleFlight'
 import { createThreadForContext } from '@/utils/threadCreation'
-import { botApi } from '@/apis/bot_api'
-import { botDisplayName, botMentionName, parseBotDispatch } from '@/utils/bot_mentions'
+import { botMentionName } from '@/utils/bot_mentions'
 import {
   FILE_TREE_SECTION,
   MESSAGE_DEBUG_SECTION,
@@ -1062,7 +1058,6 @@ const messageDebugEnabled = computed(() => infoStore.debugMode && userStore.isSu
 const { agents, selectedAgentId, agentConfig, configurableItems, availableKnowledgeBases } =
   storeToRefs(agentStore)
 const { instances: botInstances } = storeToRefs(botsStore)
-const botDispatchBusy = ref(false)
 const { threads, currentThreadId, currentThread, threadCreationInFlight } =
   storeToRefs(chatThreadsStore)
 
@@ -1071,7 +1066,6 @@ const { threads, currentThreadId, currentThread, threadCreationInFlight } =
 const threadDraftStore = createThreadDraftStore()
 const threadDraftSession = createThreadDraftSession(threadDraftStore, currentThreadId.value)
 const userInput = ref(threadDraftStore.read(currentThreadId.value || DRAFT_THREAD_ID))
-const botDispatchNotice = ref(null)
 watch(userInput, (text) => threadDraftSession.saveInput(text))
 const agentInputAreaRef = ref(null)
 const planeReferenceEnabled = computed(() =>
@@ -1382,7 +1376,6 @@ const isSameOrChildPanelPath = (path, targetPath) => {
 }
 
 const resetAgentPanelState = () => {
-  botDispatchNotice.value = null
   isFilePanelOpen.value = false
   statePanelOpen.value = false
   panelRatio.value = defaultPanelRatio
@@ -1606,6 +1599,10 @@ const currentToolApprovalMode = computed(() =>
 )
 const handleToolApprovalModeSelect = async (mode) => {
   if (!isToolApprovalMode(mode)) return
+  if (currentThreadArchived.value) {
+    message.warning('旧智能体会话已归档，只读查看')
+    return
+  }
 
   const thread = currentThread.value
   if (!thread) {
@@ -1636,6 +1633,13 @@ const currentThreadAgentName = computed(() => {
   }
   return currentAgentName.value
 })
+
+const isArchivedThread = (thread) => {
+  if (!thread) return false
+  if (thread.archived === true || thread.read_only === true) return true
+  return Boolean(thread.agent_id && thread.agent_id !== BUILTIN_AGENT_ID)
+}
+const currentThreadArchived = computed(() => isArchivedThread(currentThread.value))
 // 检查当前智能体是否支持文件上传
 const supportsFileUpload = computed(() => {
   if (!currentAgent.value) return false
@@ -2158,7 +2162,13 @@ const botMentionConfig = computed(() => ({
     .map((instance) => ({
       instance_id: instance.instance_id,
       name: botMentionName(instance, botInstances.value),
-      description: instance.bot_slug
+      description: [
+        { personal: '个人', team: '团队', workspace: '工作区' }[instance.visibility] ||
+          instance.visibility,
+        instance.automation_state === 'approved' ? '可自动化' : instance.bot_slug
+      ]
+        .filter(Boolean)
+        .join(' · ')
     }))
 }))
 onMounted(() => {
@@ -2598,10 +2608,11 @@ const queuePausedMessage = computed(() =>
     : '上一个任务失败，后续队列已暂停。'
 )
 const shouldShowStopButton = computed(
-  () => isStreaming.value && !String(userInput.value || '').trim()
+  () => !currentThreadArchived.value && isStreaming.value && !String(userInput.value || '').trim()
 )
 const canSubmitSteer = computed(
   () =>
+    !currentThreadArchived.value &&
     isStreaming.value &&
     currentThreadState.value?.activeRunSteerable === true &&
     Boolean(String(userInput.value || '').trim()) &&
@@ -2610,6 +2621,7 @@ const canSubmitSteer = computed(
     !isWaitingForUserAction.value
 )
 const canSteerQueuedRequest = (request) =>
+  !currentThreadArchived.value &&
   isStreaming.value &&
   currentThreadState.value?.activeRunSteerable === true &&
   !hasPendingSteer.value &&
@@ -2617,6 +2629,7 @@ const canSteerQueuedRequest = (request) =>
   request?.queue_policy === 'enqueue' &&
   request?.source === 'chat'
 const canCancelQueuedRequest = (request) =>
+  !currentThreadArchived.value &&
   request?.status !== 'sending' &&
   (request?.queue_policy !== 'steer' ||
     (!isStreaming.value && currentQueueSnapshot.value.status !== 'running'))
@@ -2708,7 +2721,8 @@ const isSendButtonDisabled = computed(() => {
     props.sendDisabled ||
     isWaitingForUserAction.value ||
     (!userInput.value && !isProcessing.value) ||
-    !currentAgent.value
+    !currentAgent.value ||
+    currentThreadArchived.value
   )
 })
 
@@ -3050,15 +3064,19 @@ const fetchThreads = async (agentId = null) => {
 // 创建新线程
 const createThread = async (agentId, title = '新的对话', projectId = '', requestId = '') => {
   if (!agentId) return null
+  const resolvedAgentId = props.singleMode ? agentId : BUILTIN_AGENT_ID
 
   try {
     const thread = await chatThreadsStore.createThread(
-      agentId,
+      resolvedAgentId,
       title,
-      buildThreadMetadata({
-        toolApprovalMode: currentToolApprovalMode.value,
-        modelSpec: currentModelSpec.value
-      }),
+      {
+        ...buildThreadMetadata({
+          toolApprovalMode: currentToolApprovalMode.value,
+          modelSpec: currentModelSpec.value
+        }),
+        ...(!props.singleMode ? { surface: 'main_chat' } : {})
+      },
       {
         requestId,
         projectId: projectId || undefined
@@ -3088,6 +3106,7 @@ const fetchThreadMessages = async ({ agentId, threadId, delay = 0 }) => {
   try {
     const response = await agentApi.getAgentHistory(threadId)
     const history = response.history || []
+    markHistoricalBotDraftToolCalls(history)
     threadMessages.value[threadId] = history
     threadRuns.value[threadId] = response.runs
     chatThreadsStore.upsertThread(response.thread)
@@ -3308,7 +3327,9 @@ const { startRunStream, resumeActiveRunForThread, stopRunStreamSubscription } = 
   streamSmoother,
   onInterruptDetected: ({ threadId }) => {
     restorePendingInterruptForThread(threadId)
-    void resumeQueuedRequests(threadId, resolveAgentSlugForThread(threadId))
+    if (!isArchivedThread(threads.value.find((thread) => thread.id === threadId))) {
+      void resumeQueuedRequests(threadId, resolveAgentSlugForThread(threadId))
+    }
     if (threadId === currentThreadId.value) {
       void chatThreadsStore.markThreadViewed(threadId)
       agentPanelFilesystemRefreshVersion.value += 1
@@ -3318,7 +3339,9 @@ const { startRunStream, resumeActiveRunForThread, stopRunStreamSubscription } = 
     if (approvalState.threadId === threadId || touchedThreadIds.includes(approvalState.threadId)) {
       hideApprovalState()
     }
-    void resumeQueuedRequests(threadId, resolveAgentSlugForThread(threadId))
+    if (!isArchivedThread(threads.value.find((thread) => thread.id === threadId))) {
+      void resumeQueuedRequests(threadId, resolveAgentSlugForThread(threadId))
+    }
     // 仅当终态事件属于当前正在查看的线程时才自动标记已读；后台线程保留 ready 态
     if (runId && threadId === currentThreadId.value) {
       void chatThreadsStore.markThreadViewed(threadId)
@@ -3343,6 +3366,10 @@ const { stopAllRequestStreams, cancelRequest, resumeQueuedRequests, continueQueu
 const handleCancelQueuedRequest = async (requestId) => {
   const threadId = currentChatId.value
   if (!threadId || !requestId || cancellingRequestIds.has(requestId)) return
+  if (currentThreadArchived.value) {
+    message.warning('旧智能体会话已归档，只读查看')
+    return
+  }
 
   cancellingRequestIds.add(requestId)
   const cancelled = await cancelRequest(threadId, requestId)
@@ -3357,6 +3384,10 @@ const handleSteerQueuedRequest = async (requestId) => {
   const threadId = currentChatId.value
   const agentSlug = resolveAgentSlugForThread(threadId)
   if (!threadId || !agentSlug || !requestId || steeringRequestIds.has(requestId)) return
+  if (currentThreadArchived.value) {
+    message.warning('旧智能体会话已归档，只读查看')
+    return
+  }
 
   steeringRequestIds.add(requestId)
   const steered = await steerRequest(threadId, agentSlug, requestId)
@@ -3370,6 +3401,10 @@ const handleContinueQueue = async () => {
   const threadId = currentChatId.value
   const agentSlug = resolveAgentSlugForThread(threadId)
   if (!threadId || !agentSlug || currentThreadState.value?.continueQueueInFlight) return
+  if (currentThreadArchived.value) {
+    message.warning('旧智能体会话已归档，只读查看')
+    return
+  }
 
   if (await continueQueue(threadId, agentSlug)) {
     message.success('队列已继续')
@@ -3379,7 +3414,7 @@ const handleContinueQueue = async () => {
 const resumeCurrentRunForVisiblePage = async () => {
   if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return
   const threadId = currentChatId.value
-  if (!threadId) return
+  if (!threadId || currentThreadArchived.value) return
 
   try {
     await resumeActiveRunForThread(threadId)
@@ -3436,14 +3471,6 @@ const selectChat = async (chatId) => {
       // 先更新当前线程，确保底部智能体名称与选中项即时同步。
       setCurrentThreadId(chatId)
 
-      if (
-        !props.singleMode &&
-        targetChat?.agent_id &&
-        targetChat.agent_id !== currentAgentId.value
-      ) {
-        await agentStore.selectAgent(targetChat.agent_id)
-      }
-
       syncThreadConfigSnapshot(chatId)
     })
   } catch (error) {
@@ -3467,11 +3494,25 @@ const selectChat = async (chatId) => {
   // await fetchAgentState(targetAgentId, chatId)
   await handleAgentStateRefresh(chatId)
   syncThreadConfigSnapshot(chatId, { overwrite: false })
-  await resumeActiveRunForThread(chatId)
-  await resumeQueuedRequests(chatId, resolveAgentSlugForThread(chatId))
-  restorePendingInterruptForThread(chatId)
+  if (!isArchivedThread(targetChat)) {
+    await resumeActiveRunForThread(chatId)
+    await resumeQueuedRequests(chatId, resolveAgentSlugForThread(chatId))
+    restorePendingInterruptForThread(chatId)
+  }
   await scrollController.scrollToBottomStaticForce()
   return true
+}
+
+const startNewConversationFromArchived = async () => {
+  const previousThreadId = currentThreadId.value
+  if (previousThreadId) {
+    stopThreadStream(previousThreadId)
+    stopRunStreamSubscription(previousThreadId)
+    stopAllRequestStreams(previousThreadId)
+  }
+  resetAgentPanelState()
+  setCurrentThreadId(null)
+  await router.replace({ name: 'AgentComp' })
 }
 
 const selectThreadFromRoute = async (threadId) => {
@@ -3505,61 +3546,21 @@ const selectThreadFromRoute = async (threadId) => {
   return true
 }
 
-const openBotItem = (instanceId, itemId) => {
-  router.push({
-    path: `/bots/${instanceId}`,
-    ...(itemId ? { query: { item: itemId } } : {})
-  })
-}
-
 const handleSendMessage = async ({ images = [], queuePolicy = 'enqueue' } = {}) => {
   const text = userInput.value.trim()
   const imageContents = images.map((item) => item.imageContent).filter(Boolean)
+  if (currentThreadArchived.value) {
+    message.warning('旧智能体会话已归档，只读查看；请新建对话再发送')
+    return
+  }
   if (
     (!text && !imageContents.length) ||
     !currentAgent.value ||
     sendCooldownActive.value ||
     props.sendDisabled ||
-    isWaitingForUserAction.value ||
-    botDispatchBusy.value
+    isWaitingForUserAction.value
   )
     return
-
-  const botDispatch = parseBotDispatch(text, botInstances.value)
-  if (botDispatch) {
-    if (imageContents.length) {
-      message.warning('派发给常驻 Bot 时不支持同时发送图片')
-      return
-    }
-    if (!botDispatch.intent) {
-      message.warning(`请告诉 ${botDisplayName(botDispatch.instance)} 要做什么`)
-      return
-    }
-    if (botDispatch.instance.status !== 'ACTIVE') {
-      message.error(`${botDisplayName(botDispatch.instance)} 当前不可派发`)
-      return
-    }
-    botDispatchBusy.value = true
-    try {
-      const item = await botApi.dispatch(
-        botDispatch.instance.instance_id,
-        botDispatch.intent
-      )
-      if (userInput.value.trim() === text) userInput.value = ''
-      botDispatchNotice.value = {
-        instanceId: botDispatch.instance.instance_id,
-        name: botDisplayName(botDispatch.instance),
-        itemId: item?.item_id || ''
-      }
-      void botsStore.refreshCounts().catch(() => undefined)
-      message.success(`已交给 ${botDisplayName(botDispatch.instance)}，可在左侧常驻 Bot 查看`)
-    } catch (error) {
-      message.error(error?.message || '派发失败，请重试')
-    } finally {
-      botDispatchBusy.value = false
-    }
-    return
-  }
 
   // 发送后进入短暂冷却，防止连续触发停止
   startSendCooldown()
@@ -3653,7 +3654,8 @@ const handleSendMessage = async ({ images = [], queuePolicy = 'enqueue' } = {}) 
       thread_id: threadId,
       meta: {
         request_id: requestId,
-        attachment_file_ids: pendingAttachmentFileIds
+        attachment_file_ids: pendingAttachmentFileIds,
+        ...(!props.singleMode ? { surface: 'main_chat' } : {})
       },
       image_content: imageContents.length ? imageContents : null,
       model_spec: modelSpec,
@@ -3748,6 +3750,7 @@ const handleContextCompression = async () => {
   const threadId = currentChatId.value
   const threadState = getThreadState(threadId)
   if (
+    currentThreadArchived.value ||
     !threadId ||
     !threadState ||
     isContextCompressionPending.value ||
@@ -3773,6 +3776,10 @@ const handleContextCompression = async () => {
 
 // 发送或中断
 const handleSendOrStop = async (payload) => {
+  if (currentThreadArchived.value) {
+    message.warning('旧智能体会话已归档，只读查看')
+    return
+  }
   if (sendCooldownActive.value) {
     return
   }
@@ -3800,6 +3807,11 @@ const handleSendOrStop = async (payload) => {
 const handleApprovalWithStream = async (answer) => {
   const threadId = approvalState.threadId
   const interruptedRunId = approvalState.interruptedRunId
+  if (currentThreadArchived.value) {
+    message.warning('旧智能体会话已归档，不能继续回答')
+    hideApprovalState()
+    return
+  }
   if (!threadId) {
     message.error('无效的提问请求')
     approvalState.showModal = false
@@ -3832,7 +3844,10 @@ const handleApprovalWithStream = async (answer) => {
       query: null,
       agent_slug: currentAgentId.value,
       thread_id: threadId,
-      meta: { request_id: requestId },
+      meta: {
+        request_id: requestId,
+        ...(!props.singleMode ? { surface: 'main_chat' } : {})
+      },
       resume: answer,
       created_by_run_id: interruptedRunId
     })
@@ -4689,6 +4704,34 @@ watch(currentChatId, (threadId, oldThreadId) => {
 
       .bot-dispatch-close:hover {
         text-decoration: none;
+      }
+    }
+
+    .archived-thread-notice {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 8px;
+      padding: 8px 10px;
+      border: 1px solid var(--color-warning-100);
+      border-radius: 8px;
+      background: var(--color-warning-50);
+      color: var(--color-warning-700);
+      font-size: 12px;
+
+      button {
+        flex: 0 0 auto;
+        padding: 0;
+        border: 0;
+        background: transparent;
+        color: var(--main-color);
+        font: inherit;
+        cursor: pointer;
+      }
+
+      button:hover {
+        text-decoration: underline;
       }
     }
 

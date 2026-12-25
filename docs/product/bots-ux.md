@@ -2,7 +2,7 @@
 
 | 项目 | 内容 |
 | --- | --- |
-| 文档状态 | M0 草案（2026-12-25），待确认；原型已出，走查结果见第 7 节 |
+| 文档状态 | M3 已实现（2026-12-25）；原型走查结果见第 7 节，实现结果见第 9 节 |
 | 日期 | 2026-12-25 |
 | 对应决策 | [常驻 Bot：主会话加常驻 Bot，账本在 Synlora](../develop-guides/decisions/proposed/2026-12-25-resident-bots.md) |
 | 上游契约 | Plane 仓库的 [Bot 声明与目录 v2](https://github.com/SynlysAI/plane/blob/main/docs/contracts/agent-integration/bot-manifest.v2.md) 与 [Bot 协议 v1](https://github.com/SynlysAI/plane/blob/main/docs/contracts/agent-integration/bot-protocol.v1.md)（合入 main 后链接生效） |
@@ -71,7 +71,7 @@ Synlora 侧要回答：常驻 Bot 在侧栏怎么被看见、怎么进入它的�
 7. Bot 需要你时不打断对话，只在 Bot 区与 Bot 首页提示。
 8. 创建走草稿卡：先试跑一小块，再给草稿；点「创建」才落库；草稿不落库，刷新即消失；名称冲突与未批准在卡内说明。
 9. 设置是精简表单加「高级」折叠；无人值守未批准时自动化入口置灰并说明原因。
-10. 头像只表达身份：8 个内置头像按分类选，选中态用外圈描边；上传限 PNG、SVG、JPG，≤1 MB，正方形裁切。
+10. 头像只表达身份：24 个内置头像（每类 4 个）按分类选，选中态用外圈描边；上传限 PNG、SVG、JPG，≤1 MB，正方形裁切。
 11. 未绑定 Plane 的用户只看到自己的纯 Synlora 实例，没有工作区徽标，也没有收件箱。
 12. 错误不悄悄换人：目录不可用给重试，实例失效停跑并给「重新选择」，授权失败与并发已满都不排队、不假装成功。
 
@@ -117,3 +117,16 @@ Synlora 侧要回答：常驻 Bot 在侧栏怎么被看见、怎么进入它的�
 ## 8. 与设计规范的关系
 
 本文遵循[产品体验与界面设计规范](../develop-guides/design.md)：先定用户目标与信息层级，再复用现有 token 与组件模式；功能优先、一致优先、轻量优先。原型内联 `base.css` 与 `base.dark.css` 的令牌，实现时不得硬编码色值。原型与本文不进入 VitePress 导航，与现有 `agent-market-prototype.md` 的做法一致。
+
+## 9. M3 实现结果
+
+| 项目 | 内容 |
+| --- | --- |
+| 侧栏 Bot 区 | 按待你处理优先排序，底部「模板库」「新建 Bot」 |
+| Bot 首页 | 五页签：事项（建议/计划/已关闭）、自动化、记忆（修订/diff/撤销）、运行、设置（可见性/谁能问、审批、记忆、配额、通知、高级） |
+| 模板库 | 替换市场；卡片带头像、职责、能力与可自动化徽标；个人/团队启用 |
+| 对话式创建 | 主助手调用 `bot_draft` 生成草稿卡；可改名、职责、头像、可见性与记忆；确认后才创建 |
+| 头像 | 24 个内置头像（每类 4 个）+ 上传（PNG/SVG/JPG，≤1 MB，正方形裁切） |
+| 主对话 | 固定主助手，没有智能体下拉；`@Bot` 只插入派发标记；旧智能体会话只读归档 |
+
+验证记录见 Plane 仓库的 `docs/verification/resident-bots-m3-20261225/` 与 `docs/verification/resident-bots-m3-92-20261225/`。

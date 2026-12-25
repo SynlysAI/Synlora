@@ -37,6 +37,12 @@ async def _skip_reason(db, *, instance: BotInstance, automation: BotAutomation, 
     repo = BotRepository(db)
     if instance.status != "ACTIVE":
         return "instance_inactive"
+    try:
+        _agent, _published, state = await bot_service.resolve_bot(db, bot_slug=instance.bot_slug)
+    except BotError:
+        return "bot_not_found"
+    if state != "approved":
+        return "automation_not_approved"
     if automation.kind == "LOOK_AROUND" and not instance.look_around_enabled:
         return "look_around_disabled"
     if automation.kind == "MEMORY_UPKEEP" and not instance.memory_upkeep_enabled:
@@ -166,6 +172,8 @@ async def _execute_call(db, call: BotOutboxCall) -> None:
         user = await db.scalar(select(User).where(User.uid == str(payload.get("uid") or ""), User.is_deleted == 0))
         if instance is None or user is None or not workspace_id:
             return
+        if str(instance.plane_workspace_id or "") != workspace_id or instance.status == "INVALID":
+            return
         await plane_bot_client.bind_instance(
             db,
             user=user,
@@ -175,6 +183,25 @@ async def _execute_call(db, call: BotOutboxCall) -> None:
         if instance.status == "PENDING_BINDING":
             instance.status = "ACTIVE"
             instance.updated_at = utc_now_naive()
+        return
+    if call.kind == "revoke_binding":
+        user = await db.scalar(select(User).where(User.uid == str(payload.get("uid") or ""), User.is_deleted == 0))
+        bind_payload = payload.get("bind_payload")
+        if user is None or not workspace_id or not isinstance(bind_payload, dict):
+            return
+        instance = await BotRepository(db).get_instance(str(payload.get("instance_id") or ""))
+        if (
+            instance is not None
+            and instance.status != "INVALID"
+            and str(instance.plane_workspace_id or "") == workspace_id
+        ):
+            return
+        await plane_bot_client.bind_instance(
+            db,
+            user=user,
+            workspace_id=workspace_id,
+            payload=bind_payload,
+        )
         return
     if call.kind == "settle":
         user = await db.scalar(select(User).where(User.uid == str(payload.get("uid") or ""), User.is_deleted == 0))
@@ -206,10 +233,16 @@ async def _execute_call(db, call: BotOutboxCall) -> None:
 
 async def _fail_call(db, call: BotOutboxCall) -> None:
     """重试耗尽后的收敛：绑定失败把实例标为失效，其余只记录。"""
-    if call.kind != "bind":
+    if call.kind not in {"bind", "revoke_binding"}:
         return
     instance = await BotRepository(db).get_instance(str((call.payload or {}).get("instance_id") or ""))
     if instance is None:
+        return
+    workspace_id = str((call.payload or {}).get("workspace_id") or "")
+    if call.kind == "revoke_binding":
+        if instance.plane_workspace_id and str(instance.plane_workspace_id) != workspace_id:
+            return
+    elif str(instance.plane_workspace_id or "") != workspace_id:
         return
     instance.status = "INVALID"
     instance.invalid_reason = "binding_revoked"
@@ -239,7 +272,7 @@ async def process_outbox_calls(*, limit: int = 20) -> dict[str, int]:
                 call.attempts = int(call.attempts) + 1
                 call.last_error = type(exc).__name__[:255]
                 call.updated_at = utc_now_naive()
-                limit_attempts = BIND_MAX_ATTEMPTS if call.kind == "bind" else OUTBOX_MAX_ATTEMPTS
+                limit_attempts = BIND_MAX_ATTEMPTS if call.kind in {"bind", "revoke_binding"} else OUTBOX_MAX_ATTEMPTS
                 if call.attempts >= limit_attempts:
                     await _fail_call(db, call)
                     await db.delete(call)
@@ -270,13 +303,10 @@ async def process_bot_trigger(db, *, trigger: dict[str, Any]) -> dict[str, Any]:
     matched = await bot_service.match_event_automations(
         db, workspace_id=workspace_id, event_key=event_key, payload=payload
     )
-    repo = BotRepository(db)
     started = skipped = 0
     now = utc_now_naive()
     for instance, automation in matched:
-        if dedup_key and await bot_service.recent_dedup_exists(
-            db, instance_id=str(instance.id), dedup_key=dedup_key
-        ):
+        if dedup_key and await bot_service.recent_dedup_exists(db, instance_id=str(instance.id), dedup_key=dedup_key):
             skipped += 1
             continue
         reason = await _skip_reason(db, instance=instance, automation=automation, now=now)

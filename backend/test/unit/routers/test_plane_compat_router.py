@@ -221,6 +221,21 @@ async def test_delegated_token_provisions_plane_identity_when_unbound(monkeypatc
 
 
 @pytest.mark.asyncio
+async def test_delegated_token_carries_workspace_admin_claim(monkeypatch: pytest.MonkeyPatch):
+    _service_config(monkeypatch)
+
+    async def fake_resolve(_db, *, plane_user_id, display_name, config):
+        return _user(), "5"
+
+    monkeypatch.setattr(router, "resolve_plane_delegated_user", fake_resolve)
+    body = _delegated_body()
+    body.workspace_admin = True
+    result = await router.plane_delegated_token(body, request=FakeRequest(SERVICE_HEADER), db=FakeDb())
+    claims = router.AuthUtils.verify_access_token(result["token"])
+    assert claims["plane_workspace_admin"] is True
+
+
+@pytest.mark.asyncio
 async def test_delegated_token_propagates_provisioning_error(monkeypatch: pytest.MonkeyPatch):
     from yuxi.services.plane_auth_service import PlaneAuthError
 

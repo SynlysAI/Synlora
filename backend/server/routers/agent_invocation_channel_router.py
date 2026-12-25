@@ -13,9 +13,11 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from yuxi.repositories.agent_run_repository import AgentRunRepository
+from yuxi.repositories.conversation_repository import ConversationRepository
 from yuxi.services.agent_run_service import create_resume_run_view
 from yuxi.services.channel_command_service import parse_slash_command
 from yuxi.services.chat_service import get_agent_state_view
+from yuxi.services.conversation_service import ensure_conversation_writable
 from yuxi.services.input_message_service import build_chat_input_message
 from yuxi.services.agent_request_service import RunOrigin, AgentRequestInput, submit_agent_request
 from yuxi.storage.postgres.models_business import User
@@ -167,6 +169,9 @@ async def _approve_latest_run(
     db: AsyncSession,
 ) -> dict:
     """审批当前等待中的工具调用，并优先复用同 request_id 的恢复 run。"""
+    conversation = await ConversationRepository(db).get_conversation_by_thread_id(thread_id)
+    if conversation is not None and conversation.uid == str(current_user.uid):
+        ensure_conversation_writable(conversation)
     run_repo = AgentRunRepository(db)
     existing_run = await run_repo.get_run_by_request_id(request_id)
     latest_run = await run_repo.get_latest_chat_or_resume_run(

@@ -19,6 +19,7 @@ from yuxi.services.agent_request_queue_service import (
     DispatchResult,
     NOT_IMPLEMENTED_QUEUE_POLICIES,
     cancel_queued_request,
+    continue_thread_queue,
     finalize_dispatch,
     steer_queued_request,
     validate_queue_policy,
@@ -29,6 +30,14 @@ from yuxi.storage.postgres.models_business import AgentRunRequest, Base, Message
 from yuxi.utils.datetime_utils import utc_now_naive
 
 pytestmark = [pytest.mark.unit]
+
+
+@pytest.fixture(autouse=True)
+def _main_agent_alias(monkeypatch):
+    """本文件用 ``main`` 作为主助手 slug 的测试别名。"""
+    from yuxi.services import conversation_service
+
+    monkeypatch.setattr(conversation_service, "DEFAULT_AGENT_SLUG", "main")
 
 
 # ── finalize ordering ──
@@ -786,6 +795,43 @@ async def test_cancel_dispatched_raises_409(session):
         await cancel_queued_request(request_id="req-1", current_uid="user-1", db=session)
     assert exc_info.value.status_code == 409
     assert exc_info.value.detail["code"] == "request_already_dispatched"
+
+
+@pytest.mark.asyncio
+async def test_archived_thread_rejects_queue_steer_cancel_and_continue(session):
+    """旧智能体线程只读：队列派发、引导、取消与继续全部返回 409。"""
+    from fastapi import HTTPException
+    from yuxi.repositories.agent_run_request_repository import AgentRunRequestRepository
+    from yuxi.storage.postgres.models_business import Conversation
+
+    await _seed_thread(session)
+    conversation = await session.get(Conversation, 10)
+    conversation.agent_id = "legacy-agent"
+    session.add(Message(id=101, conversation_id=10, role="user", content="legacy"))
+    await session.commit()
+    await AgentRunRequestRepository(session).create(
+        request_id="legacy-request",
+        uid="user-1",
+        agent_slug="legacy-agent",
+        conversation_thread_id="t1",
+        input_message_id=101,
+    )
+    await session.commit()
+
+    for action in (
+        lambda: steer_queued_request(request_id="legacy-request", current_uid="user-1", db=session),
+        lambda: cancel_queued_request(request_id="legacy-request", current_uid="user-1", db=session),
+        lambda: continue_thread_queue(
+            db=session,
+            uid="user-1",
+            agent_slug="legacy-agent",
+            thread_id="t1",
+        ),
+    ):
+        with pytest.raises(HTTPException) as failure:
+            await action()
+        assert failure.value.status_code == 409
+        assert failure.value.detail == "旧智能体会话已归档，只读"
 
 
 # ── idempotency ──

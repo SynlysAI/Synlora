@@ -29,16 +29,32 @@ from yuxi.agents.manifest import _validate_inline_schema
 BOT_SCHEMA_ID = "synlora-bot-manifest.v2"
 MAX_DECLARATION_BYTES = 16 * 1024
 
-# 内置头像集由 Synlora 拥有；M0 定义 8 个 key，完整集合在 M3 补齐。
+# 内置头像集由 Synlora 拥有；每类 4 个，客户端按 key 渲染扁平 SVG。
 BUILTIN_AVATAR_KEYS = (
     "patrol-owl",
     "patrol-hound",
+    "patrol-cat",
+    "patrol-fox",
     "review-fox",
+    "review-owl",
+    "review-badger",
+    "review-magpie",
     "data-octopus",
+    "data-beaver",
+    "data-otter",
+    "data-turtle",
     "research-rabbit",
+    "research-deer",
+    "research-whale",
+    "research-hedgehog",
     "admin-penguin",
+    "admin-elephant",
+    "admin-bear",
+    "admin-goat",
     "general-bot",
     "general-duck",
+    "general-cat",
+    "general-panda",
 )
 BOT_CATEGORIES = ("patrol", "review", "data", "research", "admin", "general")
 BOT_SURFACES = ("dispatch", "automation")

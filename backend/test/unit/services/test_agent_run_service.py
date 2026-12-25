@@ -1901,6 +1901,11 @@ async def test_cancel_agent_run_view_cascades_children(monkeypatch: pytest.Monke
         def __init__(self, db):
             self.db = db
 
+        async def get_run_for_user(self, run_id: str, uid: str):
+            assert run_id == "parent-run"
+            assert uid == "user-1"
+            return SimpleNamespace(conversation_thread_id="thread-1")
+
         async def request_cancel_execution_tree(self, *, run_id: str, uid: str, cascade_descendants: bool):
             assert run_id == "parent-run"
             assert uid == "user-1"
@@ -1908,10 +1913,20 @@ async def test_cancel_agent_run_view_cascades_children(monkeypatch: pytest.Monke
             requested.extend(["parent-run", *(child.id for child in child_runs)])
             return parent_run, list(requested)
 
+    class ConversationRepo:
+        def __init__(self, db):
+            self.db = db
+
+        async def get_conversation_by_thread_id(self, thread_id: str):
+            from yuxi.repositories.agent_repository import DEFAULT_AGENT_SLUG
+
+            return SimpleNamespace(agent_id=DEFAULT_AGENT_SLUG, thread_id=thread_id)
+
     async def fake_publish_cancel_signals(run_ids: list[str]):
         signals.append((run_ids, db.committed))
 
     monkeypatch.setattr(agent_run_service, "AgentRunRepository", RunRepo)
+    monkeypatch.setattr(agent_run_service, "ConversationRepository", ConversationRepo)
     monkeypatch.setattr(agent_run_service, "publish_cancel_signals", fake_publish_cancel_signals)
     db = Db()
 
@@ -1924,6 +1939,33 @@ async def test_cancel_agent_run_view_cascades_children(monkeypatch: pytest.Monke
     assert result["run"]["id"] == "parent-run"
     assert requested == ["parent-run", "child-1", "child-2"]
     assert signals == [(["parent-run", "child-1", "child-2"], True)]
+
+
+@pytest.mark.asyncio
+async def test_cancel_agent_run_view_rejects_archived_thread(monkeypatch: pytest.MonkeyPatch):
+    class RunRepo:
+        def __init__(self, db):
+            self.db = db
+
+        async def get_run_for_user(self, run_id: str, uid: str):
+            return SimpleNamespace(conversation_thread_id="thread-legacy")
+
+        async def request_cancel_execution_tree(self, **_kwargs):
+            raise AssertionError("归档线程不应进入取消流程")
+
+    class ConversationRepo:
+        def __init__(self, db):
+            self.db = db
+
+        async def get_conversation_by_thread_id(self, thread_id: str):
+            return SimpleNamespace(agent_id="legacy-agent", thread_id=thread_id)
+
+    monkeypatch.setattr(agent_run_service, "AgentRunRepository", RunRepo)
+    monkeypatch.setattr(agent_run_service, "ConversationRepository", ConversationRepo)
+    with pytest.raises(agent_run_service.HTTPException) as failure:
+        await agent_run_service.cancel_agent_run_view(run_id="run-legacy", current_uid="user-1", db=object())
+    assert failure.value.status_code == 409
+    assert failure.value.detail == "旧智能体会话已归档，只读"
 
 
 @pytest.mark.asyncio
@@ -2018,17 +2060,13 @@ async def test_resolve_agent_run_model_spec_rejects_other_users_private_model(
     )
 
     with pytest.raises(agent_run_service.HTTPException) as exc:
-        await agent_run_service.resolve_agent_run_model_spec(
-            "u-user-a-model:private-chat", None, uid="user-b"
-        )
+        await agent_run_service.resolve_agent_run_model_spec("u-user-a-model:private-chat", None, uid="user-b")
 
     assert exc.value.status_code == 422
     assert exc.value.detail["code"] == "model_not_accessible"
 
     assert (
-        await agent_run_service.resolve_agent_run_model_spec(
-            "u-user-a-model:private-chat", None, uid="user-a"
-        )
+        await agent_run_service.resolve_agent_run_model_spec("u-user-a-model:private-chat", None, uid="user-a")
         == "u-user-a-model:private-chat"
     )
 

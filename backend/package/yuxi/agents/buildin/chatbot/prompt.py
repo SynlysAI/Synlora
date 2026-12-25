@@ -64,6 +64,16 @@ def _bot_unattended_rules(kind: str) -> str:
     )
 
 
+def _bot_create_rules() -> str:
+    """主会话创建常驻 Bot 的边界：先出草稿卡，用户确认后才落库。"""
+    return (
+        "# Bot Creation Rules\n"
+        "- 当用户想创建一个常驻 Bot 时，先调用 bot_draft 生成草稿卡；不要直接声称已经创建。\n"
+        "- 草稿卡会展示名称、头像、职责、能力档位、可见性与试跑结果；用户确认后才落库。\n"
+        "- 用户要修改名称、职责或可见性时，在说明中给出建议，不要自行创建或启用实例。"
+    )
+
+
 def build_prompt_with_context(context):
     current_date = f"当前日期：{shanghai_now().strftime('%Y-%m-%d')}"
     plane_runtime = getattr(context, "plane_runtime", None)
@@ -115,6 +125,11 @@ def build_prompt_with_context(context):
         system_prompt = f"{system_prompt}\n\n{REFERENCE_RULES}"
     if bot_runtime:
         system_prompt = f"{system_prompt}\n\n{_bot_dispatch_rules()}"
+    else:
+        from yuxi.services.bot_config import bots_enabled
+
+        if bots_enabled():
+            system_prompt = f"{system_prompt}\n\n{_bot_create_rules()}"
     return system_prompt.strip()
 
 

@@ -41,6 +41,11 @@ Available bots:
 
 {available_bots}"""
 
+BOT_DRAFT_ONLY_SYSTEM_PROMPT = """## 常驻 Bot
+
+当前还没有可派发的 Bot。用户需要创建 Bot 时，调用 `bot_draft` 生成草稿，
+等待用户确认后再由界面创建；不要直接写数据库，也不要通过 shell、curl 或 HTTP API 绕过创建流程。"""
+
 _TOOL_INPUT_SCHEMAS: dict[str, type] = {}
 
 
@@ -118,9 +123,11 @@ async def resolve_dispatchable_instances(*, uid: str, plane_runtime: dict[str, A
     return rows
 
 
-async def create_bot_task_middleware(parent_context) -> "BotTaskMiddleware | None":
-    """主会话运行开始时解析可派发实例；Bot 运行自身不挂派发工具。"""
+async def create_bot_task_middleware(parent_context) -> BotTaskMiddleware | None:
+    """主会话运行开始时解析可派发实例；没有实例时仍挂创建草稿工具。"""
     if getattr(parent_context, "bot_runtime", None):
+        return None
+    if not bots_enabled():
         return None
     uid = str(getattr(parent_context, "uid", "") or "").strip()
     if not uid:
@@ -129,8 +136,6 @@ async def create_bot_task_middleware(parent_context) -> "BotTaskMiddleware | Non
         uid=uid,
         plane_runtime=getattr(parent_context, "plane_runtime", None),
     )
-    if not instances:
-        return None
     return BotTaskMiddleware(parent_context=parent_context, instances=instances)
 
 
@@ -146,7 +151,9 @@ class BotTaskMiddleware(AgentMiddleware[Any, ContextT, ResponseT]):
             f"（{item.get('bot_slug')}，{item.get('visibility')}）"
             for item in instances
         )
-        self.system_prompt = BOT_TASK_SYSTEM_PROMPT.format(available_bots=available)
+        self.system_prompt = (
+            BOT_TASK_SYSTEM_PROMPT.format(available_bots=available) if instances else BOT_DRAFT_ONLY_SYSTEM_PROMPT
+        )
         self.tools = self._build_tools()
 
     def wrap_model_call(
@@ -225,7 +232,7 @@ class BotTaskMiddleware(AgentMiddleware[Any, ContextT, ResponseT]):
                     if user is None:
                         return {"status": "error", "code": "bot_forbidden", "message": "运行身份不存在"}
                     try:
-                        item, _run = await bot_service.get_item_for_run(db, run_id)
+                        item, _run = await bot_service.get_item_for_run(db, user=user, run_id=run_id)
                         await bot_service.project_item(db, item=item)
                         snapshot = {
                             "status": "ok",
@@ -239,7 +246,11 @@ class BotTaskMiddleware(AgentMiddleware[Any, ContextT, ResponseT]):
                             "item_url": f"/bots/{item.instance_id}/items/{item.id}",
                         }
                     except Exception as exc:
-                        return {"status": "error", "code": getattr(exc, "code", "bot_run_not_found"), "message": str(exc)}
+                        return {
+                            "status": "error",
+                            "code": getattr(exc, "code", "bot_run_not_found"),
+                            "message": str(exc),
+                        }
                 if snapshot.get("item_status") in ("CLOSED", "NEEDS_YOU", "SUGGESTED"):
                     return snapshot
                 if time.monotonic() >= deadline:
@@ -255,7 +266,7 @@ class BotTaskMiddleware(AgentMiddleware[Any, ContextT, ResponseT]):
                 if user is None:
                     return {"status": "error", "code": "bot_forbidden", "message": "运行身份不存在"}
                 try:
-                    item, run = await bot_service.get_item_for_run(db, run_id)
+                    item, run = await bot_service.get_item_for_run(db, user=user, run_id=run_id)
                     await bot_service.project_item(db, item=item)
                     events = await BotRepository(db).list_item_events(str(item.id), limit=5)
                 except Exception as exc:
@@ -266,9 +277,7 @@ class BotTaskMiddleware(AgentMiddleware[Any, ContextT, ResponseT]):
                     "run_status": str(run.status),
                     "item_id": str(item.id),
                     "item_status": item.status,
-                    "recent_events": [
-                        {"type": event.type, "payload": event.payload} for event in events
-                    ],
+                    "recent_events": [{"type": event.type, "payload": event.payload} for event in events],
                 }
 
         async def abot_cancel(
@@ -299,6 +308,8 @@ class BotTaskMiddleware(AgentMiddleware[Any, ContextT, ResponseT]):
             surfaces: Annotated[list[str] | None, "入口：dispatch 与 automation 的子集。"] = None,
             requires_tools: Annotated[list[str] | None, "工具档位列表。"] = None,
             memory_enabled: Annotated[bool | None, "是否使用实例级记忆。"] = None,
+            visibility: Annotated[str | None, "可见性：personal、team 或 workspace；默认 personal。"] = None,
+            template_slug: Annotated[str | None, "可选：从模板库的哪个模板派生。"] = None,
         ) -> dict:
             from yuxi.services import bot_draft_service
 
@@ -307,6 +318,7 @@ class BotTaskMiddleware(AgentMiddleware[Any, ContextT, ResponseT]):
                 if user is None:
                     return {"status": "error", "code": "bot_forbidden", "message": "运行身份不存在"}
                 try:
+                    capabilities = {"requires_tools": requires_tools} if requires_tools else None
                     draft = await bot_draft_service.create_draft(
                         user=user,
                         payload={
@@ -314,38 +326,52 @@ class BotTaskMiddleware(AgentMiddleware[Any, ContextT, ResponseT]):
                             "purpose": purpose,
                             "category": category,
                             "surfaces": surfaces or ["dispatch"],
-                            "capabilities": {"requires_tools": requires_tools or ["research.read"]},
+                            **({"capabilities": capabilities} if capabilities else {}),
                             "memory_enabled": memory_enabled,
+                            **({"visibility": visibility} if visibility else {}),
+                            **({"template_slug": template_slug} if template_slug else {}),
                         },
+                        db=db,
                     )
                 except Exception as exc:
-                    return {"status": "error", "code": getattr(exc, "code", "bot_manifest_invalid"), "message": str(exc)}
+                    return {
+                        "status": "error",
+                        "code": getattr(exc, "code", "bot_manifest_invalid"),
+                        "message": str(exc),
+                    }
                 return {"status": "ok", "draft": draft}
 
-        return [
-            _async_only_tool(
-                name="bot_start",
-                coroutine=abot_start,
-                description="把一件需要独立完成或长期跟进的任务派发给常驻 Bot，立即返回 item_id 与 run_id。",
-            ),
-            _async_only_tool(
-                name="bot_await",
-                coroutine=abot_await,
-                description="等待一次 Bot 运行结束或等待决策，返回摘要与事项深链。",
-            ),
-            _async_only_tool(
-                name="bot_status",
-                coroutine=abot_status,
-                description="查询一次 Bot 运行的当前状态与最近事项事件。",
-            ),
-            _async_only_tool(
-                name="bot_cancel",
-                coroutine=abot_cancel,
-                description="取消一次 Bot 运行。",
-            ),
+        tools: list[StructuredTool] = []
+        if self.instances:
+            tools.extend(
+                [
+                    _async_only_tool(
+                        name="bot_start",
+                        coroutine=abot_start,
+                        description="把一件需要独立完成或长期跟进的任务派发给常驻 Bot，立即返回 item_id 与 run_id。",
+                    ),
+                    _async_only_tool(
+                        name="bot_await",
+                        coroutine=abot_await,
+                        description="等待一次 Bot 运行结束或等待决策，返回摘要与事项深链。",
+                    ),
+                    _async_only_tool(
+                        name="bot_status",
+                        coroutine=abot_status,
+                        description="查询一次 Bot 运行的当前状态与最近事项事件。",
+                    ),
+                    _async_only_tool(
+                        name="bot_cancel",
+                        coroutine=abot_cancel,
+                        description="取消一次 Bot 运行。",
+                    ),
+                ]
+            )
+        tools.append(
             _async_only_tool(
                 name="bot_draft",
                 coroutine=abot_draft,
                 description="生成常驻 Bot 的创建草稿（不落库），供用户确认后再创建。",
-            ),
-        ]
+            )
+        )
+        return tools

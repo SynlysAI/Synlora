@@ -1,0 +1,184 @@
+"""Synlora 原生 Bot 路由的授权边界与记忆总开关。"""
+
+from __future__ import annotations
+
+import importlib
+import uuid
+from types import SimpleNamespace
+
+import pytest
+from yuxi.services import bot_memory_service, bot_service
+from yuxi.services.bot_errors import BotError
+
+pytestmark = pytest.mark.unit
+
+
+def _router():
+    return importlib.import_module("server.routers.bot_router")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"bot_slug": "bot", "visibility": "workspace"},
+        {"bot_slug": "bot", "plane_workspace": {"workspace_id": str(uuid.uuid4())}},
+        {"bot_slug": "bot", "ask_scope": "users"},
+        {"bot_slug": "bot", "ask_user_ids": [str(uuid.uuid4())]},
+    ],
+)
+async def test_native_create_rejects_delegated_workspace_fields(payload):
+    """原生创建接口不能写入 Plane 托管的工作区绑定与提问范围。"""
+    router = _router()
+    with pytest.raises(BotError) as failure:
+        await router.create_bot(
+            payload=payload,
+            user=SimpleNamespace(uid="user-1", role="user"),
+            db=object(),
+        )
+    assert failure.value.code == "bot_forbidden"
+
+
+@pytest.mark.asyncio
+async def test_native_patch_rejects_workspace_visibility_change(monkeypatch):
+    """已有工作区实例不能经原生接口被改回个人或团队。"""
+    router = _router()
+    instance = SimpleNamespace(visibility="workspace")
+
+    async def fake_get_instance(*_args, **_kwargs):
+        return instance
+
+    monkeypatch.setattr(router.bot_service, "get_instance", fake_get_instance)
+    with pytest.raises(BotError) as failure:
+        await router.patch_bot(
+            instance_id="instance-1",
+            payload={"visibility": "team"},
+            user=SimpleNamespace(uid="user-1", role="user"),
+            db=object(),
+        )
+    assert failure.value.code == "bot_forbidden"
+
+
+@pytest.mark.asyncio
+async def test_native_draft_routes_reject_delegated_binding_fields():
+    """原生草稿生成与确认都不能写工作区绑定或谁能问。"""
+    router = _router()
+    for call in (
+        lambda: router.create_draft(
+            payload={"name": "draft", "purpose": "p", "visibility": "workspace"},
+            user=SimpleNamespace(uid="user-1", role="user"),
+            db=object(),
+        ),
+        lambda: router.apply_draft(
+            draft_id="draft-1",
+            payload={"plane_workspace": {"workspace_id": str(uuid.uuid4()), "workspace_slug": "lab"}},
+            user=SimpleNamespace(uid="user-1", role="user"),
+            db=object(),
+        ),
+    ):
+        with pytest.raises(BotError) as failure:
+            await call()
+        assert failure.value.code == "bot_forbidden"
+
+
+def test_plane_workspace_ask_users_must_be_uuids():
+    """ask_user_ids 必须是 UUID 列表，非法值在写入前拒绝。"""
+    user_id = str(uuid.uuid4())
+    normalized = bot_service._validate_plane_workspace(
+        {
+            "workspace_id": str(uuid.uuid4()),
+            "workspace_slug": "lab",
+            "ask_scope": "users",
+            "ask_user_ids": [user_id],
+        },
+        visibility="workspace",
+    )
+    assert normalized["ask_user_ids"] == [user_id]
+
+    with pytest.raises(BotError) as failure:
+        bot_service._validate_plane_workspace(
+            {
+                "workspace_id": str(uuid.uuid4()),
+                "workspace_slug": "lab",
+                "ask_scope": "users",
+                "ask_user_ids": ["not-a-uuid"],
+            },
+            visibility="workspace",
+        )
+    assert failure.value.code == "bot_invalid_request"
+
+
+@pytest.mark.asyncio
+async def test_memory_write_and_restore_respect_feature_gate(monkeypatch):
+    """Bot 总开关关闭后，记忆写入与撤销也统一返回 bot_disabled。"""
+    monkeypatch.setattr(bot_memory_service, "bots_enabled", lambda: False)
+    instance = SimpleNamespace(id="instance-1", owner_uid="user-1")
+    user = SimpleNamespace(uid="user-1", role="user")
+    with pytest.raises(BotError) as write_failure:
+        await bot_memory_service.write_memory(
+            db=None,
+            instance=instance,
+            user=user,
+            content="记忆",
+            request_id="memory-write-1",
+        )
+    assert write_failure.value.code == "bot_disabled"
+    with pytest.raises(BotError) as restore_failure:
+        await bot_memory_service.restore_memory(
+            db=None,
+            instance=instance,
+            user=user,
+            revision=1,
+            request_id="memory-restore-1",
+        )
+    assert restore_failure.value.code == "bot_disabled"
+
+
+def test_plane_workspace_admin_claim_grants_management_only_for_same_workspace():
+    """委托令牌里的工作区管理员声明只管理同一工作区的实例。"""
+    workspace_id = str(uuid.uuid4())
+    other_workspace = str(uuid.uuid4())
+    admin = SimpleNamespace(uid="plane-admin", role="user", plane_admin_workspace_id=workspace_id)
+    instance = SimpleNamespace(
+        id="instance-1",
+        owner_uid="owner",
+        plane_workspace_id=workspace_id,
+        visibility="workspace",
+        status="ACTIVE",
+    )
+    assert bot_service.can_manage_instance(instance, admin) is True
+    assert bot_memory_service.can_read_memory(instance, admin) is True
+    instance.visibility = "personal"
+    assert bot_service.can_manage_instance(instance, admin) is False
+    assert bot_memory_service.can_read_memory(instance, admin) is False
+    instance.visibility = "workspace"
+    admin.plane_admin_workspace_id = other_workspace
+    assert bot_service.can_manage_instance(instance, admin) is False
+    assert bot_memory_service.can_read_memory(instance, admin) is False
+
+
+def test_compat_user_attaches_plane_workspace_admin_claim(monkeypatch):
+    """只有委托令牌中与当前用户匹配的管理员声明才会附加到请求用户。"""
+    router = importlib.import_module("server.routers.bot_compat_router")
+    user = SimpleNamespace(id=7, uid="plane:p1", role="user")
+    monkeypatch.setattr(
+        router.AuthUtils,
+        "decode_token",
+        lambda _token: {
+            "sub": "7",
+            "plane_delegated": True,
+            "plane_workspace_admin": True,
+            "plane_workspace_id": "ws-1",
+        },
+    )
+    router._apply_plane_admin_claim(user, "Bearer token")
+    assert user.plane_admin_workspace_id == "ws-1"
+
+    unsigned = SimpleNamespace(id=7, uid="plane:p1", role="user")
+    monkeypatch.setattr(
+        router.AuthUtils,
+        "decode_token",
+        lambda _token: {"sub": "8", "plane_delegated": True, "plane_workspace_admin": True},
+    )
+    router._apply_plane_admin_claim(unsigned, "Bearer token")
+    assert not hasattr(unsigned, "plane_admin_workspace_id")

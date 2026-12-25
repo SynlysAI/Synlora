@@ -77,6 +77,19 @@ const router = createRouter({
       ]
     },
     {
+      path: '/bot-templates',
+      name: 'BotTemplates',
+      component: AppLayout,
+      children: [
+        {
+          path: '',
+          name: 'BotTemplatesComp',
+          component: () => import('@/views/BotTemplatesView.vue'),
+          meta: { keepAlive: false, requiresAuth: true }
+        }
+      ]
+    },
+    {
       path: '/dashboard',
       name: 'dashboard',
       component: AppLayout,

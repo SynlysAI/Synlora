@@ -103,3 +103,36 @@ async def test_soft_delete_tombstones_all_api_keys_without_rewriting_history(use
     assert keys[0].revoked_at is not None
     assert keys[1].is_enabled is False
     assert keys[1].revoked_at == previous_revocation
+
+
+async def test_member_options_exclude_deleted_users_and_sensitive_fields(user_session) -> None:
+    session, _user, _keys, _previous_revocation = user_session
+    department = Department(name="Team Options Department")
+    session.add(department)
+    await session.flush()
+    session.add_all(
+        [
+            User(
+                username="active_option",
+                uid="active_option",
+                password_hash="secret",
+                phone_number="13800000009",
+                role="user",
+                department_id=department.id,
+            ),
+            User(
+                username="deleted_option",
+                uid="deleted_option",
+                password_hash="secret",
+                role="user",
+                is_deleted=1,
+            ),
+        ]
+    )
+    await session.commit()
+
+    rows = await UserRepository(session).list_member_options(limit=10)
+
+    assert ("active_option", "active_option", department.id) in rows
+    assert all(uid != "deleted_option" for uid, _name, _department_id in rows)
+    assert all(len(row) == 3 for row in rows)

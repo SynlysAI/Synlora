@@ -15,6 +15,7 @@ from yuxi.repositories.agent_repository import (
     user_can_access_agent,
     user_can_manage_agent,
 )
+from yuxi.repositories.conversation_repository import ConversationRepository
 from yuxi.services.agent_request_queue_service import (
     cancel_queued_request as cancel_queued_request_svc,
     continue_thread_queue,
@@ -25,6 +26,7 @@ from yuxi.services.agent_request_queue_service import (
     stream_request_events,
 )
 from yuxi.services.agent_config_service import prepare_agent_config_write
+from yuxi.services.conversation_service import require_writable_conversation
 from yuxi.services.agent_run_service import (
     cancel_agent_run_view,
     create_resume_run_view,
@@ -447,6 +449,12 @@ async def create_agent_run(
     current_user: User = Depends(get_required_user),
     db: AsyncSession = Depends(get_db),
 ):
+    if payload.thread_id:
+        await require_writable_conversation(
+            ConversationRepository(db),
+            str(payload.thread_id),
+            str(current_user.uid),
+        )
     # resume 路径：恢复已有 LangGraph 状态，跳过 request 入队与派发，直接新建 run。
     if payload.resume is not None:
         if payload.queue_policy != "enqueue":

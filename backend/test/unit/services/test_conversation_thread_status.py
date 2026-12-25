@@ -10,6 +10,7 @@ import pytest
 import pytest_asyncio
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from yuxi.repositories.agent_repository import DEFAULT_AGENT_SLUG
 from yuxi.repositories.conversation_repository import ConversationRepository, UNVIEWED_RUN_MARKER
 from yuxi.services import conversation_service as svc
 from yuxi.storage.postgres.models_business import AgentRun, Base, Conversation, Project
@@ -43,7 +44,7 @@ async def _seed_conversation(db, *, thread_id: str, last_viewed_run_id: str | No
         thread_id=thread_id,
         project_id=project_id,
         uid="user-1",
-        agent_id="main",
+        agent_id=DEFAULT_AGENT_SLUG,
         title=f"conv-{thread_id}",
         status="active",
         extra_metadata={},
@@ -59,7 +60,7 @@ async def _seed_run(db, *, thread_id: str, run_id: str, status: str, run_type: s
         id=run_id,
         conversation_thread_id=thread_id,
         runtime_scope_id=thread_id,
-        agent_slug="main",
+        agent_slug=DEFAULT_AGENT_SLUG,
         uid="user-1",
         status=status,
         request_id=f"req-{run_id}",
@@ -389,3 +390,65 @@ async def test_marker_thread_with_terminal_run_shows_ready_then_done(session):
     await svc.mark_thread_viewed_view(db=session, thread_id="thread-marker", current_uid="user-1")
     after = await svc.list_threads_view(db=session, current_uid="user-1", agent_slug=None, limit=100)
     assert next(item for item in after if item["id"] == "thread-marker")["thread_status"] == "done"
+
+
+async def test_thread_archive_flags_follow_main_assistant(session):
+    """旧智能体线程标记只读归档；主助手线程保持可写。"""
+    legacy = await _seed_conversation(session, thread_id="legacy-thread")
+    legacy.agent_id = "legacy-agent"
+    serialized = await svc._serialize_thread(legacy, thread_status="done", db=session)
+    assert serialized["archived"] is True
+    assert serialized["read_only"] is True
+
+    legacy.agent_id = DEFAULT_AGENT_SLUG
+    await session.flush()
+    serialized = await svc._serialize_thread(legacy, thread_status="done", db=session)
+    assert serialized["archived"] is False
+    assert serialized["read_only"] is False
+
+
+async def test_new_direct_agent_thread_keeps_programmatic_api_writable(session):
+    """M3 后新建的自建智能体线程写服务端活跃标记，不误伤既有 run API。"""
+    conversation = await ConversationRepository(session).add_conversation(
+        uid="user-1",
+        agent_id="programmatic-agent",
+        title="programmatic",
+        thread_id="thread-programmatic",
+        metadata={"agent_chat_active": False},
+        project_id="11111111-1111-4111-8111-111111111111",
+    )
+    await session.commit()
+
+    assert conversation.extra_metadata["agent_chat_active"] is True
+    assert svc.is_conversation_archived(conversation) is False
+    await svc.require_writable_conversation(
+        ConversationRepository(session),
+        "thread-programmatic",
+        "user-1",
+    )
+
+
+async def test_archived_thread_rejects_approval_mode_change(session):
+    """归档线程只读；审批模式写入返回 409，标题等回放字段仍可维护。"""
+    legacy = await _seed_conversation(session, thread_id="legacy-approval")
+    legacy.agent_id = "legacy-agent"
+    await session.commit()
+
+    with pytest.raises(svc.HTTPException) as failure:
+        await svc.update_thread_view(
+            thread_id="legacy-approval",
+            tool_approval_mode="always_allow",
+            db=session,
+            current_uid="user-1",
+        )
+    assert failure.value.status_code == 409
+    assert failure.value.detail == "旧智能体会话已归档，只读"
+
+    updated = await svc.update_thread_view(
+        thread_id="legacy-approval",
+        title="仍可改标题",
+        db=session,
+        current_uid="user-1",
+    )
+    assert updated["title"] == "仍可改标题"
+    assert updated["read_only"] is True

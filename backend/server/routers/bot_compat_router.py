@@ -14,6 +14,7 @@ from typing import Any
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 from yuxi.agents.bot_manifest import BOT_EVENT_KEYS
+from yuxi.repositories.agent_repository import AgentRepository
 from yuxi.repositories.bot_repository import BotRepository
 from yuxi.services import bot_memory_service, bot_scheduler, bot_service
 from yuxi.services.bot_config import TRIGGER_PAYLOAD_LIMIT, bot_trigger_secret
@@ -22,9 +23,36 @@ from yuxi.services.plane_auth_service import plane_config
 from yuxi.storage.postgres.models_business import User
 from yuxi.utils.auth_utils import AuthUtils
 
-from server.utils.auth_middleware import get_current_user, get_db
+from server.utils.auth_middleware import get_current_user as _base_get_current_user, get_db
 
 bot_compat = APIRouter(prefix="/v1", tags=["bot-compat"])
+
+
+def _apply_plane_admin_claim(user: User, authorization: str | None) -> None:
+    """把同工作区的 Plane 管理员声明挂到本次请求用户对象，供实例管理鉴权。"""
+    if not authorization or not authorization.startswith("Bearer "):
+        return
+    token = authorization[7:].strip()
+    if not token or token.startswith("yxkey_"):
+        return
+    claims = AuthUtils.decode_token(token) or {}
+    if claims.get("plane_delegated") is not True or claims.get("plane_workspace_admin") is not True:
+        return
+    if str(claims.get("sub") or "") != str(user.id):
+        return
+    workspace_id = str(claims.get("plane_workspace_id") or "")
+    if workspace_id:
+        user.plane_admin_workspace_id = workspace_id
+
+
+async def get_current_user(
+    authorization: str | None = Header(None),
+    user: User | None = Depends(_base_get_current_user),
+) -> User | None:
+    """兼容端点身份：保留基础鉴权，并附加 Plane 工作区管理员声明。"""
+    if user is not None:
+        _apply_plane_admin_claim(user, authorization)
+    return user
 
 
 def _require_user(user: User | None) -> User:
@@ -106,6 +134,12 @@ def _validate_trigger(body: dict[str, Any]) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
+async def _serialize_instance(db: AsyncSession, instance, *, user: User) -> dict[str, Any]:
+    """补齐计数、目录声明与自动化状态后序列化实例。"""
+    counts = await BotRepository(db).counts_for_instances([str(instance.id)])
+    return await bot_service.serialize_instance_detail(db, instance, user=user, counts=counts.get(str(instance.id)))
+
+
 @bot_compat.get("/bots")
 async def list_bots(
     plane_workspace_id: str | None = None,
@@ -141,12 +175,37 @@ async def create_bot(
     plane_workspace = payload.get("plane_workspace") if isinstance(payload.get("plane_workspace"), dict) else {}
     _require_delegated_workspace(authorization, plane_workspace.get("workspace_id"))
     instance = await bot_service.create_instance(db, user=user, payload=payload)
-    counts = await BotRepository(db).counts_for_instances([str(instance.id)])
-    return bot_service.serialize_instance(
-        instance,
-        counts=counts.get(str(instance.id)),
-        can_manage=bot_service.can_manage_instance(instance, user),
-    )
+    return await _serialize_instance(db, instance, user=user)
+
+
+@bot_compat.get("/bots/templates")
+async def list_templates(
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """模板库：目录里发布 Bot 声明的主智能体。"""
+    bot_service.require_enabled()
+    _require_user(user)
+    from yuxi.repositories.agent_repository import published_bot
+    from yuxi.services.agent_capability_service import build_capability_summary
+
+    rows: list[dict[str, Any]] = []
+    for agent in await AgentRepository(db).list_visible(user=user):
+        published, state = published_bot(agent)
+        if published is None:
+            continue
+        rows.append(
+            {
+                "slug": agent.slug,
+                "name": agent.name,
+                "description": agent.description or "",
+                "origin": "preset" if agent.created_by is None else "custom",
+                "bot": published,
+                "automation_state": state,
+                "capability_summary": await build_capability_summary(db, agent, user=user),
+            }
+        )
+    return {"templates": rows}
 
 
 @bot_compat.get("/bots/subscriptions")
@@ -187,12 +246,7 @@ async def get_bot(
     bot_service.require_enabled()
     _require_user(user)
     instance = await bot_service.get_instance(db, user=user, instance_id=instance_id)
-    counts = await BotRepository(db).counts_for_instances([str(instance.id)])
-    return bot_service.serialize_instance(
-        instance,
-        counts=counts.get(str(instance.id)),
-        can_manage=bot_service.can_manage_instance(instance, user),
-    )
+    return await _serialize_instance(db, instance, user=user)
 
 
 @bot_compat.patch("/bots/{instance_id}")
@@ -206,12 +260,7 @@ async def patch_bot(
     _require_user(user)
     instance = await bot_service.get_instance(db, user=user, instance_id=instance_id, for_manage=True)
     instance = await bot_service.update_instance(db, user=user, instance=instance, payload=payload)
-    counts = await BotRepository(db).counts_for_instances([str(instance.id)])
-    return bot_service.serialize_instance(
-        instance,
-        counts=counts.get(str(instance.id)),
-        can_manage=bot_service.can_manage_instance(instance, user),
-    )
+    return await _serialize_instance(db, instance, user=user)
 
 
 @bot_compat.get("/bots/{instance_id}/items")
@@ -359,6 +408,40 @@ async def get_memory(
     return await bot_memory_service.read_memory(db, instance=instance, user=user)
 
 
+@bot_compat.get("/bots/{instance_id}/memory/revisions/{revision}")
+async def get_memory_revision(
+    instance_id: str,
+    revision: int,
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """读取指定版本的记忆正文。"""
+    bot_service.require_enabled()
+    _require_user(user)
+    instance = await bot_service.get_instance(db, user=user, instance_id=instance_id)
+    return await bot_memory_service.read_memory_revision(db, instance=instance, user=user, revision=revision)
+
+
+@bot_compat.put("/bots/{instance_id}/memory")
+async def put_memory(
+    instance_id: str,
+    payload: dict = Body(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """写入记忆新修订（owner 与管理员）。"""
+    bot_service.require_enabled()
+    _require_user(user)
+    instance = await bot_service.get_instance(db, user=user, instance_id=instance_id, for_manage=True)
+    return await bot_memory_service.write_memory(
+        db,
+        instance=instance,
+        user=user,
+        content=str(payload.get("content") or ""),
+        request_id=str(payload.get("request_id") or ""),
+    )
+
+
 @bot_compat.post("/bots/{instance_id}/memory/restore")
 async def restore_memory(
     instance_id: str,
@@ -367,6 +450,7 @@ async def restore_memory(
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     """撤销到指定修订。"""
+    bot_service.require_enabled()
     _require_user(user)
     instance = await bot_service.get_instance(db, user=user, instance_id=instance_id, for_manage=True)
     return await bot_memory_service.restore_memory(
@@ -480,6 +564,26 @@ async def close_item(
         item=item,
         request_id=str(payload.get("request_id") or ""),
         reason=str(payload.get("reason") or "cancelled"),
+    )
+    return bot_service.serialize_item(item)
+
+
+@bot_compat.post("/bot-items/{item_id}/accept")
+async def accept_item(
+    item_id: str,
+    payload: dict = Body(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """接受建议并起跑。"""
+    bot_service.require_enabled()
+    _require_user(user)
+    item = await bot_service.get_item_for_user(db, user=user, item_id=item_id)
+    item = await bot_service.accept_suggestion(
+        db,
+        user=user,
+        item=item,
+        request_id=str(payload.get("request_id") or ""),
     )
     return bot_service.serialize_item(item)
 

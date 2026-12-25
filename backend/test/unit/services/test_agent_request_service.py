@@ -109,6 +109,8 @@ async def test_submit_agent_request_owns_commit_and_publication(monkeypatch: pyt
                 id=1,
                 thread_id=kwargs["thread_id"],
                 project_id=kwargs["project_id"],
+                agent_id=kwargs["agent_id"],
+                extra_metadata={**(kwargs.get("metadata") or {}), "agent_chat_active": True},
             )
 
     async def fake_persist_request(**kwargs):
@@ -308,6 +310,7 @@ async def test_existing_request_returns_without_runtime_preparation(monkeypatch,
         status="deleted" if denied == "thread_deleted" else "active",
         agent_id="wrong" if denied == "thread_agent" else "agent",
         project_id="project",
+        extra_metadata={"agent_chat_active": True},
     )
     monkeypatch.setattr(
         svc,

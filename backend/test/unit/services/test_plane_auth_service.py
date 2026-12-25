@@ -145,6 +145,7 @@ def test_plane_claims_extraction_ignores_non_plane_payload():
             "plane_user_id": "p1",
             "email": "x@y.z",
             "plane_delegated": True,
+            "plane_workspace_admin": True,
             "other": "ignored",
         }
     )
@@ -153,6 +154,7 @@ def test_plane_claims_extraction_ignores_non_plane_payload():
         "plane_user_id": "p1",
         "email": "x@y.z",
         "plane_delegated": True,
+        "plane_workspace_admin": True,
     }
 
 

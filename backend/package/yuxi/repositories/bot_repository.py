@@ -67,9 +67,7 @@ class BotRepository:
         )
 
     async def get_instance_by_creation_request(self, request_id: str) -> BotInstance | None:
-        return await self.db.scalar(
-            select(BotInstance).where(BotInstance.creation_request_id == str(request_id))
-        )
+        return await self.db.scalar(select(BotInstance).where(BotInstance.creation_request_id == str(request_id)))
 
     async def add_instance(self, instance: BotInstance) -> BotInstance:
         self.db.add(instance)
@@ -135,7 +133,12 @@ class BotRepository:
             .where(BotItem.instance_id.in_(instance_ids), BotItem.status != "CLOSED")
             .group_by(BotItem.instance_id, BotItem.status)
         )
-        mapping = {"NEEDS_YOU": "needs_you", "IN_PROGRESS": "in_progress", "SUGGESTED": "suggested", "PLANNED": "planned"}
+        mapping = {
+            "NEEDS_YOU": "needs_you",
+            "IN_PROGRESS": "in_progress",
+            "SUGGESTED": "suggested",
+            "PLANNED": "planned",
+        }
         for instance_id, status, total in result.all():
             key = mapping.get(str(status))
             if key:
@@ -185,9 +188,7 @@ class BotRepository:
         result = await self.db.execute(stmt)
         return list(result.scalars().all())
 
-    async def find_recent_dedup_item(
-        self, *, instance_id: str, dedup_key: str, since: datetime
-    ) -> BotItem | None:
+    async def find_recent_dedup_item(self, *, instance_id: str, dedup_key: str, since: datetime) -> BotItem | None:
         """同一实例内 24 小时去重窗口中是否已有同键事项。"""
         return await self.db.scalar(
             select(BotItem)
@@ -278,9 +279,7 @@ class BotRepository:
                     and_(BotItem.created_at == created_at, BotItem.id < str(payload["id"])),
                 )
             )
-        stmt = stmt.order_by(BotItem.created_at.desc(), BotItem.id.desc()).limit(
-            min(max(1, limit), MAX_PAGE_SIZE)
-        )
+        stmt = stmt.order_by(BotItem.created_at.desc(), BotItem.id.desc()).limit(min(max(1, limit), MAX_PAGE_SIZE))
         result = await self.db.execute(stmt)
         return list(result.scalars().all())
 
@@ -342,17 +341,11 @@ class BotRepository:
         tail: bool = False,
     ) -> list[BotItemEvent]:
         bounded_limit = min(max(1, limit), 500)
-        statement = select(BotItemEvent).where(
-            BotItemEvent.item_id == str(item_id), BotItemEvent.seq > int(after_seq)
-        )
+        statement = select(BotItemEvent).where(BotItemEvent.item_id == str(item_id), BotItemEvent.seq > int(after_seq))
         if tail and not after_seq:
-            result = await self.db.execute(
-                statement.order_by(BotItemEvent.seq.desc()).limit(bounded_limit)
-            )
+            result = await self.db.execute(statement.order_by(BotItemEvent.seq.desc()).limit(bounded_limit))
             return list(reversed(result.scalars().all()))
-        result = await self.db.execute(
-            statement.order_by(BotItemEvent.seq.asc()).limit(bounded_limit)
-        )
+        result = await self.db.execute(statement.order_by(BotItemEvent.seq.asc()).limit(bounded_limit))
         return list(result.scalars().all())
 
     # ------------------------------------------------------------------ 自动化
@@ -363,9 +356,7 @@ class BotRepository:
         return await self.db.scalar(stmt)
 
     async def get_automation_by_creation_request(self, request_id: str) -> BotAutomation | None:
-        return await self.db.scalar(
-            select(BotAutomation).where(BotAutomation.creation_request_id == str(request_id))
-        )
+        return await self.db.scalar(select(BotAutomation).where(BotAutomation.creation_request_id == str(request_id)))
 
     async def add_automation(self, automation: BotAutomation) -> BotAutomation:
         self.db.add(automation)
@@ -447,9 +438,7 @@ class BotRepository:
             )
         )
 
-    async def get_memory_revision_by_request(
-        self, instance_id: str, request_id: str
-    ) -> BotMemoryRevision | None:
+    async def get_memory_revision_by_request(self, instance_id: str, request_id: str) -> BotMemoryRevision | None:
         """按写入幂等键读取既有修订。"""
         if not request_id:
             return None
@@ -484,6 +473,8 @@ class BotRepository:
         else:
             existing.kind = kind
             existing.payload = payload
+            existing.attempts = 0
+            existing.last_error = ""
             existing.next_attempt_at = next_attempt_at
         await self.db.flush()
         return existing

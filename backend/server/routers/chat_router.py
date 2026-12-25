@@ -180,6 +180,8 @@ class ThreadResponse(BaseModel):
     id: str
     uid: str
     agent_id: str
+    read_only: bool = False
+    archived: bool = False
     title: str | None = None
     is_pinned: bool = False
     project_id: str | None = None

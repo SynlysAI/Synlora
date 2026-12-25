@@ -9,6 +9,9 @@
 ### 功能
 
 - 常驻 Bot M1：契约与底座，不含界面。`agents` 记录的 `config_json.bot` 即 Bot 声明；目录（`GET /api/agent`）同时发布 `bot` 与 `automation_state`。声明自动化但不满足无人值守约束的整条不发布，自建未批准只发布对话入口；工作日与多星期周期在 v1 清单无法表达时省略 `schedule` 与 `task`，旧 Plane 继续按 v1 清单工作。
+- 常驻 Bot M2：课题巡检消费 Plane 预计算的变更链与窗口；Bot 首页按待你处理、进行中、建议、计划、已关闭展示事项与决策卡，支持回答、忽略、重跑和查看运行过程；运行、审批与重跑继续绑定真实事项账本。
+- 常驻 Bot M3：侧栏与 Bot 首页补齐自动化、记忆修订、运行和精简设置；模板库替换市场，支持 24 个内置头像与 PNG/SVG/JPG 上传；主助手可用 `bot_draft` 生成不落库草稿卡，确认后原子创建 Agent 与实例；实例可见性、团队、谁能问、定义与高级参数、记忆和自动化进入统一管理面。
+- 主会话与派发：主对话固定主助手，不再按智能体切换；`@Bot` 只插入派发标记，由主助手调用 `bot_start`；M3 前创建的旧智能体会话只读回放，M3 后新建的程序化直连线程仍可供既有 run API 使用。
 - 账本：实例、事项、事项事件、自动化、记忆、记忆修订、对外调用队列七张表，业务 schema 升到 v16；`agent_runs.run_type` 增加 `bot`。启用实例时向 Plane `bind`，运行前向 Plane `authorize-run` 取只读 grant，终态回调 `settle`；对 Plane 的失败调用进 `bot_outbox_calls` 按 60 秒重试，`bind` 10 次失败后实例转 `INVALID(binding_revoked)`。
 - 一等运行：主会话用 `bot_start`、`bot_await`、`bot_status`、`bot_cancel` 派发，不切换智能体；Bot 运行有独立会话、Workdir 与 runtime scope，可提问（`needs_you`）与续跑。无值守运行只装配 Plane 注入的只读工具、以启用者身份授权，不提问不审批；运行创建失败一律把事项收敛为 `CLOSED(failed)`。
 - 调度与事件：定时自动化按到期领取；`POST /api/v1/bot-triggers` 接收 Plane 的事件推送（HMAC 签名，密钥 `PLANE_BOT_TRIGGER_SECRET` 缺省复用 `PLANE_SERVICE_TOKEN`），按订阅匹配并去重后起事件运行。「四处看看」在 M1 落地为 `SUGGESTED` 事项。
@@ -18,9 +21,9 @@
 
 ### 边界
 
-- 升级含 schema 迁移（business v15 → v16）：开发环境先停 `api` 与 `worker` 再更新代码，`docker compose up -d api worker` 会先跑 `storage-migrator`；`scripts/deploy.sh test` 会拒绝 schema 不一致的日常更新。
+- 升级含 schema 迁移（business v15 → v17）：M1 创建 Bot 账本并升到 v16，M2 为实例补通知配置列并升到 v17；M3 不再改 schema。开发环境先停 `api` 与 `worker` 再更新代码，`docker compose up -d api worker` 会先跑 `storage-migrator`；`scripts/deploy.sh test` 会拒绝 schema 不一致的日常更新。
 - 目录可见性与 `authorize-ask` 的 30 秒缓存按进程生效，多 worker 之间可能各自缓存；只影响可见性延迟，不影响授权。
-- 决策见 [常驻 Bot M1](./decisions/implemented/2026-12-25-resident-bots-m1.md)；92 实例验收与真实模型下的运行见验收记录。
+- 决策见 [常驻 Bot M1](./decisions/implemented/2026-12-25-resident-bots-m1.md) 与 [常驻 Bot M3](./decisions/implemented/2026-12-25-resident-bots-m3.md)；92 实例验收与真实模型下的运行见验收记录。
 
 ## v0.21.0.dev6
 

@@ -10,6 +10,25 @@ from pydantic import ValidationError
 router = importlib.import_module("server.routers.agent_invocation_channel_router")
 
 
+class _ConversationDb:
+    """为审批前归档校验提供最小会话查询；其余仓储均被 monkeypatch。"""
+
+    def __init__(self, conversation=None):
+        self.conversation = conversation
+
+    async def execute(self, _query):
+        return SimpleNamespace(scalar_one_or_none=lambda: self.conversation)
+
+
+def _active_conversation():
+    return SimpleNamespace(
+        uid="user-1",
+        agent_id="default-chatbot",
+        status="active",
+        extra_metadata={},
+    )
+
+
 def _payload(text: str, **kwargs):
     values = {
         "agent_slug": "default-chatbot",
@@ -172,7 +191,7 @@ async def test_approve_command_creates_resume_without_submit(monkeypatch: pytest
     result = await router.receive_channel_message(
         _payload("/approve"),
         current_user=SimpleNamespace(uid="user-1"),
-        db=object(),
+        db=_ConversationDb(_active_conversation()),
     )
 
     assert result["command"] == "approve"
@@ -221,7 +240,7 @@ async def test_approve_command_reuses_existing_resume_when_it_is_latest(monkeypa
     result = await router.receive_channel_message(
         _payload("/approve", request_id="request-1"),
         current_user=SimpleNamespace(uid="user-1"),
-        db=object(),
+        db=_ConversationDb(_active_conversation()),
     )
 
     assert result["command"] == "approve"
@@ -263,11 +282,29 @@ async def test_approve_command_rejects_request_id_from_older_resume(monkeypatch:
         await router.receive_channel_message(
             _payload("/approve", request_id="request-1"),
             current_user=SimpleNamespace(uid="user-1"),
-            db=object(),
+            db=_ConversationDb(_active_conversation()),
         )
 
     assert exc.value.status_code == 409
     assert exc.value.detail == "request_id 冲突"
+
+
+@pytest.mark.asyncio
+async def test_approve_command_rejects_archived_conversation():
+    """旧智能体会话即便有等待审批的运行，也不能经 Channel 继续。"""
+    archived = SimpleNamespace(
+        uid="user-1",
+        agent_id="legacy-agent",
+        status="active",
+        extra_metadata={},
+    )
+    with pytest.raises(HTTPException) as exc:
+        await router.receive_channel_message(
+            _payload("/approve"),
+            current_user=SimpleNamespace(uid="user-1"),
+            db=_ConversationDb(archived),
+        )
+    assert exc.value.status_code == 409
 
 
 @pytest.mark.asyncio

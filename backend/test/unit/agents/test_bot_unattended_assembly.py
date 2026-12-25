@@ -42,8 +42,29 @@ async def test_unattended_assembly_keeps_only_plane_injected_tools(monkeypatch):
         "yuxi.services.plane_mcp_client.build_plane_runtime_tools",
         fake_plane_tools,
     )
-    context = _context(plane_runtime={"plane_mcp": {"url": "http://plane/api/mcp/", "allowed_tools": ["plane_list_nodes"]}})
+    context = _context(
+        plane_runtime={"plane_mcp": {"url": "http://plane/api/mcp/", "allowed_tools": ["plane_list_nodes"]}}
+    )
 
     tools = await resolve_configured_runtime_tools(context, unattended=True)
 
     assert [tool.name for tool in tools] == ["plane_list_nodes"]
+
+
+@pytest.mark.asyncio
+async def test_main_chat_without_instances_still_mounts_bot_draft(monkeypatch):
+    """没有可派发实例时仍挂 bot_draft，首次创建 Bot 的对话链路才可用。"""
+    from yuxi.agents.middlewares import bot_task
+
+    async def empty_instances(**_kwargs):
+        return []
+
+    monkeypatch.setattr(bot_task, "bots_enabled", lambda: True)
+    monkeypatch.setattr(bot_task, "resolve_dispatchable_instances", empty_instances)
+    middleware = await bot_task.create_bot_task_middleware(
+        SimpleNamespace(uid="user-1", bot_runtime=None, plane_runtime=None)
+    )
+
+    assert middleware is not None
+    assert [tool.name for tool in middleware.tools] == ["bot_draft"]
+    assert "bot_draft" in middleware.system_prompt

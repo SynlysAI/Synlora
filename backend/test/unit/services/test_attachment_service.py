@@ -3,7 +3,7 @@ from __future__ import annotations
 import io
 import os
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -142,7 +142,7 @@ class FakeConversation:
     uid: str = "user-1"
     agent_id: str = "agent-1"
     status: str = "active"
-    extra_metadata: dict | None = None
+    extra_metadata: dict | None = field(default_factory=lambda: {"agent_chat_active": True})
 
 
 class FakeConversationRepository:
@@ -402,6 +402,22 @@ async def test_confirm_tmp_thread_attachments_writes_realtime_workdir(confirm_at
     assert fake_repo.workdir_backend.files[_scope_path(stored["original_path"])] == b"pdf-bytes"
     assert fake_repo.workdir_backend.files[_scope_path(stored["path"])] == b"# parsed"
     assert fake_minio.deleted_prefixes == [("knowledgebases", "tmp/chat_attachments/user-1/tmp-1/")]
+
+
+@pytest.mark.asyncio
+async def test_confirm_tmp_thread_attachments_rejects_archived_conversation(confirm_attachment_env):
+    """旧智能体会话只读：确认附件也返回 409。"""
+    _fake_minio, fake_repo = confirm_attachment_env
+    fake_repo.conversation.extra_metadata = {}
+
+    with pytest.raises(service.HTTPException) as failure:
+        await service.confirm_tmp_thread_attachments_view(
+            thread_id="thread-1",
+            attachments=[{"object_name": "tmp/chat_attachments/user-1/tmp-1/original/demo.pdf"}],
+            db=FakeDB(),
+            current_uid="user-1",
+        )
+    assert failure.value.status_code == 409
 
 
 @pytest.mark.asyncio

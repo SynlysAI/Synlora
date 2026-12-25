@@ -19,17 +19,18 @@
       Bot 不可用 · 重试
     </button>
     <p v-else-if="!instances.length" class="bot-sidebar-state">暂无可用 Bot</p>
-    <nav v-else class="bot-sidebar-list">
+    <nav v-else class="bot-sidebar-list" aria-label="可问的常驻 Bot">
       <RouterLink
-        v-for="instance in instances"
+        v-for="instance in sortedInstances"
         :key="instance.instance_id"
         :to="`/bots/${instance.instance_id}`"
         class="bot-sidebar-item"
-        :class="{ active: route.params.instance_id === instance.instance_id }"
+        :class="{
+          active: route.params.instance_id === instance.instance_id,
+          'is-invalid': instance.status === 'INVALID'
+        }"
       >
-        <span class="bot-sidebar-avatar" aria-hidden="true">
-          <Bot :size="14" />
-        </span>
+        <BotAvatar :avatar="instance.display?.avatar" :name="botName(instance)" :size="26" />
         <span class="bot-sidebar-copy">
           <span class="bot-sidebar-name">{{ botName(instance) }}</span>
           <span class="bot-sidebar-meta">{{ botMeta(instance) }}</span>
@@ -43,19 +44,44 @@
         </span>
       </RouterLink>
     </nav>
+    <div class="bot-sidebar-actions">
+      <RouterLink to="/bot-templates" class="bot-sidebar-action" :class="{ active: route.name === 'BotTemplates' }">
+        <Search :size="13" aria-hidden="true" />
+        模板库
+      </RouterLink>
+      <RouterLink to="/agent?prefill=%E5%B8%AE%E6%88%91%E5%88%9B%E5%BB%BA%E4%B8%80%E4%B8%AA%E5%B8%B8%E9%A9%BB%20Bot%EF%BC%9A" class="bot-sidebar-action">
+        <Plus :size="13" aria-hidden="true" />
+        新建 Bot
+      </RouterLink>
+    </div>
   </section>
 </template>
 
 <script setup>
-import { onMounted } from 'vue'
+import { computed, onMounted } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useRoute } from 'vue-router'
-import { Bot, Loader2, RefreshCw } from '@lucide/vue'
+import { Loader2, Plus, RefreshCw, Search } from '@lucide/vue'
+import BotAvatar from '@/components/BotAvatar.vue'
 import { useBotsStore } from '@/stores/bots'
 
 const route = useRoute()
 const botsStore = useBotsStore()
 const { instances, isLoading, error } = storeToRefs(botsStore)
+
+const sortedInstances = computed(() =>
+  [...instances.value].sort((left, right) => {
+    const leftNeeds = Number(left.counts?.needs_you || 0)
+    const rightNeeds = Number(right.counts?.needs_you || 0)
+    if (rightNeeds !== leftNeeds) return rightNeeds - leftNeeds
+    const leftActive = Number(left.status === 'ACTIVE')
+    const rightActive = Number(right.status === 'ACTIVE')
+    if (rightActive !== leftActive) return rightActive - leftActive
+    return String(right.last_activity_at || right.updated_at || '').localeCompare(
+      String(left.last_activity_at || left.updated_at || '')
+    )
+  })
+)
 
 const botName = (instance) => instance.display?.name || instance.bot_slug || 'Bot'
 const needsYou = (instance) => Number(instance.counts?.needs_you || 0)
@@ -157,16 +183,9 @@ onMounted(() => {
   color: var(--color-text);
 }
 
-.bot-sidebar-avatar {
-  display: inline-flex;
-  width: 26px;
-  height: 26px;
-  flex: 0 0 26px;
-  align-items: center;
-  justify-content: center;
-  border-radius: 7px;
-  background: var(--main-50);
-  color: var(--main-color);
+.bot-sidebar-item.is-invalid {
+  background: var(--color-error-50);
+  color: var(--color-error-700);
 }
 
 .bot-sidebar-copy {
@@ -205,6 +224,32 @@ onMounted(() => {
   font-weight: 600;
   line-height: 16px;
   text-align: center;
+}
+
+.bot-sidebar-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--gray-100);
+}
+
+.bot-sidebar-action {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 7px;
+  border-radius: 7px;
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  text-decoration: none;
+}
+
+.bot-sidebar-action:hover,
+.bot-sidebar-action.active {
+  background: var(--gray-100);
+  color: var(--color-text);
 }
 
 .spinning {

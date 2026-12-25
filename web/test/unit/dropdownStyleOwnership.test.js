@@ -11,7 +11,8 @@ test('共享下拉样式由全局样式表拥有', () => {
 
   const actionDropdown = readSource('../../src/components/common/ActionDropdown.vue')
   assert.match(approvalSelector, /<ActionDropdown/)
-  assert.match(agentView, /<ActionDropdown/)
+  // M3：主会话不再提供智能体下拉，ActionDropdown 只保留在审批模式等共享入口。
+  assert.doesNotMatch(agentView, /<ActionDropdown/)
   assert.match(actionDropdown, /overlay-class-name="config-dropdown-overlay"/)
   assert.match(globalStyles, /\.config-dropdown-overlay \.config-dropdown-panel/)
   assert.match(globalStyles, /\.config-dropdown-overlay \.config-dropdown-item/)

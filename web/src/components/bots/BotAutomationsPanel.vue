@@ -1,0 +1,916 @@
+<template>
+  <div class="automations-panel">
+    <p v-if="notice" class="notice" role="status" :class="`notice--${notice.kind}`">
+      {{ notice.text }}
+      <button v-if="notice.itemId" type="button" class="text-btn" @click="emit('open-items')">
+        查看事项
+      </button>
+    </p>
+
+    <div v-if="blockedReason" class="blocked-note" role="status">
+      <Lock :size="14" aria-hidden="true" />
+      <span>{{ blockedReason }}</span>
+    </div>
+
+    <div v-if="loading && !automations.length" class="state" role="status">
+      <Loader2 :size="16" class="spinning" />
+      正在读取自动化…
+    </div>
+    <div v-else-if="loadError" class="state state--error" role="alert">
+      <span>{{ loadError }}</span>
+      <button type="button" class="text-btn" @click="load">重试</button>
+    </div>
+    <div v-else-if="!automations.length" class="empty">
+      <h2>暂无自动化</h2>
+      <p>可以按周期、事件、四处看看或夜间记忆整理运行。</p>
+    </div>
+    <div v-else class="list">
+      <article v-for="automation in automations" :key="automation.automation_id" class="row">
+        <div class="row-head">
+          <div class="row-copy">
+            <h3>{{ kindLabel(automation.kind) }}</h3>
+            <p>{{ describeAutomation(automation) }}</p>
+            <p class="row-meta">
+              {{ automation.enabled ? '已启用' : '已暂停' }}
+              <template v-if="automation.next_run_at"> · 下次 {{ formatTime(automation.next_run_at) }}</template>
+              <template v-if="automation.last_run">
+                · 上次 {{ formatTime(automation.last_run.at) }} {{ lastRunLabel(automation.last_run.status) }}
+              </template>
+            </p>
+          </div>
+          <span class="chip" :class="{ 'chip--accent': automation.enabled }">
+            {{ automation.enabled ? '已启用' : '已暂停' }}
+          </span>
+        </div>
+        <div v-if="canManage" class="row-actions">
+          <button
+            type="button"
+            class="btn"
+            :disabled="Boolean(busyId) || instance.status !== 'ACTIVE'"
+            @click="toggleEnabled(automation)"
+          >
+            <Loader2 v-if="busyId === automation.automation_id" :size="13" class="spinning" />
+            <Pause v-else-if="automation.enabled" :size="13" />
+            <Play v-else :size="13" />
+            {{ automation.enabled ? '暂停' : '恢复' }}
+          </button>
+          <button
+            type="button"
+            class="btn"
+            :disabled="Boolean(busyId) || Boolean(blockedReason)"
+            @click="runNow(automation)"
+          >
+            <Play :size="13" />
+            立即运行
+          </button>
+          <button
+            type="button"
+            class="btn btn-ghost"
+            :disabled="Boolean(busyId) || Boolean(blockedReason)"
+            @click="openEditor(automation)"
+          >
+            <Pencil :size="13" />
+            编辑
+          </button>
+          <button
+            type="button"
+            class="btn btn-ghost"
+            :disabled="Boolean(busyId)"
+            @click="remove(automation)"
+          >
+            <Trash2 :size="13" />
+            删除
+          </button>
+        </div>
+      </article>
+    </div>
+
+    <div v-if="canManage && !blockedReason" class="create-row">
+      <button type="button" class="primary-btn" @click="openEditor(null)">
+        <Plus :size="14" />
+        新建自动化
+      </button>
+    </div>
+
+    <a-modal
+      v-if="editor"
+      :open="true"
+      :title="editor.step === 1 ? '核对默认值' : '确认影响'"
+      :footer="null"
+      :width="560"
+      @cancel="closeEditor"
+    >
+        <p class="eyebrow">{{ editor.step === 1 ? '第 1 步' : '第 2 步' }}</p>
+        <template v-if="editor.step === 1">
+          <label class="field">
+            <span>类型</span>
+            <select v-model="editor.kind" :disabled="Boolean(editor.automationId)">
+              <option value="SCHEDULE">周期</option>
+              <option value="EVENT">事件</option>
+              <option
+                value="LOOK_AROUND"
+                :disabled="!instance.look_around_enabled"
+              >
+                四处看看{{ instance.look_around_enabled ? '' : '（需先启用）' }}
+              </option>
+              <option
+                value="MEMORY_UPKEEP"
+                :disabled="!instance.memory_upkeep_enabled"
+              >
+                夜间记忆整理{{ instance.memory_upkeep_enabled ? '' : '（需先启用）' }}
+              </option>
+            </select>
+          </label>
+
+          <template v-if="editor.kind !== 'EVENT'">
+            <div class="field-grid">
+              <label class="field">
+                <span>周期</span>
+                <select v-model="editor.schedule.every">
+                  <option value="hourly">每小时</option>
+                  <option value="daily">每天</option>
+                  <option value="workdays">工作日</option>
+                  <option value="weekly">每周</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>时间</span>
+                <input v-model="editor.schedule.at" type="time" step="60" />
+              </label>
+            </div>
+            <div v-if="editor.schedule.every === 'weekly'" class="field">
+              <span>星期</span>
+              <div class="weekdays">
+                <label v-for="day in weekdays" :key="day.value" class="option">
+                  <input v-model="editor.schedule.weekdays" type="checkbox" :value="day.value" />
+                  <span>{{ day.label }}</span>
+                </label>
+              </div>
+            </div>
+            <label class="field">
+              <span>时区</span>
+              <input v-model="editor.schedule.timezone" type="text" placeholder="Asia/Shanghai" />
+            </label>
+          </template>
+
+          <div v-else class="field">
+            <span>事件</span>
+            <div class="event-list">
+              <label v-for="eventKey in eventKeys" :key="eventKey.key" class="option">
+                <input
+                  v-model="editor.eventKeys"
+                  type="checkbox"
+                  :value="eventKey.key"
+                />
+                <span>{{ eventKey.label }}</span>
+              </label>
+            </div>
+          </div>
+
+          <div v-if="paramSpecs.length" class="field">
+            <span>参数</span>
+            <label v-for="spec in paramSpecs" :key="spec.key" class="param">
+              <span>{{ spec.title || spec.key }}</span>
+              <select v-if="spec.enum" v-model="editor.params[spec.key]">
+                <option v-for="value in spec.enum" :key="String(value)" :value="value">
+                  {{ value }}
+                </option>
+              </select>
+              <input
+                v-else-if="spec.type === 'boolean'"
+                v-model="editor.params[spec.key]"
+                type="checkbox"
+              />
+              <input
+                v-else
+                v-model="editor.params[spec.key]"
+                :type="spec.type === 'integer' || spec.type === 'number' ? 'number' : 'text'"
+              />
+            </label>
+          </div>
+
+          <p class="muted small">将按：{{ describeDraft() }}</p>
+          <p v-if="editor.error" class="inline-error" role="alert">{{ editor.error }}</p>
+          <div class="modal-foot">
+            <button type="button" class="btn btn-ghost" @click="closeEditor">取消</button>
+            <button type="button" class="primary-btn" @click="nextStep">下一步</button>
+          </div>
+        </template>
+
+        <template v-else>
+          <dl class="kv">
+            <dt>Bot</dt>
+            <dd>{{ instance.display?.name || instance.bot_slug }}</dd>
+            <dt>类型</dt>
+            <dd>{{ kindLabel(editor.kind) }}</dd>
+            <dt>计划</dt>
+            <dd>{{ describeDraft() }}</dd>
+            <dt>运行身份</dt>
+            <dd>以启用者身份运行，只读授权</dd>
+            <dt>结果去向</dt>
+            <dd>事项与收件箱（有待你处理或失败时提醒）</dd>
+          </dl>
+          <p v-if="editor.error" class="inline-error" role="alert">{{ editor.error }}</p>
+          <div class="modal-foot">
+            <button type="button" class="btn btn-ghost" @click="closeEditor">取消</button>
+            <button type="button" class="btn" @click="editor.step = 1">返回修改</button>
+            <button
+              type="button"
+              class="primary-btn"
+              :disabled="editor.saving"
+              @click="save"
+            >
+              <Loader2 v-if="editor.saving" :size="14" class="spinning" />
+              保存
+            </button>
+          </div>
+        </template>
+    </a-modal>
+  </div>
+</template>
+
+<script setup>
+import { computed, onMounted, ref, watch } from 'vue'
+import {
+  Loader2,
+  Lock,
+  Pause,
+  Pencil,
+  Play,
+  Plus,
+  Trash2
+} from '@lucide/vue'
+import { botApi } from '@/apis/bot_api'
+
+const props = defineProps({
+  instance: { type: Object, required: true },
+  canManage: { type: Boolean, default: false }
+})
+const emit = defineEmits(['changed', 'open-items'])
+
+const automations = ref([])
+const loading = ref(false)
+const loadError = ref('')
+const notice = ref(null)
+const busyId = ref('')
+const editor = ref(null)
+
+const weekdays = [
+  { value: 1, label: '周一' },
+  { value: 2, label: '周二' },
+  { value: 3, label: '周三' },
+  { value: 4, label: '周四' },
+  { value: 5, label: '周五' },
+  { value: 6, label: '周六' },
+  { value: 7, label: '周日' }
+]
+
+const eventKeys = [
+  { key: 'research_chain.stage_submitted', label: '科研链阶段提交' },
+  { key: 'research_chain.material_uploaded', label: '科研链材料上传' },
+  { key: 'research_chain.task_updated', label: '科研链任务更新' },
+  { key: 'work_item.status_changed', label: '工作项状态变化' },
+  { key: 'reagent.alert_created', label: '试剂预警新建' }
+]
+
+const kindLabel = (kind) =>
+  ({
+    SCHEDULE: '周期',
+    EVENT: '事件',
+    LOOK_AROUND: '四处看看',
+    MEMORY_UPKEEP: '夜间记忆整理'
+  })[kind] || kind
+
+const lastRunLabel = (status) =>
+  ({
+    completed: '完成',
+    failed: '失败',
+    cancelled: '已取消',
+    skipped: '已跳过'
+  })[status] || status
+
+const formatTime = (value) => {
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return ''
+  return date.toLocaleString()
+}
+
+const describeSchedule = (schedule) => {
+  if (!schedule) return '未设置周期'
+  const every =
+    ({ hourly: '每小时', daily: '每天', workdays: '工作日', weekly: '每周' })[schedule.every] ||
+    schedule.every
+  const weekdayText =
+    Array.isArray(schedule.weekdays) && schedule.weekdays.length
+      ? `（${schedule.weekdays.map((day) => weekdays.find((item) => item.value === day)?.label || day).join('、')}）`
+      : ''
+  return `${every}${weekdayText} ${schedule.at || ''} ${schedule.timezone || ''}`.trim()
+}
+
+const describeAutomation = (automation) => {
+  if (automation.kind === 'EVENT') {
+    const keys = Array.isArray(automation.events) ? automation.events : []
+    return `${keys.length} 个事件订阅`
+  }
+  return describeSchedule(automation.schedule)
+}
+
+const describeDraft = () => {
+  const state = editor.value
+  if (!state) return ''
+  if (state.kind === 'EVENT') {
+    const labels = state.eventKeys.map(
+      (key) => eventKeys.find((item) => item.key === key)?.label || key
+    )
+    return labels.length ? `事件：${labels.join('、')}` : '尚未选择事件'
+  }
+  return describeSchedule(state.schedule)
+}
+
+const blockedReason = computed(() => {
+  if (props.instance.status !== 'ACTIVE') return '实例当前不可运行，暂停或失效时不能新建或修改自动化。'
+  if (props.instance.automation_state !== 'approved') {
+    return '这个 Bot 还没有获得无人值守批准，自动化入口不可用。'
+  }
+  return ''
+})
+
+const paramSpecs = computed(() => {
+  const schema = props.instance.bot?.automation_defaults?.params_schema
+  const properties = schema?.properties
+  if (!properties || typeof properties !== 'object') return []
+  return Object.entries(properties).map(([key, value]) => ({
+    key,
+    type: value?.type || 'string',
+    title: value?.title || key,
+    enum: Array.isArray(value?.enum) ? value.enum : null,
+    default: value?.default
+  }))
+})
+
+const load = async () => {
+  const requestedId = props.instance.instance_id
+  loading.value = true
+  loadError.value = ''
+  try {
+    const response = await botApi.listAutomations(requestedId)
+    if (requestedId !== props.instance.instance_id) return
+    automations.value = Array.isArray(response?.automations) ? response.automations : []
+  } catch (failure) {
+    if (requestedId !== props.instance.instance_id) return
+    loadError.value =
+      failure?.response?.data?.detail?.message || failure?.message || '无法读取自动化'
+  } finally {
+    if (requestedId === props.instance.instance_id) loading.value = false
+  }
+}
+
+const defaultParams = () => {
+  const params = {}
+  paramSpecs.value.forEach((spec) => {
+    if (spec.default !== undefined) params[spec.key] = spec.default
+  })
+  return params
+}
+
+const openEditor = (automation) => {
+  notice.value = null
+  if (automation) {
+    const schedule = automation.schedule || {
+      every: 'daily',
+      at: '08:00',
+      timezone: 'Asia/Shanghai'
+    }
+    editor.value = {
+      automationId: automation.automation_id,
+      revision: automation.revision,
+      enabled: Boolean(automation.enabled),
+      step: 1,
+      kind: automation.kind,
+      schedule: {
+        every: schedule.every || 'daily',
+        at: schedule.at || '08:00',
+        weekdays: Array.isArray(schedule.weekdays) ? [...schedule.weekdays] : [],
+        timezone: schedule.timezone || 'Asia/Shanghai'
+      },
+      eventKeys: Array.isArray(automation.events)
+        ? automation.events.map((entry) => entry.event_key).filter(Boolean)
+        : [],
+      eventFilters: Object.fromEntries(
+        (automation.events || []).map((entry) => [
+          entry.event_key,
+          { ...(entry.filters || {}) }
+        ])
+      ),
+      params: { ...defaultParams(), ...(automation.params || {}) },
+      saving: false,
+      error: ''
+    }
+    return
+  }
+  const defaults = props.instance.bot?.automation_defaults?.schedule || {}
+  const defaultKind = props.instance.bot?.automation_defaults?.events?.length
+    ? 'EVENT'
+    : 'SCHEDULE'
+  editor.value = {
+    automationId: null,
+    revision: null,
+    enabled: true,
+    step: 1,
+    kind: defaultKind,
+    schedule: {
+      every: defaults.every || 'daily',
+      at: defaults.at || '08:00',
+      weekdays: Array.isArray(defaults.weekdays) ? [...defaults.weekdays] : [],
+      timezone: defaults.timezone || 'Asia/Shanghai'
+    },
+    eventKeys: [...(props.instance.bot?.automation_defaults?.events || [])],
+    eventFilters: Object.fromEntries(
+      (props.instance.bot?.automation_defaults?.events || []).map((eventKey) => [eventKey, {}])
+    ),
+    params: defaultParams(),
+    saving: false,
+    error: ''
+  }
+}
+
+const closeEditor = () => {
+  editor.value = null
+}
+
+const nextStep = () => {
+  const state = editor.value
+  if (!state) return
+  state.error = ''
+  if (state.kind === 'EVENT' && !state.eventKeys.length) {
+    state.error = '请选择至少一个事件'
+    return
+  }
+  if (state.kind !== 'EVENT' && state.schedule.every === 'weekly' && !state.schedule.weekdays.length) {
+    state.error = '每周周期至少选择一天'
+    return
+  }
+  state.step = 2
+}
+
+const payloadFromEditor = () => {
+  const state = editor.value
+  const payload = {
+    kind: state.kind,
+    params: { ...state.params },
+    enabled: state.enabled !== false
+  }
+  if (state.kind === 'EVENT') {
+    payload.events = state.eventKeys.map((eventKey) => ({
+      event_key: eventKey,
+      filters: state.eventFilters?.[eventKey] || {}
+    }))
+  } else {
+    const schedule = {
+      every: state.schedule.every,
+      at: state.schedule.at,
+      timezone: state.schedule.timezone || 'Asia/Shanghai'
+    }
+    if (state.schedule.every === 'weekly') {
+      schedule.weekdays = [...state.schedule.weekdays]
+    }
+    payload.schedule = schedule
+  }
+  return payload
+}
+
+const save = async () => {
+  const state = editor.value
+  if (!state || state.saving) return
+  state.saving = true
+  state.error = ''
+  try {
+    if (state.automationId) {
+      const payload = payloadFromEditor()
+      delete payload.kind
+      await botApi.updateAutomation(props.instance.instance_id, state.automationId, {
+        revision: state.revision,
+        ...payload
+      })
+    } else {
+      await botApi.createAutomation(props.instance.instance_id, payloadFromEditor())
+    }
+    editor.value = null
+    notice.value = { kind: 'success', text: '自动化已保存。' }
+    await load()
+    emit('changed')
+  } catch (failure) {
+    state.error =
+      failure?.response?.data?.detail?.message || failure?.message || '保存失败，请留在原地重试'
+  } finally {
+    if (editor.value) editor.value.saving = false
+  }
+}
+
+const toggleEnabled = async (automation) => {
+  if (busyId.value) return
+  busyId.value = automation.automation_id
+  notice.value = null
+  try {
+    await botApi.updateAutomation(props.instance.instance_id, automation.automation_id, {
+      revision: automation.revision,
+      enabled: !automation.enabled
+    })
+    await load()
+  } catch (failure) {
+    notice.value = {
+      kind: 'error',
+      text: failure?.response?.data?.detail?.message || failure?.message || '开关保存失败'
+    }
+  } finally {
+    busyId.value = ''
+  }
+}
+
+const runNow = async (automation) => {
+  if (busyId.value) return
+  busyId.value = automation.automation_id
+  notice.value = null
+  try {
+    const item = await botApi.runAutomationNow(
+      props.instance.instance_id,
+      automation.automation_id
+    )
+    notice.value = {
+      kind: 'success',
+      text: `已创建事项：${item?.title || '立即运行'}`,
+      itemId: item?.item_id || ''
+    }
+    await load()
+    emit('changed')
+  } catch (failure) {
+    notice.value = {
+      kind: 'error',
+      text:
+        failure?.response?.data?.detail?.message || failure?.message || '立即运行没有开始'
+    }
+  } finally {
+    busyId.value = ''
+  }
+}
+
+const remove = async (automation) => {
+  if (busyId.value) return
+  if (!window.confirm(`删除「${kindLabel(automation.kind)}」自动化？历史事项会保留。`)) return
+  busyId.value = automation.automation_id
+  notice.value = null
+  try {
+    await botApi.deleteAutomation(props.instance.instance_id, automation.automation_id)
+    await load()
+    emit('changed')
+  } catch (failure) {
+    notice.value = {
+      kind: 'error',
+      text: failure?.response?.data?.detail?.message || failure?.message || '删除失败'
+    }
+  } finally {
+    busyId.value = ''
+  }
+}
+
+watch(
+  () => props.instance.instance_id,
+  () => {
+    automations.value = []
+    editor.value = null
+    notice.value = null
+    void load()
+  }
+)
+
+onMounted(load)
+
+defineExpose({ reload: load })
+</script>
+
+<style scoped>
+.automations-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.state,
+.empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 32px 12px;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  text-align: center;
+}
+
+.empty h2 {
+  margin: 0;
+  font-size: 14px;
+  color: var(--color-text);
+}
+
+.empty p {
+  margin: 0;
+}
+
+.state {
+  flex-direction: row;
+  justify-content: center;
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+}
+
+.row {
+  padding: 12px 0;
+  border-top: 1px solid var(--gray-150);
+}
+
+.row-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.row-copy h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.row-copy p {
+  margin: 4px 0 0;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+}
+
+.row-copy .row-meta {
+  color: var(--color-text-tertiary);
+  font-size: 11px;
+}
+
+.row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.chip {
+  flex: 0 0 auto;
+  padding: 2px 7px;
+  border: 1px solid var(--gray-150);
+  border-radius: 999px;
+  color: var(--color-text-secondary);
+  font-size: 10px;
+}
+
+.chip--accent {
+  border-color: var(--main-200);
+  background: var(--main-30);
+  color: var(--main-700);
+}
+
+.btn,
+.primary-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--gray-200);
+  border-radius: 7px;
+  background: var(--gray-0);
+  color: var(--color-text);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.primary-btn {
+  border-color: var(--main-color);
+  background: var(--main-color);
+  color: var(--main-0);
+}
+
+.btn:disabled,
+.primary-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.btn-ghost {
+  border-color: transparent;
+  background: transparent;
+  color: var(--color-text-secondary);
+}
+
+.btn-ghost:hover {
+  background: var(--gray-100);
+}
+
+.text-btn {
+  margin-left: 8px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--main-color);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.blocked-note {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--color-warning-50);
+  color: var(--color-warning-700);
+  font-size: 12px;
+}
+
+.notice {
+  display: flex;
+  align-items: center;
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--gray-50);
+  font-size: 12px;
+}
+
+.notice--error {
+  background: var(--color-error-50);
+  color: var(--color-error-700);
+}
+
+.create-row {
+  display: flex;
+  padding-top: 8px;
+  border-top: 1px solid var(--gray-150);
+}
+
+.inline-error {
+  margin: 0;
+  color: var(--color-error-700);
+  font-size: 12px;
+}
+
+.muted {
+  color: var(--color-text-tertiary);
+}
+
+.small {
+  font-size: 11px;
+}
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgb(0 0 0 / 35%);
+}
+
+.modal {
+  display: flex;
+  width: min(500px, 100%);
+  max-height: 90vh;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px;
+  overflow-y: auto;
+  border-radius: 12px;
+  background: var(--gray-0);
+}
+
+.modal-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.eyebrow {
+  margin: 0 0 3px;
+  color: var(--color-text-tertiary);
+  font-size: 11px;
+}
+
+.modal-head h2 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.icon-btn {
+  display: inline-flex;
+  width: 28px;
+  height: 28px;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--color-text-tertiary);
+  cursor: pointer;
+}
+
+.icon-btn:hover {
+  background: var(--gray-100);
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.field > span {
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.field input,
+.field select {
+  min-height: 32px;
+  padding: 0 8px;
+  border: 1px solid var(--gray-200);
+  border-radius: 7px;
+  background: var(--gray-0);
+  color: var(--color-text);
+  font-size: 12px;
+}
+
+.field-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.weekdays,
+.event-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+  gap: 6px;
+}
+
+.option {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.param {
+  display: grid;
+  grid-template-columns: 1fr 1.4fr;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.kv {
+  display: grid;
+  grid-template-columns: 84px 1fr;
+  gap: 8px 12px;
+  margin: 0;
+  font-size: 12px;
+}
+
+.kv dt {
+  color: var(--color-text-tertiary);
+}
+
+.kv dd {
+  margin: 0;
+  color: var(--color-text);
+}
+
+.modal-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.spinning {
+  animation: spin 0.9s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+</style>

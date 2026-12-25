@@ -10,6 +10,7 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuxi.agents.bot_manifest import (
+    BUILTIN_ROLE_PREFIXES,
     BotDeclaration,
     BotDeclarationError,
     derive_v1_manifest,
@@ -544,6 +545,7 @@ class AgentRepository:
         created_by: str | None = None,
         creator: User | None = None,
         installed_from: str | None = None,
+        commit: bool = True,
     ) -> Agent:
         resolved_is_subagent = resolve_agent_is_subagent(backend_id, is_subagent)
         if resolved_is_subagent and is_default:
@@ -617,6 +619,9 @@ class AgentRepository:
             updated_at=utc_now_naive(),
         )
         self.db.add(agent)
+        if not commit:
+            await self.db.flush()
+            return agent
         await self.db.commit()
         await self.db.refresh(agent)
         if is_default:
@@ -637,6 +642,7 @@ class AgentRepository:
         is_subagent: bool | None = None,
         updated_by: str | None = None,
         updater: User | None = None,
+        commit: bool = True,
     ) -> Agent:
         if is_subagent is not None:
             agent.is_subagent = resolve_agent_is_subagent(agent.backend_id, is_subagent)
@@ -696,8 +702,11 @@ class AgentRepository:
 
         agent.updated_by = updated_by
         agent.updated_at = utc_now_naive()
-        await self.db.commit()
-        await self.db.refresh(agent)
+        if commit:
+            await self.db.commit()
+            await self.db.refresh(agent)
+        else:
+            await self.db.flush()
         return agent
 
     async def delete(self, *, agent: Agent) -> None:
@@ -775,13 +784,10 @@ class AgentRepository:
         return data
 
 
-_BUILTIN_ROLE_PREFIXES = ("research_alert.", "reagent.", "research.topic_patrol")
-
-
 def _parse_custom_manifest(raw: dict, *, actor_role: str | None, backend_id: str, context: dict) -> AgentManifest:
     """自建清单：对话入口对管理者开放；后台任务只对平台管理员开放，且必须满足无人值守约束。"""
     manifest = parse_agent_manifest(raw)
-    if manifest.task is not None and any(role.startswith(_BUILTIN_ROLE_PREFIXES) for role in manifest.task.roles):
+    if manifest.task is not None and any(role.startswith(BUILTIN_ROLE_PREFIXES) for role in manifest.task.roles):
         raise AgentManifestError("自建智能体不能占用内置自动化角色")
     if "schedule" in manifest.surfaces:
         if actor_role != "superadmin":
@@ -835,9 +841,7 @@ def _save_bot_declaration(
         return
     declaration = parse_bot_declaration(config["bot"])
     capabilities = declaration.capabilities
-    if capabilities is not None and any(
-        role.startswith(_BUILTIN_ROLE_PREFIXES) for role in capabilities.roles
-    ):
+    if capabilities is not None and any(role.startswith(BUILTIN_ROLE_PREFIXES) for role in capabilities.roles):
         raise BotDeclarationError("自建智能体不能占用内置自动化角色")
     previous = (existing or {}).get("bot") if isinstance(existing, dict) else None
     previous_approved = bool(previous.get("unattended_approved")) if isinstance(previous, dict) else False

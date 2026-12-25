@@ -72,6 +72,14 @@
       "type": "boolean",
       "description": "Whether the requesting user may manage this instance and rerun/close its items."
     },
+    "bot": {
+      "type": "object",
+      "description": "Published bot declaration snapshot used by management surfaces for purpose, capabilities and automation defaults."
+    },
+    "automation_state": {
+      "enum": ["none", "pending_approval", "blocked", "approved"],
+      "description": "Live automation approval state resolved from the published declaration."
+    },
     "invalid_reason": {
       "enum": ["bot_not_found", "declaration_missing", "unattended_revoked", "binding_revoked", "owner_inactive"]
     },

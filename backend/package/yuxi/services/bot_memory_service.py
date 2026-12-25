@@ -10,7 +10,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 from yuxi.repositories.bot_repository import BotRepository
-from yuxi.services.bot_config import MEMORY_CONTENT_LIMIT
+from yuxi.services.bot_config import MEMORY_CONTENT_LIMIT, bots_enabled
 from yuxi.services.bot_errors import BotError
 from yuxi.storage.postgres.models_business import BotInstance, BotItem, BotMemory, BotMemoryRevision, User
 from yuxi.utils.datetime_utils import format_utc_datetime, utc_now_naive
@@ -30,14 +30,25 @@ UPKEEP_PROMPT = """你是这个 Bot 的记忆整理员。下面 <memory_data> �
 
 
 def can_read_memory(instance: BotInstance, user: User) -> bool:
-    """记忆只对 owner 与管理员可见。"""
-    return str(instance.owner_uid) == str(user.uid) or str(user.role) in ADMIN_ROLES
+    """记忆对 owner、管理员与绑定工作区的 Plane 管理员可见。"""
+    if str(instance.owner_uid) == str(user.uid) or str(user.role) in ADMIN_ROLES:
+        return True
+    admin_workspace = str(getattr(user, "plane_admin_workspace_id", "") or "")
+    if instance.visibility != "workspace":
+        return False
+    return bool(admin_workspace and instance.plane_workspace_id and str(instance.plane_workspace_id) == admin_workspace)
 
 
 def require_memory_access(instance: BotInstance, user: User) -> None:
     """没有读写权限时按 ``bot_memory_forbidden`` 拒绝。"""
     if not can_read_memory(instance, user):
         raise BotError("bot_memory_forbidden", "没有该实例记忆的访问权限")
+
+
+def _require_enabled() -> None:
+    """总开关关闭时记忆写接口统一按不存在处理。"""
+    if not bots_enabled():
+        raise BotError("bot_disabled", "当前部署未启用常驻 Bot")
 
 
 def _bounded(content: str) -> str:
@@ -65,9 +76,7 @@ async def _append_revision(
     memory = await repo.get_memory(str(instance_id), lock=True)
     now = utc_now_naive()
     if memory is None:
-        memory = await repo.add_memory(
-            BotMemory(instance_id=str(instance_id), content="", revision=0, updated_at=now)
-        )
+        memory = await repo.add_memory(BotMemory(instance_id=str(instance_id), content="", revision=0, updated_at=now))
     revision = int(memory.revision) + 1
     memory.content = content
     memory.revision = revision
@@ -107,9 +116,27 @@ async def read_memory(db: AsyncSession, *, instance: BotInstance, user: User) ->
                 "author_kind": row.author_kind,
                 "created_at": format_utc_datetime(row.created_at),
                 "size": len(row.content or ""),
+                "preview": (row.content or "").strip().replace("\n", " ")[:160],
             }
             for row in revisions
         ],
+    }
+
+
+async def read_memory_revision(db: AsyncSession, *, instance: BotInstance, user: User, revision: int) -> dict[str, Any]:
+    """读取一版记忆正文，供界面审阅 diff 与撤销前确认。"""
+    require_memory_access(instance, user)
+    target = await BotRepository(db).get_memory_revision(str(instance.id), int(revision))
+    if target is None:
+        raise BotError("bot_invalid_request", "指定的记忆修订不存在")
+    return {
+        "instance_id": str(instance.id),
+        "revision": int(target.revision),
+        "content": target.content or "",
+        "author_kind": target.author_kind,
+        "author_uid": target.author_uid or "",
+        "created_at": format_utc_datetime(target.created_at),
+        "size": len(target.content or ""),
     }
 
 
@@ -117,6 +144,7 @@ async def write_memory(
     db: AsyncSession, *, instance: BotInstance, user: User, content: str, request_id: str
 ) -> dict[str, Any]:
     """owner 或管理员写入新修订。"""
+    _require_enabled()
     require_memory_access(instance, user)
     text = _bounded(content)
     repo = BotRepository(db)
@@ -142,6 +170,7 @@ async def restore_memory(
     db: AsyncSession, *, instance: BotInstance, user: User, revision: int, request_id: str
 ) -> dict[str, Any]:
     """撤销到指定修订：以新修订写回旧正文，历史保持追加只记。"""
+    _require_enabled()
     require_memory_access(instance, user)
     repo = BotRepository(db)
     existing = await repo.get_memory_revision_by_request(str(instance.id), request_id)
@@ -221,9 +250,7 @@ async def apply_upkeep_output(db: AsyncSession, *, item: BotItem, text: str) -> 
         author_uid=str(instance.owner_uid),
         request_id=f"upkeep:{item.id}",
     )
-    await _emit_memory_event(
-        db, instance=instance, revision=revision, previous=previous, current=content, item=item
-    )
+    await _emit_memory_event(db, instance=instance, revision=revision, previous=previous, current=content, item=item)
 
 
 async def build_upkeep_prompt(db: AsyncSession, *, instance: BotInstance) -> str:
