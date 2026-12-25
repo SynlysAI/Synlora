@@ -45,6 +45,6 @@ M2 同时要把两端最小业务面接起来：Plane Dock 的常驻 Bot 条、�
 ## 验证
 
 - 真实 PostgreSQL 集成：`test/integration/services/test_bot_ledger.py` 13 项通过，覆盖范围快照、幂等重放、延迟中断、连续决策、并行动作恢复、过期、重跑和事件；跨仓 Schema 对齐测试通过。
-- 后端全量 unit、Web lint/build、Node unit 与工程契约检查通过；Plane 侧真实 PostgreSQL 契约、Web 类型检查/构建与 3,032 项组件测试通过。Plane 默认 5 秒超时下已有 `research-report-comments.test.tsx` 偶发首测超时，隔离运行与干净基线通过，不是本次回归。
+- 后端全量 unit、Web lint/build、Node unit 与工程契约检查通过；Plane 侧真实 PostgreSQL 契约、Web 类型检查/构建与合并 `develop` 后的 3,039 项组件测试通过。Plane 默认 5 秒超时下已有 `research-report-comments.test.tsx` 偶发首测超时，隔离运行与干净基线通过，不是本次回归。
 - 92 真实模型验收：运行 `20261225-203111`，40 项判定全部通过；S1 派发（含 6 次默认审批）、S2 每日无值守（只调用 Plane 只读工具）、S3 失败重跑、S4 提问回答续跑分别用 207、216、182、11 秒完成。记录见 Plane 仓库 `docs/verification/resident-bots-m2-92-20261225/README.md`。
 - 浏览器走查：Synlora 主会话 `@Bot`、Bot 首页直接派发、Plane 主会话 `@Bot`、两端问题卡回答与运行过程均通过；失败事项两端均显示“重新发起”，实际重跑链路由 S3 验证。临时会话与令牌已清理。
