@@ -162,6 +162,27 @@ def test_item_serialization_matches_contract():
         "bot-item.v1",
         bot_service.serialize_item(
             _item(
+                status="NEEDS_YOU",
+                run_status="interrupted",
+                decision={
+                    "kind": "approval",
+                    "run_id": "run-2",
+                    "created_at": "2026-12-25T00:00:00Z",
+                    "expires_at": "2026-12-26T00:00:00Z",
+                    "tool": {
+                        "name": "execute ×2",
+                        "args_preview": "[1/2] execute: one\n[2/2] execute: two",
+                        "resource": "",
+                    },
+                    "action_request_count": 2,
+                },
+            )
+        ),
+    )
+    _validate(
+        "bot-item.v1",
+        bot_service.serialize_item(
+            _item(
                 status="CLOSED",
                 closed_reason="completed",
                 closed_at=utc_now_naive(),

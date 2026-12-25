@@ -1338,7 +1338,12 @@ async def answer_item(
     kind = str(decision.get("kind") or "")
     if kind == "approval":
         approved = bool((payload or {}).get("approved"))
-        resume: Any = {"decisions": [{"type": "approve" if approved else "reject"}]}
+        decision_type = "approve" if approved else "reject"
+        try:
+            action_count = max(1, int(decision.get("action_request_count") or 1))
+        except (TypeError, ValueError):
+            action_count = 1
+        resume: Any = {"decisions": [{"type": decision_type} for _ in range(action_count)]}
     elif kind == "question":
         answers = (payload or {}).get("answers")
         if answers is not None and not isinstance(answers, dict):

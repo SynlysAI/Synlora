@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 import httpx
-from yuxi.services import bot_service
+from yuxi.services import bot_run_service, bot_service
 from yuxi.services import plane_bot_client
 from yuxi.services.bot_errors import BotError
 from yuxi.storage.postgres.models_business import BotAutomation, BotInstance, BotItem
@@ -433,3 +433,25 @@ def test_scope_key_is_deterministic_per_roster():
     assert first == second
     assert bot_service._scope_key(visibility="personal", owner_uid="u1", team=None) == "user:u1"
     assert bot_service._scope_key(visibility="workspace", owner_uid="u1", team=None) == "workspace"
+
+
+def test_build_decision_combines_parallel_approval_requests():
+    decision = bot_run_service.build_decision_from_interrupt(
+        {
+            "status": "human_approval_required",
+            "approval": {
+                "action_requests": [
+                    {"name": "execute", "args": {"command": "cat result-a.json"}},
+                    {"name": "execute", "args": {"command": "cat result-b.json"}},
+                ]
+            },
+        },
+        run_id="run-1",
+    )
+
+    assert decision is not None
+    assert decision["kind"] == "approval"
+    assert decision["action_request_count"] == 2
+    assert decision["tool"]["name"] == "execute ×2"
+    assert "result-a.json" in decision["tool"]["args_preview"]
+    assert "result-b.json" in decision["tool"]["args_preview"]

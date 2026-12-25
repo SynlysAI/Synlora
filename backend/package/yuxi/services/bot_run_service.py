@@ -293,19 +293,42 @@ def build_decision_from_interrupt(chunk: dict[str, Any], *, run_id: str) -> dict
     approval = chunk.get("approval") if isinstance(chunk.get("approval"), dict) else {}
     requests = approval.get("action_requests") or []
     if status == "human_approval_required" and requests:
-        first = requests[0] if isinstance(requests[0], dict) else {}
-        args = first.get("args") if isinstance(first.get("args"), dict) else first.get("arguments") or {}
-        try:
-            args_preview = json.dumps(args, ensure_ascii=False)[:600]
-        except (TypeError, ValueError):
-            args_preview = ""
-        tool_name = str(first.get("name") or first.get("tool") or "tool")
+        normalized_requests = []
+        for request in requests:
+            if not isinstance(request, dict):
+                continue
+            args = request.get("args") if isinstance(request.get("args"), dict) else request.get("arguments") or {}
+            try:
+                args_text = json.dumps(args, ensure_ascii=False)
+            except (TypeError, ValueError):
+                args_text = ""
+            normalized_requests.append(
+                {
+                    "name": str(request.get("name") or request.get("tool") or "tool"),
+                    "args": args_text,
+                    "resource": str(request.get("resource") or ""),
+                }
+            )
+        if not normalized_requests:
+            return None
+        action_count = len(normalized_requests)
+        first = normalized_requests[0]
+        if action_count == 1:
+            tool_name = first["name"]
+            args_preview = first["args"][:600]
+        else:
+            tool_name = f"{first['name']} ×{action_count}"[:120]
+            args_preview = "\n".join(
+                f"[{index}/{action_count}] {item['name']}: {item['args']}"
+                for index, item in enumerate(normalized_requests, start=1)
+            )[:1000]
         return {
             "kind": "approval",
             "run_id": run_id,
             "created_at": format_utc_datetime(now),
             "expires_at": format_utc_datetime(expires_at),
-            "tool": {"name": tool_name, "args_preview": args_preview, "resource": str(first.get("resource") or "")},
+            "tool": {"name": tool_name, "args_preview": args_preview, "resource": first["resource"][:500]},
+            "action_request_count": action_count,
         }
     questions = chunk.get("questions")
     if status == "ask_user_question_required" and isinstance(questions, list) and questions:

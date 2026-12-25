@@ -131,6 +131,11 @@
                 "args_preview": { "type": "string", "maxLength": 1000 },
                 "resource": { "type": ["string", "null"], "maxLength": 500 }
               }
+            },
+            "action_request_count": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Number of parallel tool calls covered by one approve/reject answer."
             }
           }
         },

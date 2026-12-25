@@ -453,11 +453,21 @@ async def test_decision_interrupt_answer_and_expiry(env):
         await db.commit()
         await bot_run_service.notify_bot_run_interrupt(
             run_id=str(resumed_run.id),
-            chunk={"status": "human_approval_required", "approval": {"action_requests": [{"name": "execute"}]}},
+            chunk={
+                "status": "human_approval_required",
+                "approval": {
+                    "action_requests": [
+                        {"name": "execute", "args": {"command": "cat a.json"}},
+                        {"name": "execute", "args": {"command": "cat b.json"}},
+                    ]
+                },
+            },
         )
         await db.refresh(answered)
         assert answered.status == "NEEDS_YOU"
         assert answered.answer is None
+        assert answered.decision["action_request_count"] == 2
+        assert answered.decision["tool"]["name"] == "execute ×2"
 
         second_answer = await bot_service.answer_item(
             db,
@@ -469,6 +479,9 @@ async def test_decision_interrupt_answer_and_expiry(env):
         assert second_answer.status == "IN_PROGRESS"
         assert second_answer.run_id != resumed_run.id
         assert second_answer.answer["payload"] == {"approved": True}
+        second_resume = await db.scalar(select(AgentRun).where(AgentRun.id == second_answer.run_id))
+        resume_input = await db.scalar(select(Message).where(Message.id == second_resume.input_message_id))
+        assert len(__import__("json").loads(resume_input.content)["decisions"]) == 2
 
         # 过期决策：取消仍在等待的运行并关闭事项。
         second = await bot_service.dispatch(
