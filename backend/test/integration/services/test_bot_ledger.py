@@ -460,7 +460,10 @@ async def test_decision_interrupt_answer_and_expiry(env):
         await db.commit()
         await bot_run_service.notify_bot_run_interrupt(
             run_id=str(second_run.id),
-            chunk={"status": "human_approval_required", "approval": {"action_requests": [{"name": "plane_x", "args": {}}]}},
+            chunk={
+                "status": "human_approval_required",
+                "approval": {"action_requests": [{"name": "plane_x", "args": {}}]},
+            },
         )
         await db.refresh(second)
         second.decision["expires_at"] = (utc_now_naive() - timedelta(hours=1)).isoformat() + "Z"
@@ -473,6 +476,76 @@ async def test_decision_interrupt_answer_and_expiry(env):
         assert second.closed_reason == "expired"
         refreshed_run = await db.scalar(select(AgentRun).where(AgentRun.id == second_run.id))
         assert refreshed_run.status == "cancelled"
+
+
+@pytest.mark.asyncio
+async def test_interrupted_projection_waits_for_decision_stream(env, monkeypatch):
+    stream_rows: list[dict] = []
+
+    async def _list_stream_events(*_args, **_kwargs):
+        return stream_rows
+
+    monkeypatch.setattr(bot_run_service, "list_run_stream_events", _list_stream_events)
+    async with env.factory() as db:
+        instance = await _create_instance(db, env, concurrency_limit=4)
+        user = await _user(db, env)
+        item = await bot_service.dispatch(
+            db,
+            user=user,
+            instance=instance,
+            intent="审批后继续巡检",
+            request_id=f"dispatch-{uuid.uuid4().hex[:16]}",
+        )
+        run = await db.scalar(select(AgentRun).where(AgentRun.id == item.run_id))
+        run.status = "interrupted"
+        run.error_type = "human_approval_required"
+        run.finished_at = utc_now_naive()
+        await db.commit()
+
+        await bot_run_service.project_bot_run(db, item=item)
+        await db.refresh(item)
+        assert item.status == "IN_PROGRESS"
+        assert item.closed_reason is None
+
+        stream_rows.append(
+            {
+                "event_type": "interrupt",
+                "payload": {
+                    "payload": {
+                        "chunk": {
+                            "status": "human_approval_required",
+                            "approval": {
+                                "action_requests": [{"name": "execute", "args": {"command": "cat result.json"}}]
+                            },
+                        }
+                    }
+                },
+            }
+        )
+        await bot_run_service.project_bot_run(db, item=item)
+        await db.refresh(item)
+        assert item.status == "NEEDS_YOU"
+        assert item.decision["kind"] == "approval"
+        assert item.decision["tool"]["name"] == "execute"
+
+        stale = await bot_service.dispatch(
+            db,
+            user=user,
+            instance=instance,
+            intent="中断负载永久丢失",
+            request_id=f"dispatch-{uuid.uuid4().hex[:16]}",
+        )
+        stale_run = await db.scalar(select(AgentRun).where(AgentRun.id == stale.run_id))
+        stale_run.status = "interrupted"
+        stale_run.finished_at = utc_now_naive() - timedelta(seconds=bot_run_service.DECISION_STREAM_GRACE_SECONDS + 1)
+        await db.commit()
+        stream_rows.clear()
+
+        await bot_run_service.project_bot_run(db, item=stale)
+        await db.refresh(stale)
+        assert stale.status == "CLOSED"
+        assert stale.closed_reason == "failed"
+        assert "bot_decision_unavailable" in stale.summary
 
 
 @pytest.mark.asyncio

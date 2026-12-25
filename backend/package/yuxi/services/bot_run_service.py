@@ -41,6 +41,7 @@ BOT_RUN_SOURCE = "bot"
 BOT_RUN_CHANNEL = "bot"
 BOT_SURFACE = "bot"
 RESULT_ENVELOPE_SCHEMA = "plane-agent-result.v1"
+DECISION_STREAM_GRACE_SECONDS = 60
 
 
 def _bot_service():
@@ -400,6 +401,14 @@ async def project_bot_run(db: AsyncSession, *, item: BotItem) -> None:
             return
         decision = await _decision_from_stream(run_id=str(run.id))
         if decision is None:
+            # worker 先提交 interrupted，再写入中断事件流；轮询投影可能落在两步之间。
+            # 给事件落盘留出短暂窗口，避免把仍可恢复的决策误判为不可恢复。
+            settled_at = run.finished_at or run.updated_at
+            if (
+                settled_at is not None
+                and (utc_now_naive() - settled_at).total_seconds() < DECISION_STREAM_GRACE_SECONDS
+            ):
+                return
             # 中断负载已不可恢复：不留悬挂事项，按稳定错误码收敛。
             await service.fail_item(
                 db,
