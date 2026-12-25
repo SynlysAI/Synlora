@@ -811,7 +811,12 @@ async def create_item(
         db,
         item=item,
         event_type="item.created",
-        payload={"status": item.status, "source": item.source, "title": item.title},
+        payload={
+            "status": item.status,
+            "source": item.source,
+            "title": item.title,
+            "evidence_refs": list(item.evidence_refs or []),
+        },
     )
     return item
 
@@ -858,7 +863,7 @@ async def mark_item_needs_you(
         db,
         item=item,
         event_type="item.needs_you",
-        payload={"decision": decision},
+        payload={"decision": decision, "evidence_refs": list(item.evidence_refs or [])},
         source_key=f"{source_key}:needs_you" if source_key else None,
     )
 
@@ -881,7 +886,7 @@ async def _close(
         db,
         item=item,
         event_type="item.closed",
-        payload={"closed_reason": reason},
+        payload={"closed_reason": reason, "evidence_refs": list(item.evidence_refs or [])},
         source_key=f"{source_key}:closed" if source_key else None,
     )
 
