@@ -447,6 +447,29 @@ async def test_decision_interrupt_answer_and_expiry(env):
             )
         assert excinfo.value.code in ("bot_decision_already_answered", "bot_decision_expired")
 
+        # 续跑后出现的新决策使用同一事项，但应可独立回答。
+        resumed_run = await db.scalar(select(AgentRun).where(AgentRun.id == answered.run_id))
+        resumed_run.status = "interrupted"
+        await db.commit()
+        await bot_run_service.notify_bot_run_interrupt(
+            run_id=str(resumed_run.id),
+            chunk={"status": "human_approval_required", "approval": {"action_requests": [{"name": "execute"}]}},
+        )
+        await db.refresh(answered)
+        assert answered.status == "NEEDS_YOU"
+        assert answered.answer is None
+
+        second_answer = await bot_service.answer_item(
+            db,
+            user=user,
+            item=answered,
+            request_id=f"answer-{uuid.uuid4().hex[:16]}",
+            payload={"approved": True},
+        )
+        assert second_answer.status == "IN_PROGRESS"
+        assert second_answer.run_id != resumed_run.id
+        assert second_answer.answer["payload"] == {"approved": True}
+
         # 过期决策：取消仍在等待的运行并关闭事项。
         second = await bot_service.dispatch(
             db,

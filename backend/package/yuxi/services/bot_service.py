@@ -902,6 +902,7 @@ async def mark_item_needs_you(
 ) -> None:
     """运行被决策中断：事项转待你处理并写 ``item.needs_you``。"""
     item.decision = decision
+    item.answer = None
     item.run_status = "interrupted"
     await _set_status(db, item=item, status="NEEDS_YOU", source_key=source_key)
     await append_item_event(
