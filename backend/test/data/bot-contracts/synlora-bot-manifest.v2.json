@@ -29,6 +29,7 @@
     },
     "capabilities": { "$ref": "#/$defs/capabilities" },
     "automation_defaults": { "$ref": "#/$defs/automationDefaults" },
+    "notification_defaults": { "$ref": "#/$defs/notification" },
     "approval": {
       "enum": ["default", "always_trust"],
       "description": "Default permission mode for session-driven runs. Unattended runs always use always_allow with read-only tools."
@@ -212,6 +213,59 @@
       "properties": {
         "is_template": { "type": "boolean" },
         "version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$" }
+      }
+    },
+    "notification": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Default notification and escalation policy for new instances. Instances may override each section.",
+      "properties": {
+        "recipients": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "mode": { "enum": ["owner", "ask_scope", "roles"] },
+            "roles": {
+              "type": "array",
+              "items": { "$ref": "#/$defs/identifier" },
+              "uniqueItems": true,
+              "maxItems": 20
+            },
+            "include_owner": { "type": "boolean" }
+          }
+        },
+        "escalation": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "after_hours": { "type": "integer", "minimum": 1, "maximum": 720 },
+            "mode": { "enum": ["owner", "roles"] },
+            "roles": {
+              "type": "array",
+              "items": { "$ref": "#/$defs/identifier" },
+              "uniqueItems": true,
+              "maxItems": 20
+            }
+          }
+        },
+        "channels": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "inbox": { "type": "boolean" },
+            "email": { "type": "boolean" },
+            "webhook": { "type": "boolean" }
+          }
+        },
+        "limits": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "daily_cap": { "type": "integer", "minimum": 0, "maximum": 100 },
+            "cooldown_hours": { "type": "integer", "minimum": 0, "maximum": 720 }
+          }
+        }
       }
     }
   }

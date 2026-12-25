@@ -26,9 +26,13 @@ def _require_enabled() -> None:
     bot_service.require_enabled()
 
 
-async def _instance_with_counts(db: AsyncSession, instance) -> dict[str, Any]:
+async def _instance_with_counts(db: AsyncSession, instance, *, user) -> dict[str, Any]:
     counts = await BotRepository(db).counts_for_instances([str(instance.id)])
-    return bot_service.serialize_instance(instance, counts=counts.get(str(instance.id)))
+    return bot_service.serialize_instance(
+        instance,
+        counts=counts.get(str(instance.id)),
+        can_manage=bot_service.can_manage_instance(instance, user),
+    )
 
 
 @bot_router.get("")
@@ -59,7 +63,7 @@ async def create_bot(
 ) -> dict[str, Any]:
     """启用实例（个人、团队或工作区）。"""
     instance = await bot_service.create_instance(db, user=user, payload=payload)
-    return await _instance_with_counts(db, instance)
+    return await _instance_with_counts(db, instance, user=user)
 
 
 @bot_router.get("/templates")
@@ -119,6 +123,28 @@ async def get_item(
     item = await bot_service.get_item_for_user(db, user=user, item_id=item_id)
     await bot_service.project_item(db, item=item)
     return bot_service.serialize_item(item)
+
+
+@bot_router.get("/items/{item_id}/events")
+async def get_item_events(
+    item_id: str,
+    after_seq: int = 0,
+    limit: int = Query(200, ge=1, le=500),
+    tail: bool = False,
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """事项已落库事件；运行结束后仍可追溯。"""
+    _require_enabled()
+    events = await bot_service.list_item_events(
+        db,
+        user=user,
+        item_id=item_id,
+        after_seq=after_seq,
+        limit=limit,
+        tail=tail,
+    )
+    return {"events": events}
 
 
 @bot_router.post("/items/{item_id}/answer")
@@ -267,7 +293,7 @@ async def get_bot(
     """实例详情。"""
     _require_enabled()
     instance = await bot_service.get_instance(db, user=user, instance_id=instance_id)
-    return await _instance_with_counts(db, instance)
+    return await _instance_with_counts(db, instance, user=user)
 
 
 @bot_router.patch("/{instance_id}")
@@ -280,7 +306,7 @@ async def patch_bot(
     """设置、暂停与恢复。"""
     instance = await bot_service.get_instance(db, user=user, instance_id=instance_id, for_manage=True)
     instance = await bot_service.update_instance(db, user=user, instance=instance, payload=payload)
-    return await _instance_with_counts(db, instance)
+    return await _instance_with_counts(db, instance, user=user)
 
 
 @bot_router.get("/{instance_id}/items")
@@ -320,7 +346,7 @@ async def dispatch(
         instance=instance,
         intent=str(payload.get("intent") or ""),
         request_id=str(payload.get("request_id") or ""),
-        params=payload.get("params") if isinstance(payload.get("params"), dict) else None,
+        params=payload.get("params"),
     )
     return bot_service.serialize_item(item)
 

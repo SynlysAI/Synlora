@@ -552,6 +552,14 @@ async def notify_bot_run_interrupt(*, run_id: str, chunk: dict[str, Any]) -> Non
         logger.warning("bot interrupt hook failed: run=%s", run_id, exc_info=True)
 
 
+async def _project_progress_best_effort(db: AsyncSession, *, item: BotItem) -> None:
+    """工具进度是辅助信息，Redis 或事件投影失败时不能阻断终态收敛。"""
+    try:
+        await project_progress(db, item=item)
+    except Exception:
+        logger.warning("bot progress projection failed: item=%s", item.id, exc_info=True)
+
+
 async def notify_bot_run_terminal(*, run_id: str) -> None:
     """worker 终态钩子：投影结果、关闭事项并排队结算（尽力而为）。"""
     try:
@@ -559,6 +567,7 @@ async def notify_bot_run_terminal(*, run_id: str) -> None:
             item = await db.scalar(select(BotItem).where(BotItem.run_id == str(run_id)))
             if item is None:
                 return
+            await _project_progress_best_effort(db, item=item)
             await project_bot_run(db, item=item)
     except Exception:
         logger.warning("bot terminal hook failed: run=%s", run_id, exc_info=True)
@@ -572,7 +581,7 @@ async def reconcile_bot_runs(*, limit: int = 100) -> int:
             items = await BotRepository(db).list_items_with_active_runs(limit=limit)
             for item in items:
                 try:
-                    await project_progress(db, item=item)
+                    await _project_progress_best_effort(db, item=item)
                     await project_bot_run(db, item=item)
                     processed += 1
                 except Exception:

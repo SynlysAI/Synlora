@@ -4,6 +4,7 @@ import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'
 import {
   BarChart3,
+  Bot,
   ClipboardList,
   LibraryBig,
   Box,
@@ -29,6 +30,7 @@ import UserInfoComponent from '@/components/UserInfoComponent.vue'
 import TaskCenterDrawer from '@/components/TaskCenterDrawer.vue'
 import SettingsModal from '@/components/SettingsModal.vue'
 import ConversationNavSection from '@/components/ConversationNavSection.vue'
+import BotSidebarSection from '@/components/BotSidebarSection.vue'
 import GlobalSearchModal from '@/components/GlobalSearchModal.vue'
 import ResponsiveDrawer from '@/components/shared/ResponsiveDrawer.vue'
 import { searchWorkspaceFiles } from '@/apis/workspace_api'
@@ -163,6 +165,13 @@ const mainList = computed(() => {
     path: '/agent-manage',
     icon: Box,
     activeIcon: Box
+  })
+
+  items.push({
+    name: '常驻 Bot',
+    path: '/bots',
+    icon: Bot,
+    activeIcon: Bot
   })
 
   items.push({
@@ -518,6 +527,7 @@ provide('settingsModal', {
           <span class="nav-text">{{ item.name }}</span>
         </RouterLink>
       </div>
+      <BotSidebarSection v-if="!desktopSidebarCollapsed" />
       <div class="fill">
         <ConversationNavSection
           v-if="!desktopSidebarCollapsed"

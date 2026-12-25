@@ -25,6 +25,7 @@ from yuxi.storage.postgres.models_business import (
     Conversation,
     ConversationStats,
     Message,
+    PlaneAccountLink,
     Project,
     ToolCall,
     User,
@@ -198,16 +199,95 @@ async def test_instance_creation_is_idempotent_and_scoped(env):
 
 
 @pytest.mark.asyncio
+async def test_visible_instances_include_linked_workspaces_and_isolate_dock_scope(env):
+    async with env.factory() as db:
+        user = await _user(db, env)
+        personal = await _create_instance(db, env)
+        workspace_one_id = str(uuid.uuid4())
+        workspace_two_id = str(uuid.uuid4())
+        workspace_owned_id = str(uuid.uuid4())
+        workspace_one = await bot_service.create_instance(
+            db,
+            user=user,
+            payload={
+                "request_id": f"create-ws1-{uuid.uuid4().hex[:16]}",
+                "bot_slug": env.slug,
+                "visibility": "workspace",
+                "plane_workspace": {"workspace_id": workspace_one_id, "workspace_slug": "one"},
+            },
+        )
+        workspace_two = await bot_service.create_instance(
+            db,
+            user=user,
+            payload={
+                "request_id": f"create-ws2-{uuid.uuid4().hex[:16]}",
+                "bot_slug": env.slug,
+                "visibility": "workspace",
+                "plane_workspace": {"workspace_id": workspace_two_id, "workspace_slug": "two"},
+            },
+        )
+        owned_without_link = await bot_service.create_instance(
+            db,
+            user=user,
+            payload={
+                "request_id": f"create-owned-{uuid.uuid4().hex[:16]}",
+                "bot_slug": env.slug,
+                "visibility": "workspace",
+                "plane_workspace": {"workspace_id": workspace_owned_id, "workspace_slug": "owned"},
+            },
+        )
+        other_user = User(
+            username=f"other-{uuid.uuid4().hex[:8]}",
+            uid=f"other-{uuid.uuid4().hex[:8]}",
+            password_hash="test",
+            role="user",
+        )
+        db.add(other_user)
+        await db.flush()
+        workspace_two.owner_uid = other_user.uid
+        db.add(
+            PlaneAccountLink(
+                account_link_id=f"link-{uuid.uuid4().hex}",
+                plane_workspace_id=workspace_one_id,
+                plane_user_id=f"plane-user-{uuid.uuid4().hex[:8]}",
+                synlora_user_id=user.id,
+                synlora_username=user.uid,
+            )
+        )
+        await db.commit()
+
+        native, _ = await bot_service.list_visible_instances(db, user=user)
+        native_ids = {item["instance_id"] for item in native}
+        assert str(personal.id) in native_ids
+        assert str(workspace_one.id) in native_ids
+        assert str(owned_without_link.id) in native_ids
+        assert str(workspace_two.id) not in native_ids
+
+        dock, _ = await bot_service.list_visible_instances(
+            db,
+            user=user,
+            plane_workspace_id=workspace_one_id,
+        )
+        assert {item["instance_id"] for item in dock} == {str(workspace_one.id)}
+        await db.delete(workspace_two)
+        await db.flush()
+        await db.delete(other_user)
+        await db.commit()
+
+
+@pytest.mark.asyncio
 async def test_dispatch_creates_first_class_run_and_projects_completion(env):
     async with env.factory() as db:
         instance = await _create_instance(db, env)
         user = await _user(db, env)
+        dispatch_request_id = f"dispatch-{uuid.uuid4().hex[:16]}"
         item = await bot_service.dispatch(
             db,
             user=user,
             instance=instance,
             intent="巡检本课题的进度风险",
-            request_id=f"dispatch-{uuid.uuid4().hex[:16]}",
+            request_id=dispatch_request_id,
+            params={"lookback_days": 7},
         )
         assert item.status == "IN_PROGRESS"
         assert item.run_id and item.thread_id
@@ -218,6 +298,16 @@ async def test_dispatch_creates_first_class_run_and_projects_completion(env):
         assert (run.origin_metadata or {})["bot"]["item_id"] == str(item.id)
         assert (run.origin_metadata or {})["bot"]["kind"] == "dispatch"
         assert await _events(db, str(item.id)) == ["item.created", "item.status_changed", "run.started"]
+        with pytest.raises(BotError) as conflict:
+            await bot_service.dispatch(
+                db,
+                user=user,
+                instance=instance,
+                intent="巡检本课题的进度风险",
+                request_id=dispatch_request_id,
+                params={"lookback_days": 14},
+            )
+        assert conflict.value.code == "bot_request_conflict"
 
         # 并发上限：第二条派发被拒绝，不隐藏排队。
         with pytest.raises(BotError) as excinfo:
@@ -266,6 +356,26 @@ async def test_dispatch_creates_first_class_run_and_projects_completion(env):
         assert item.evidence_refs == ["ResearchChainNodeTask:1", "stage:2"]
         assert "run.completed" in await _events(db, str(item.id))
         assert "item.closed" in await _events(db, str(item.id))
+        persisted = await bot_service.list_item_events(db, user=user, item_id=str(item.id))
+        assert [event["type"] for event in persisted] == await _events(db, str(item.id))
+        assert all(event["item_id"] == str(item.id) for event in persisted)
+        tail = await bot_service.list_item_events(
+            db,
+            user=user,
+            item_id=str(item.id),
+            after_seq=int(persisted[-2]["seq"]),
+        )
+        assert [event["type"] for event in tail] == [persisted[-1]["type"]]
+        latest = await bot_service.list_item_events(
+            db,
+            user=user,
+            item_id=str(item.id),
+            limit=2,
+            tail=True,
+        )
+        assert [event["seq"] for event in latest] == [
+            event["seq"] for event in persisted[-2:]
+        ]
 
         # 重复投影不产生重复事件。
         before = await _events(db, str(item.id))
@@ -761,3 +871,37 @@ async def test_outbox_bind_retry_exhaustion_marks_instance_invalid(env, monkeypa
         assert instance.invalid_reason == "binding_revoked"
         remaining = await db.scalar(select(BotOutboxCall).where(BotOutboxCall.id == f"bind:{instance.id}"))
         assert remaining is None
+
+
+@pytest.mark.asyncio
+async def test_terminal_hook_closes_item_when_progress_projection_fails(env, monkeypatch):
+    """Redis 进度投影失败不能阻断终态落库与事项关闭。"""
+    async with env.factory() as db:
+        instance = await _create_instance(db, env)
+        user = await _user(db, env)
+        item = await bot_service.dispatch(
+            db,
+            user=user,
+            instance=instance,
+            intent="巡检",
+            request_id=f"dispatch-terminal-{uuid.uuid4().hex[:12]}",
+        )
+        run = await db.scalar(select(AgentRun).where(AgentRun.id == item.run_id))
+        assert run is not None
+        run.status = "failed"
+        run.error_type = "test_failure"
+        run.error_message = "模拟失败"
+        run.finished_at = utc_now_naive()
+        await db.commit()
+
+        async def broken_progress(*args, **kwargs):
+            raise RuntimeError("redis unavailable")
+
+        monkeypatch.setattr(bot_run_service, "project_progress", broken_progress)
+        await bot_run_service.notify_bot_run_terminal(run_id=str(run.id))
+
+    async with env.factory() as db:
+        refreshed = await db.scalar(select(BotItem).where(BotItem.id == str(item.id)))
+        assert refreshed is not None
+        assert refreshed.status == "CLOSED"
+        assert refreshed.closed_reason == "failed"

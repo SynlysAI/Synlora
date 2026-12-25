@@ -142,7 +142,11 @@ async def create_bot(
     _require_delegated_workspace(authorization, plane_workspace.get("workspace_id"))
     instance = await bot_service.create_instance(db, user=user, payload=payload)
     counts = await BotRepository(db).counts_for_instances([str(instance.id)])
-    return bot_service.serialize_instance(instance, counts=counts.get(str(instance.id)))
+    return bot_service.serialize_instance(
+        instance,
+        counts=counts.get(str(instance.id)),
+        can_manage=bot_service.can_manage_instance(instance, user),
+    )
 
 
 @bot_compat.get("/bots/subscriptions")
@@ -184,7 +188,11 @@ async def get_bot(
     _require_user(user)
     instance = await bot_service.get_instance(db, user=user, instance_id=instance_id)
     counts = await BotRepository(db).counts_for_instances([str(instance.id)])
-    return bot_service.serialize_instance(instance, counts=counts.get(str(instance.id)))
+    return bot_service.serialize_instance(
+        instance,
+        counts=counts.get(str(instance.id)),
+        can_manage=bot_service.can_manage_instance(instance, user),
+    )
 
 
 @bot_compat.patch("/bots/{instance_id}")
@@ -199,7 +207,11 @@ async def patch_bot(
     instance = await bot_service.get_instance(db, user=user, instance_id=instance_id, for_manage=True)
     instance = await bot_service.update_instance(db, user=user, instance=instance, payload=payload)
     counts = await BotRepository(db).counts_for_instances([str(instance.id)])
-    return bot_service.serialize_instance(instance, counts=counts.get(str(instance.id)))
+    return bot_service.serialize_instance(
+        instance,
+        counts=counts.get(str(instance.id)),
+        can_manage=bot_service.can_manage_instance(instance, user),
+    )
 
 
 @bot_compat.get("/bots/{instance_id}/items")
@@ -241,7 +253,7 @@ async def dispatch(
         instance=instance,
         intent=str(payload.get("intent") or ""),
         request_id=str(payload.get("request_id") or ""),
-        params=payload.get("params") if isinstance(payload.get("params"), dict) else None,
+        params=payload.get("params"),
     )
     return bot_service.serialize_item(item)
 
@@ -407,6 +419,29 @@ async def get_item(
     item = await bot_service.get_item_for_user(db, user=user, item_id=item_id)
     await bot_service.project_item(db, item=item)
     return bot_service.serialize_item(item)
+
+
+@bot_compat.get("/bot-items/{item_id}/events")
+async def get_item_events(
+    item_id: str,
+    after_seq: int = 0,
+    limit: int = Query(200, ge=1, le=500),
+    tail: bool = False,
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """事项已落库事件：运行结束后仍可按 seq 追溯。"""
+    bot_service.require_enabled()
+    _require_user(user)
+    events = await bot_service.list_item_events(
+        db,
+        user=user,
+        item_id=item_id,
+        after_seq=after_seq,
+        limit=limit,
+        tail=tail,
+    )
+    return {"events": events}
 
 
 @bot_compat.post("/bot-items/{item_id}/answer")

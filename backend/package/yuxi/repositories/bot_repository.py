@@ -90,6 +90,16 @@ class BotRepository:
         )
         return list(result.scalars().all())
 
+    async def list_owned_workspace_instances(self, *, owner_uid: str) -> list[BotInstance]:
+        """列出本人启用的工作区实例，确保账号尚未回填链接时也能看到自己的配置。"""
+        result = await self.db.execute(
+            select(BotInstance).where(
+                BotInstance.owner_uid == str(owner_uid),
+                BotInstance.visibility == "workspace",
+            )
+        )
+        return list(result.scalars().all())
+
     async def list_candidate_instances(
         self,
         *,
@@ -323,12 +333,25 @@ class BotRepository:
         )
         return list(result.scalars().all())
 
-    async def list_item_events(self, item_id: str, *, after_seq: int = 0, limit: int = 200) -> list[BotItemEvent]:
+    async def list_item_events(
+        self,
+        item_id: str,
+        *,
+        after_seq: int = 0,
+        limit: int = 200,
+        tail: bool = False,
+    ) -> list[BotItemEvent]:
+        bounded_limit = min(max(1, limit), 500)
+        statement = select(BotItemEvent).where(
+            BotItemEvent.item_id == str(item_id), BotItemEvent.seq > int(after_seq)
+        )
+        if tail and not after_seq:
+            result = await self.db.execute(
+                statement.order_by(BotItemEvent.seq.desc()).limit(bounded_limit)
+            )
+            return list(reversed(result.scalars().all()))
         result = await self.db.execute(
-            select(BotItemEvent)
-            .where(BotItemEvent.item_id == str(item_id), BotItemEvent.seq > int(after_seq))
-            .order_by(BotItemEvent.seq.asc())
-            .limit(min(max(1, limit), 500))
+            statement.order_by(BotItemEvent.seq.asc()).limit(bounded_limit)
         )
         return list(result.scalars().all())
 

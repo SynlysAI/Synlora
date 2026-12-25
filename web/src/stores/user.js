@@ -4,6 +4,7 @@ import { authApi } from '@/apis/auth_api'
 import { useAgentStore } from './agent'
 import { useProjectsStore } from './projects'
 import { useResearchSpaceStore } from './researchSpace'
+import { useBotsStore } from './bots'
 
 // Plane 门户跳转在 URL fragment 中携带 `#token=<委托令牌>`（一次性消费）
 const PORTAL_HASH_TOKEN_RE = /token=([^&]+)/
@@ -28,6 +29,7 @@ export const useUserStore = defineStore('user', () => {
   // 动作
   function applySession(data) {
     useProjectsStore().reset()
+    useBotsStore().reset()
     // 科研空间快照属于上一个账号：换号时必须清掉。
     useResearchSpaceStore().reset()
     token.value = data.access_token
@@ -95,6 +97,7 @@ export const useUserStore = defineStore('user', () => {
     agentStore.reset()
     useProjectsStore().reset()
     useResearchSpaceStore().reset()
+    useBotsStore().reset()
 
     // 只清除 token
     localStorage.removeItem('user_token')

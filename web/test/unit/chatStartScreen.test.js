@@ -26,6 +26,7 @@ test('路由决定新建布局，已有线程的加载和空消息不显示居�
               isNewConversation,
               isLoadingMessages,
               conversations,
+              botDispatchNotice: null,
               randomGreeting: '欢迎测试'
             }),
             render

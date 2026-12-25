@@ -152,6 +152,7 @@ async def authorize_run(
     kind: str,
     request_id: str,
     target: dict[str, Any] | None = None,
+    params: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """为一次运行签发 grant；失败即不运行。
 
@@ -172,6 +173,8 @@ async def authorize_run(
     }
     if target:
         payload["target"] = target
+    if params:
+        payload["params"] = params
     response = await _post(
         url=f"{_base_url(workspace_id)}/authorize-run/",
         plane_user_id=plane_user_id,

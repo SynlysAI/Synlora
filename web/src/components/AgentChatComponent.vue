@@ -111,7 +111,7 @@
                     :is-processing="isDisplayMessageProcessing(row.conv, displayItem)"
                     :show-refs="showMsgRefs(displayItem.message, row.conv)"
                     :hide-tool-calls="true"
-                    :mention="mentionConfig"
+                    :mention="botMentionConfig"
                     @retry="retryMessage(displayItem.message)"
                   >
                   </AgentMessageComponent>
@@ -127,7 +127,7 @@
                     :message-count="displayItem.messageCount"
                     :tool-call-count="displayItem.toolCallCount"
                     :duration-ms="displayItem.durationMs"
-                    :mention="mentionConfig"
+                    :mention="botMentionConfig"
                   />
                 </template>
                 <div v-if="!row.displayItems.length && row.conv.run" class="chat-inline-notice">
@@ -180,6 +180,29 @@
               <div v-if="isLoadingMessages" class="chat-loading" role="status">
                 <div class="loading-spinner" aria-hidden="true"></div>
                 <span>正在加载消息...</span>
+              </div>
+
+              <div
+                v-if="botDispatchNotice"
+                class="bot-dispatch-notice"
+                role="status"
+                aria-live="polite"
+              >
+                <span>已交给 {{ botDispatchNotice.name }}，事项已创建</span>
+                <button
+                  type="button"
+                  @click="openBotItem(botDispatchNotice.instanceId, botDispatchNotice.itemId)"
+                >
+                  查看事项
+                </button>
+                <button
+                  type="button"
+                  class="bot-dispatch-close"
+                  aria-label="关闭 Bot 派发提示"
+                  @click="botDispatchNotice = null"
+                >
+                  <span aria-hidden="true">×</span>
+                </button>
               </div>
 
               <!-- 打招呼区域 - 在输入框上方 -->
@@ -281,7 +304,7 @@
                     :is-loading="shouldShowStopButton"
                     :disabled="!currentAgent || currentToolApprovalVisible"
                     :send-button-disabled="isSendButtonDisabled"
-                    :mention="mentionConfig"
+                    :mention="botMentionConfig"
                     :thread-id="currentChatId"
                     :show-extra="!currentChatId"
                     :supports-file-upload="supportsFileUpload"
@@ -896,6 +919,7 @@ import {
   onDeactivated
 } from 'vue'
 import { message } from 'ant-design-vue'
+import { useRouter } from 'vue-router'
 import {
   FlaskConical,
   Bug,
@@ -936,6 +960,7 @@ import {
 } from '@/utils/contextUsage'
 import { AgentValidator } from '@/utils/agentValidator'
 import { useAgentStore } from '@/stores/agent'
+import { useBotsStore } from '@/stores/bots'
 import { useChatThreadsStore } from '@/stores/chatThreads'
 import { useChatUIStore } from '@/stores/chatUI'
 import { useConfigStore } from '@/stores/config'
@@ -986,6 +1011,8 @@ import {
 import { AUTO_PROJECT_ID } from '@/utils/projectSelection'
 import { createSingleFlight } from '@/utils/singleFlight'
 import { createThreadForContext } from '@/utils/threadCreation'
+import { botApi } from '@/apis/bot_api'
+import { botDisplayName, botMentionName, parseBotDispatch } from '@/utils/bot_mentions'
 import {
   FILE_TREE_SECTION,
   MESSAGE_DEBUG_SECTION,
@@ -1020,9 +1047,11 @@ const props = defineProps({
   sendDisabled: { type: Boolean, default: false }
 })
 const emit = defineEmits(['thread-change'])
+const router = useRouter()
 
 // ==================== STORE MANAGEMENT ====================
 const agentStore = useAgentStore()
+const botsStore = useBotsStore()
 const chatThreadsStore = useChatThreadsStore()
 const chatUIStore = useChatUIStore()
 const configStore = useConfigStore()
@@ -1032,6 +1061,8 @@ const researchSpaceStore = useResearchSpaceStore()
 const messageDebugEnabled = computed(() => infoStore.debugMode && userStore.isSuperAdmin)
 const { agents, selectedAgentId, agentConfig, configurableItems, availableKnowledgeBases } =
   storeToRefs(agentStore)
+const { instances: botInstances } = storeToRefs(botsStore)
+const botDispatchBusy = ref(false)
 const { threads, currentThreadId, currentThread, threadCreationInFlight } =
   storeToRefs(chatThreadsStore)
 
@@ -1040,6 +1071,7 @@ const { threads, currentThreadId, currentThread, threadCreationInFlight } =
 const threadDraftStore = createThreadDraftStore()
 const threadDraftSession = createThreadDraftSession(threadDraftStore, currentThreadId.value)
 const userInput = ref(threadDraftStore.read(currentThreadId.value || DRAFT_THREAD_ID))
+const botDispatchNotice = ref(null)
 watch(userInput, (text) => threadDraftSession.saveInput(text))
 const agentInputAreaRef = ref(null)
 const planeReferenceEnabled = computed(() =>
@@ -1350,6 +1382,7 @@ const isSameOrChildPanelPath = (path, targetPath) => {
 }
 
 const resetAgentPanelState = () => {
+  botDispatchNotice.value = null
   isFilePanelOpen.value = false
   statePanelOpen.value = false
   panelRatio.value = defaultPanelRatio
@@ -2117,6 +2150,19 @@ const { mentionConfig } = useAgentMentionConfig({
   planeNodes: planeMentionNodes,
   planeNodesStatus: planeMentionStatus,
   planeReferenceEnabled
+})
+const botMentionConfig = computed(() => ({
+  ...mentionConfig.value,
+  bots: botInstances.value
+    .filter((instance) => instance.status === 'ACTIVE')
+    .map((instance) => ({
+      instance_id: instance.instance_id,
+      name: botMentionName(instance, botInstances.value),
+      description: instance.bot_slug
+    }))
+}))
+onMounted(() => {
+  botsStore.loadInstances().catch(() => undefined)
 })
 
 const currentThreadMessages = computed(() => threadMessages.value[currentChatId.value] || [])
@@ -3459,6 +3505,13 @@ const selectThreadFromRoute = async (threadId) => {
   return true
 }
 
+const openBotItem = (instanceId, itemId) => {
+  router.push({
+    path: `/bots/${instanceId}`,
+    ...(itemId ? { query: { item: itemId } } : {})
+  })
+}
+
 const handleSendMessage = async ({ images = [], queuePolicy = 'enqueue' } = {}) => {
   const text = userInput.value.trim()
   const imageContents = images.map((item) => item.imageContent).filter(Boolean)
@@ -3467,9 +3520,46 @@ const handleSendMessage = async ({ images = [], queuePolicy = 'enqueue' } = {}) 
     !currentAgent.value ||
     sendCooldownActive.value ||
     props.sendDisabled ||
-    isWaitingForUserAction.value
+    isWaitingForUserAction.value ||
+    botDispatchBusy.value
   )
     return
+
+  const botDispatch = parseBotDispatch(text, botInstances.value)
+  if (botDispatch) {
+    if (imageContents.length) {
+      message.warning('派发给常驻 Bot 时不支持同时发送图片')
+      return
+    }
+    if (!botDispatch.intent) {
+      message.warning(`请告诉 ${botDisplayName(botDispatch.instance)} 要做什么`)
+      return
+    }
+    if (botDispatch.instance.status !== 'ACTIVE') {
+      message.error(`${botDisplayName(botDispatch.instance)} 当前不可派发`)
+      return
+    }
+    botDispatchBusy.value = true
+    try {
+      const item = await botApi.dispatch(
+        botDispatch.instance.instance_id,
+        botDispatch.intent
+      )
+      if (userInput.value.trim() === text) userInput.value = ''
+      botDispatchNotice.value = {
+        instanceId: botDispatch.instance.instance_id,
+        name: botDisplayName(botDispatch.instance),
+        itemId: item?.item_id || ''
+      }
+      void botsStore.refreshCounts().catch(() => undefined)
+      message.success(`已交给 ${botDisplayName(botDispatch.instance)}，可在左侧常驻 Bot 查看`)
+    } catch (error) {
+      message.error(error?.message || '派发失败，请重试')
+    } finally {
+      botDispatchBusy.value = false
+    }
+    return
+  }
 
   // 发送后进入短暂冷却，防止连续触发停止
   startSendCooldown()
@@ -4556,6 +4646,51 @@ watch(currentChatId, (threadId, oldThreadId) => {
     width: 100%;
     max-width: 800px;
     margin: 0 auto;
+
+    .bot-dispatch-notice {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 8px;
+      padding: 8px 10px;
+      border: 1px solid var(--gray-200);
+      border-radius: 8px;
+      background: var(--gray-25);
+      color: var(--color-text-secondary);
+      font-size: 12px;
+
+      > span {
+        min-width: 0;
+        flex: 1;
+      }
+
+      button {
+        flex: 0 0 auto;
+        padding: 0;
+        border: 0;
+        background: transparent;
+        color: var(--main-color);
+        cursor: pointer;
+        font: inherit;
+      }
+
+      button:hover {
+        text-decoration: underline;
+      }
+
+      .bot-dispatch-close {
+        display: inline-flex;
+        width: 24px;
+        height: 24px;
+        align-items: center;
+        justify-content: center;
+        color: var(--color-text-secondary);
+      }
+
+      .bot-dispatch-close:hover {
+        text-decoration: none;
+      }
+    }
 
     .message-input-stage {
       position: relative;

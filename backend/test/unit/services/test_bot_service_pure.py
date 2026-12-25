@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
+import httpx
 from yuxi.services import bot_service
+from yuxi.services import plane_bot_client
 from yuxi.services.bot_errors import BotError
 from yuxi.storage.postgres.models_business import BotAutomation, BotInstance, BotItem
 from yuxi.utils.datetime_utils import utc_now_naive
@@ -145,8 +148,17 @@ def test_validate_params_against_schema():
         "lookback_days": 3,
         "mode": "fast",
     }
+    assert bot_service.validate_params(schema, {}) == {"lookback_days": 7}
+    assert bot_service.validate_params(schema, {"lookback_days": 99}) == {
+        "lookback_days": 30
+    }
     assert bot_service.validate_params(None, {}) == {}
-    for invalid in ({"mode": "fast"}, {"lookback_days": "3"}, {"lookback_days": True}, {"unknown": 1}):
+    for invalid in (
+        {"lookback_days": "3"},
+        {"lookback_days": True},
+        {"unknown": 1},
+        ["lookback_days"],
+    ):
         with pytest.raises(BotError) as excinfo:
             bot_service.validate_params(schema, invalid)
         assert excinfo.value.code == "bot_automation_invalid"
@@ -183,7 +195,11 @@ def test_event_filter_matching_and_merge():
 
 
 def test_serialize_instance_matches_contract_shape():
-    payload = bot_service.serialize_instance(_instance(), counts={"needs_you": 1, "in_progress": 0, "suggested": 0, "planned": 2})
+    payload = bot_service.serialize_instance(
+        _instance(),
+        counts={"needs_you": 1, "in_progress": 0, "suggested": 0, "planned": 2},
+        can_manage=False,
+    )
 
     assert payload["instance_id"] == "11111111-1111-1111-1111-111111111111"
     assert payload["bot_slug"] == "plane-topic-patrol"
@@ -191,6 +207,7 @@ def test_serialize_instance_matches_contract_shape():
     assert payload["status"] == "ACTIVE"
     assert payload["counts"]["needs_you"] == 1
     assert payload["display"]["avatar"]["key"] == "patrol-owl"
+    assert payload["can_manage"] is False
     assert "invalid_reason" not in payload
     assert "plane_workspace" not in payload
 
@@ -267,6 +284,126 @@ def test_task_envelope_and_prompt():
     assert prompt.startswith("{")
     assert prompt.endswith("用户意图：巡检本课题")
     assert bot_service.render_run_prompt(envelope).count("用户意图") == 0
+
+
+def test_merge_task_context_prefers_local_source_fields():
+    envelope = bot_service.build_task_envelope(
+        task="research.topic_patrol",
+        run_id="bot:item",
+        scope={"workspace_id": "w1", "target_type": "WORKSPACE", "target_id": "w1"},
+        params={"lookback_days": 3},
+        context={"source": "dispatch"},
+    )
+    grant = {
+        "context": {
+            "changed_chains": [{"ref": {"id": "chain-1"}, "event_count": 2}],
+            "target_chain": {"ref": {"id": "chain-2"}},
+            "scope_source": "plane",
+        }
+    }
+
+    merged = bot_service.merge_task_context(envelope, grant)
+
+    assert merged is not envelope
+    assert merged["context"]["source"] == "dispatch"
+    assert merged["context"]["changed_chains"] == grant["context"]["changed_chains"]
+    assert merged["context"]["target_chain"] == grant["context"]["target_chain"]
+    assert merged["context"]["scope_source"] == "plane"
+    assert "changed_chains" not in envelope["context"]
+
+
+@pytest.mark.asyncio
+async def test_start_run_merges_plane_context_and_passes_params(monkeypatch):
+    """授权返回的范围进入实际运行 prompt；授权请求携带清单参数。"""
+    captured: dict = {}
+
+    async def fake_authorize_run(*args, **kwargs):
+        captured["params"] = kwargs.get("params")
+        return {
+            "run_grant_id": "grant-1",
+            "context": {
+                "changed_chains": [{"ref": {"id": "chain-1"}}],
+                "scope_source": "plane",
+            },
+        }
+
+    class FakeRunService:
+        async def start_bot_run(self, db, **kwargs):
+            captured["prompt"] = kwargs["prompt"]
+            return SimpleNamespace(id="run-1", conversation_thread_id="thread-1"), False
+
+    async def fake_mark_item_in_progress(*args, **kwargs):
+        captured["marked"] = True
+
+    class FakeDB:
+        async def scalar(self, stmt):
+            return SimpleNamespace(uid="u1")
+
+        async def commit(self):
+            captured["committed"] = True
+
+    monkeypatch.setattr(bot_service.plane_bot_client, "authorize_run", fake_authorize_run)
+    monkeypatch.setattr(bot_service, "_bot_run_service", lambda: FakeRunService())
+    monkeypatch.setattr(bot_service, "mark_item_in_progress", fake_mark_item_in_progress)
+    envelope = bot_service.build_task_envelope(
+        task="research.topic_patrol",
+        run_id="bot:item",
+        scope={"workspace_id": "w1", "target_type": "WORKSPACE", "target_id": "w1"},
+        params={"lookback_days": 7},
+        context={"source": "dispatch"},
+    )
+
+    await bot_service._start_run_for_item(
+        FakeDB(),
+        instance=_instance(plane_workspace_id="w1"),
+        item=_item(),
+        agent=SimpleNamespace(),
+        run_uid="u1",
+        kind="dispatch",
+        request_id="req-start",
+        envelope=envelope,
+        intent="巡检本课题",
+    )
+
+    assert captured["params"] == {"lookback_days": 7}
+    assert captured["prompt"].find('"changed_chains"') >= 0
+    assert captured["prompt"].endswith("用户意图：巡检本课题")
+    assert captured["marked"] is True and captured["committed"] is True
+
+
+@pytest.mark.asyncio
+async def test_plane_authorize_forwards_manifest_params_and_returns_context(monkeypatch):
+    captured = {}
+
+    async def fake_resolve_user(*args, **kwargs):
+        return "plane-user-1"
+
+    async def fake_post(*, url, plane_user_id, payload, method="POST"):
+        captured.update(url=url, plane_user_id=plane_user_id, payload=payload)
+        return httpx.Response(
+            200,
+            json={
+                "run_grant_id": "grant-1",
+                "context": {"changed_chains": [{"ref": {"id": "chain-1"}}]},
+            },
+        )
+
+    monkeypatch.setattr(plane_bot_client, "resolve_plane_user_id", fake_resolve_user)
+    monkeypatch.setattr(plane_bot_client, "_base_url", lambda workspace_id: "http://plane.test")
+    monkeypatch.setattr(plane_bot_client, "_post", fake_post)
+    grant = await plane_bot_client.authorize_run(
+        object(),
+        user=SimpleNamespace(uid="u1"),
+        workspace_id="workspace-1",
+        instance_id="instance-1",
+        bot_slug="plane-topic-patrol",
+        kind="dispatch",
+        request_id="request-1",
+        params={"lookback_days": 7},
+    )
+
+    assert captured["payload"]["params"] == {"lookback_days": 7}
+    assert grant["context"]["changed_chains"][0]["ref"]["id"] == "chain-1"
 
 
 def test_decision_expiry():
