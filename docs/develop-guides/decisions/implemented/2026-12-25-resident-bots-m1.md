@@ -42,7 +42,7 @@ M0 确认了契约、架构与两端 UX，M1 要把 Bot 声明、账本、一等
 - 旧 Plane 行为不变：v1 清单、`surface=schedule` 会话与 `/api/agent` 目录继续可用；总开关 `SYNLORA_BOTS_ENABLED` 关闭时不下发 `bot`、不收触发、Bot 端点返回 404。
 - 目录解析与 `authorize-ask` 的缓存按进程生效，多 worker 之间可能各自缓存 30 秒；这只影响可见性延迟，不影响授权。
 - 事件负载、页面上下文、工具结果与记忆一律作为数据注入；无值守运行只装配 Plane 注入的只读工具。
-- 92 实例验收（派发 → 事项 → 回答 → 完成，以及一次无值守授权 → 运行 → 结算）尚未执行，需要部署授权。
+- 92 实例验收已执行（2026-12-25）并通过（派发 → 事项 → 完成 → 结算；提问 → 回答 → 完成；无值守授权 → 运行 → 结算；事件触发；Dock BFF），记录见 Plane 仓库 `docs/verification/resident-bots-m1-92-20261225/README.md`。
 
 ## 验证
 
@@ -51,4 +51,7 @@ M0 确认了契约、架构与两端 UX，M1 要把 Bot 声明、账本、一等
 - 契约与工程门：`python3 scripts/verify_engineering_contracts.py`、`python3 -m unittest scripts.test_verify_engineering_contracts`（64 通过）、`git diff --check`。
 - 本机实例冒烟：目录 `bot` 与 `automation_state`、模板库、启用、暂停、记忆读写、自动化、草稿、v1 列表与订阅对账、触发签名校验。
 - 本地端到端：两端真实进程（Synlora 第二个 API 进程加本仓库 Plane dev server）跑通绑定、授权、运行、结果、结算、订阅同步与对账、事件触发、事项流消费与收件箱；过程中发现并修复 Workdir 未物化、运行创建失败悬挂、订阅软删占唯一键、事件目标未解析四个缺陷。测试数据与进程已全部清理。
-- 未验证：92 实例端到端、真实模型下的无值守运行与工具面、事件风暴与配额在真实负载下的表现。
+- 92 实例验收（2026-12-25）：真实模型 `HW-LOCAL:deepseek-v4.1-flash` 下走通派发 → 完成 → 结算（显式两条链范围，35 秒）、提问 → 回答 → 完成（20 秒）、无值守授权（只读 grant）→ 运行 → 结算（621 秒）、事件触发 → 运行（463 秒）、Dock BFF 派发（130 秒）、记忆与草稿、收件箱待办（`OPEN` / `ANSWER` / `REVIEW`）；65 项有效判定 63 项通过。记录见 Plane 仓库 `docs/verification/resident-bots-m1-92-20261225/README.md`。
+- 92 验收暴露并修复（Plane 侧）：`BgtasksConfig.ready()` 没有导入 `bot_task`，四个 Bot 定时任务在 worker 未注册（`886e4fc9fd`）；订阅同步只替换出现在请求里的实例，删掉最后一条事件自动化后旧订阅要等 10 分钟对账，改为按工作区权威列表整体替换（`7a51cfbb17`，契约测试覆盖，未在 92 复核）。
+- 92 验收留下的 M2 发现：Bot 任务信封没有 Plane 预计算的 `changed_chains`，派发无范围时枚举 14 分钟撞 `max_steps`、无值守 10 分钟空结果；派发类 Bot 要提问必须在 `context.tools` 配置 `ask_user_question`；完成但没有结果信封时事项记 `completed` 且 `result=None`，M2 要定义。
+- 未验证：`7a51cfbb17` 在 92 的复核（检出被另一会话切换）、事件风暴与配额在真实负载下的表现、浏览器界面（M2、M3）。
