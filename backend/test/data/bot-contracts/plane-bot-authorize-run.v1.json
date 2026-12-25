@@ -1,0 +1,69 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://plane.synlys.ai/contracts/agent-integration/plane-bot-authorize-run.v1.json",
+  "title": "Plane Bot Authorize Run v1 (response)",
+  "description": "Response of POST /api/research/workspaces/<workspace_id>/synlora/bots/authorize-run. The request body is described by $defs/request and the denial body by $defs/denied. The grant is an OWNER grant for the acting Plane user; unattended kinds always get a read-only MCP connection.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["run_grant_id", "context_id", "context_token", "mcp_token", "research_context", "plane_mcp", "expires_at"],
+  "properties": {
+    "run_grant_id": { "type": "string", "format": "uuid" },
+    "context_id": { "type": "string", "format": "uuid" },
+    "context_token": { "type": "string", "minLength": 1, "maxLength": 4096 },
+    "mcp_token": { "type": "string", "minLength": 1, "maxLength": 4096 },
+    "research_context": {
+      "type": "object",
+      "description": "Same shape as the research context of an existing v1 session."
+    },
+    "plane_mcp": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["url", "connection_id", "allowed_tools"],
+      "properties": {
+        "url": { "type": "string", "format": "uri", "maxLength": 2048 },
+        "connection_id": { "type": "string", "format": "uuid" },
+        "allowed_tools": {
+          "type": "array",
+          "items": { "type": "string", "maxLength": 80 },
+          "uniqueItems": true,
+          "maxItems": 100
+        }
+      }
+    },
+    "expires_at": { "type": "string", "format": "date-time" }
+  },
+  "$defs": {
+    "request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["instance_id", "bot_slug", "kind", "request_id"],
+      "properties": {
+        "instance_id": { "type": "string", "format": "uuid" },
+        "bot_slug": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "kind": {
+          "enum": ["dispatch", "automation", "event", "look_around"],
+          "description": "memory_upkeep never asks for a grant because it runs without tools."
+        },
+        "request_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "target": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": ["type", "id"],
+          "properties": {
+            "type": { "enum": ["workspace", "chain", "chain_stage", "task", "issue", "reagent_alert", "project"] },
+            "id": { "type": "string", "minLength": 1, "maxLength": 64 }
+          }
+        }
+      }
+    },
+    "denied": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "reason"],
+      "properties": {
+        "code": { "const": "plane_authorize_denied" },
+        "reason": { "enum": ["not_member", "not_bound", "not_approved", "instance_invalid", "not_owner"] }
+      }
+    }
+  }
+}

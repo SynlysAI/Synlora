@@ -1,0 +1,119 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://plane.synlys.ai/contracts/agent-integration/bot-instance.v1.json",
+  "title": "Bot Instance v1",
+  "description": "One enablement of a bot. Instances of the same bot never share items, automations or memory.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "instance_id",
+    "bot_slug",
+    "bot_manifest_revision",
+    "visibility",
+    "owner_uid",
+    "status",
+    "memory_enabled",
+    "look_around_enabled",
+    "memory_upkeep_enabled",
+    "concurrency_limit",
+    "daily_unattended_limit",
+    "display",
+    "counts",
+    "revision",
+    "created_at",
+    "updated_at"
+  ],
+  "properties": {
+    "instance_id": { "type": "string", "format": "uuid" },
+    "bot_slug": { "type": "string", "minLength": 1, "maxLength": 80 },
+    "bot_manifest_revision": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "SHA-256 of the normalized declaration when the instance was enabled."
+    },
+    "visibility": { "enum": ["personal", "team", "workspace"] },
+    "owner_uid": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "team": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "department_ids": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "uniqueItems": true, "maxItems": 50 },
+        "user_uids": { "type": "array", "items": { "type": "string", "maxLength": 64 }, "uniqueItems": true, "maxItems": 200 }
+      }
+    },
+    "plane_workspace": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["workspace_id", "workspace_slug", "ask_scope"],
+      "properties": {
+        "workspace_id": { "type": "string", "format": "uuid" },
+        "workspace_slug": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "ask_scope": { "enum": ["members", "users"] },
+        "ask_user_ids": { "type": "array", "items": { "type": "string", "format": "uuid" }, "uniqueItems": true, "maxItems": 200 }
+      }
+    },
+    "status": { "enum": ["PENDING_BINDING", "ACTIVE", "PAUSED", "INVALID"] },
+    "invalid_reason": {
+      "enum": ["bot_not_found", "declaration_missing", "unattended_revoked", "binding_revoked", "owner_inactive"]
+    },
+    "approval_mode": { "enum": ["default", "always_trust"] },
+    "memory_enabled": { "type": "boolean" },
+    "look_around_enabled": { "type": "boolean" },
+    "memory_upkeep_enabled": { "type": "boolean" },
+    "concurrency_limit": { "type": "integer", "minimum": 1, "maximum": 20, "default": 2 },
+    "daily_unattended_limit": { "type": "integer", "minimum": 0, "maximum": 500, "default": 20 },
+    "display": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "avatar"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "avatar": {
+          "oneOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind", "key"],
+              "properties": { "kind": { "const": "builtin" }, "key": { "type": "string", "maxLength": 64 } }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["kind", "url"],
+              "properties": { "kind": { "const": "upload" }, "url": { "type": "string", "format": "uri", "maxLength": 2048 } }
+            }
+          ]
+        }
+      }
+    },
+    "counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["needs_you", "in_progress", "suggested", "planned"],
+      "properties": {
+        "needs_you": { "type": "integer", "minimum": 0 },
+        "in_progress": { "type": "integer", "minimum": 0 },
+        "suggested": { "type": "integer", "minimum": 0 },
+        "planned": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "last_activity_at": { "type": ["string", "null"], "format": "date-time" },
+    "revision": { "type": "integer", "minimum": 1 },
+    "created_at": { "type": "string", "format": "date-time" },
+    "updated_at": { "type": "string", "format": "date-time" }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "visibility": { "const": "team" } }, "required": ["visibility"] },
+      "then": { "required": ["team"] }
+    },
+    {
+      "if": { "properties": { "visibility": { "const": "workspace" } }, "required": ["visibility"] },
+      "then": { "required": ["plane_workspace"] }
+    },
+    {
+      "if": { "properties": { "status": { "const": "INVALID" } }, "required": ["status"] },
+      "then": { "required": ["invalid_reason"] }
+    }
+  ]
+}

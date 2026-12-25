@@ -23,9 +23,19 @@ from yuxi.utils import logger
 from yuxi.utils.singleton import SingletonMeta
 
 AGENT_RUN_TERMINAL_STATUS_SQL = ", ".join(f"'{status}'" for status in AGENT_RUN_TERMINAL_STATUSES)
-BUSINESS_SCHEMA_VERSION = 15
+BUSINESS_SCHEMA_VERSION = 16
 KNOWLEDGE_SCHEMA_VERSION = 2
 SCHEMA_VERSION_TABLE = "yuxi_schema_migrations"
+# 常驻 Bot 账本表：迁移时按模型定义创建，避免手写 DDL 与模型漂移。
+BOT_LEDGER_TABLES = (
+    "bot_instances",
+    "bot_items",
+    "bot_item_events",
+    "bot_automations",
+    "bot_memories",
+    "bot_memory_revisions",
+    "bot_outbox_calls",
+)
 AGENT_RUN_LEASE_SCHEMA_STATEMENTS = (
     "ALTER TABLE IF EXISTS agent_runs ADD COLUMN IF NOT EXISTS worker_id VARCHAR(128)",
     "ALTER TABLE IF EXISTS agent_runs ADD COLUMN IF NOT EXISTS heartbeat_at TIMESTAMP WITHOUT TIME ZONE",
@@ -644,7 +654,7 @@ class PostgresManager(metaclass=SingletonMeta):
             version = await conn.scalar(
                 text(f"SELECT version FROM {SCHEMA_VERSION_TABLE} WHERE domain = 'business' FOR UPDATE")
             )
-            if version == BUSINESS_SCHEMA_VERSION:
+            if version == 14:
                 return
             if version not in (None, 9, 10, 11, 12, 13, 14):
                 raise RuntimeError(f"Unsupported business schema version: {version}")
@@ -672,13 +682,45 @@ class PostgresManager(metaclass=SingletonMeta):
             version = await conn.scalar(
                 text(f"SELECT version FROM {SCHEMA_VERSION_TABLE} WHERE domain = 'business' FOR UPDATE")
             )
-            if version == BUSINESS_SCHEMA_VERSION:
+            if version == 15:
                 return
             # Plane 兼容层迁移必须先收敛到 v14；这里只接受 v14 与全新安装。
             if version not in (None, 14):
                 raise RuntimeError(f"Unsupported business schema version: {version}")
             for statement in MODEL_PROVIDER_OWNER_SCHEMA_STATEMENTS:
                 await conn.execute(text(statement))
+            await conn.execute(
+                text(f"""
+                    INSERT INTO {SCHEMA_VERSION_TABLE} (domain, version, applied_at)
+                    VALUES ('business', 15, CURRENT_TIMESTAMP)
+                    ON CONFLICT (domain) DO UPDATE
+                    SET version = 15, applied_at = EXCLUDED.applied_at
+                """)
+            )
+
+    async def upgrade_bot_ledger_schema(self) -> None:
+        """创建常驻 Bot 账本表、放开 bot 运行形态并原子记录 business v16。"""
+        self._check_initialized()
+        async with self.async_engine.begin() as conn:
+            version = await conn.scalar(
+                text(f"SELECT version FROM {SCHEMA_VERSION_TABLE} WHERE domain = 'business' FOR UPDATE")
+            )
+            if version == BUSINESS_SCHEMA_VERSION:
+                return
+            if version not in (None, 15):
+                raise RuntimeError(f"Unsupported business schema version: {version}")
+            tables = [BusinessBase.metadata.tables[name] for name in BOT_LEDGER_TABLES]
+            await conn.run_sync(
+                lambda sync_conn: BusinessBase.metadata.create_all(sync_conn, tables=tables, checkfirst=True)
+            )
+            # 运行形态约束随 bot 运行类型变化：旧库带着只允许 chat/resume/subagent 的约束。
+            await conn.execute(text(f"ALTER TABLE agent_runs DROP CONSTRAINT IF EXISTS {AGENT_RUN_SHAPE_CONSTRAINT_NAME}"))
+            await conn.execute(
+                text(
+                    f"ALTER TABLE agent_runs ADD CONSTRAINT {AGENT_RUN_SHAPE_CONSTRAINT_NAME} "
+                    f"CHECK ({AGENT_RUN_SHAPE_CONSTRAINT_SQL}) NOT VALID"
+                )
+            )
             await conn.execute(
                 text(f"""
                     INSERT INTO {SCHEMA_VERSION_TABLE} (domain, version, applied_at)

@@ -9,6 +9,13 @@ from typing import Any, Literal
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from yuxi.agents.bot_manifest import (
+    BotDeclaration,
+    BotDeclarationError,
+    derive_v1_manifest,
+    parse_bot_declaration,
+    publish_declaration,
+)
 from yuxi.agents.context import BaseContext, validate_resource_selection
 from yuxi.agents.manifest import AgentManifest, AgentManifestError, parse_agent_manifest, validate_headless_agent
 from yuxi.agents.presets import AgentPreset, get_agent_preset
@@ -98,6 +105,95 @@ def trusted_preset_manifest(agent: Agent) -> AgentManifest | None:
     return preset.manifest
 
 
+def trusted_preset_bot(agent: Agent) -> BotDeclaration | None:
+    """返回由代码拥有、且记录仍未被改配的预置 Bot 声明。"""
+    preset = get_agent_preset(agent.slug)
+    if (
+        preset is None
+        or preset.bot is None
+        or agent.created_by is not None
+        or agent.backend_id != preset.backend_id
+        or agent.is_subagent
+    ):
+        return None
+    return preset.bot
+
+
+def declared_bot(agent: Agent) -> BotDeclaration | None:
+    """返回当前记录声明的 Bot：预置取代码，自建取 ``config_json.bot``。
+
+    Args:
+        agent: 目录中的一条智能体记录。
+
+    Returns:
+        已解析的声明；没有声明、子智能体或声明不合法时为 None。
+    """
+    from yuxi.services.bot_config import bots_enabled
+
+    if not bots_enabled():
+        # 总开关关闭：不下发 bot，也不由 bot 派生 v1 清单，旧行为保持不变。
+        return None
+    preset_bot = trusted_preset_bot(agent)
+    if preset_bot is not None:
+        return preset_bot
+    if agent.is_subagent:
+        return None
+    raw = (agent.config_json or {}).get("bot")
+    if raw is None:
+        return None
+    try:
+        return parse_bot_declaration(raw)
+    except BotDeclarationError:
+        _warn_once(agent.slug, f"已忽略无法解析的 Bot 声明：{agent.slug}")
+        return None
+
+
+def bot_headless_compliant(agent: Agent) -> bool:
+    """当前配置是否满足无人值守约束（主智能体后端与零自带能力）。"""
+    try:
+        validate_headless_agent(backend_id=agent.backend_id, context=(agent.config_json or {}).get("context") or {})
+    except AgentManifestError:
+        return False
+    return True
+
+
+def published_bot(agent: Agent) -> tuple[dict[str, Any] | None, str | None]:
+    """目录发布的 Bot 声明与 ``automation_state``。
+
+    Args:
+        agent: 目录中的一条智能体记录。
+
+    Returns:
+        ``(声明, automation_state)``；不作为 Bot 发布时为 ``(None, None)``。
+    """
+    declaration = declared_bot(agent)
+    if declaration is None:
+        return None, None
+    is_preset = trusted_preset_bot(agent) is not None
+    published, state = publish_declaration(
+        declaration,
+        is_preset=is_preset,
+        compliant=bot_headless_compliant(agent),
+    )
+    if not published.get("surfaces"):
+        return None, None
+    return published, state
+
+
+def validate_bot_unattended(agent: Agent) -> None:
+    """Bot 无值守运行前复查：声明仍提供自动化入口、已获批准且配置满足无人值守约束。
+
+    Raises:
+        BotDeclarationError: 声明缺失、入口已撤、尚未批准或配置不再合规。
+    """
+    declaration = declared_bot(agent)
+    if declaration is None or "automation" not in declaration.surfaces:
+        raise BotDeclarationError("该智能体当前不提供无值守入口")
+    if not (trusted_preset_bot(agent) is not None or declaration.unattended_approved):
+        raise BotDeclarationError("自建 Bot 的无值守运行尚未获平台管理员批准")
+    validate_headless_agent(backend_id=agent.backend_id, context=(agent.config_json or {}).get("context") or {})
+
+
 def validate_unattended_agent(agent: Agent) -> None:
     """发布了后台任务的智能体在每次提交和执行前仍须满足无人值守约束。
 
@@ -171,7 +267,7 @@ def market_is_published(agent: Agent) -> bool:
 
 # config_json 顶层允许的键：Context 配置、清单、市场状态、安装来源。其余顶层键一律拒绝，
 # 否则 ``installed_from`` 这类内部标记可以被普通用户通过 PUT 伪造。
-CONFIG_JSON_TOP_LEVEL_KEYS = frozenset({"context", "manifest", "market", "installed_from"})
+CONFIG_JSON_TOP_LEVEL_KEYS = frozenset({"context", "manifest", "bot", "market", "installed_from"})
 
 
 def _reject_unknown_top_level_keys(config: dict, *, existing: dict | None) -> None:
@@ -488,6 +584,15 @@ class AgentRepository:
                 actor_role=getattr(creator, "role", None),
                 backend_id=backend_id,
             )
+        if "bot" in patch:
+            _save_bot_declaration(
+                config,
+                slug=agent_slug,
+                is_subagent=resolved_is_subagent,
+                actor_role=getattr(creator, "role", None),
+                backend_id=backend_id,
+                existing=None,
+            )
         _reject_unknown_top_level_keys(config, existing=None)
         _save_market(
             config, existing=None, actor_role=getattr(creator, "role", None), share_config=normalized_share_config
@@ -564,6 +669,15 @@ class AgentRepository:
                     actor_role=getattr(updater, "role", None),
                     backend_id=agent.backend_id,
                 )
+            if "bot" in config_json:
+                _save_bot_declaration(
+                    config,
+                    slug=agent.slug,
+                    is_subagent=agent.is_subagent,
+                    actor_role=getattr(updater, "role", None),
+                    backend_id=agent.backend_id,
+                    existing=row[0],
+                )
             _reject_unknown_top_level_keys(config, existing=row[0])
             _save_market(config, existing=row[0], actor_role=getattr(updater, "role", None), share_config=share_config)
             preset_manifest = trusted_preset_manifest(agent)
@@ -601,7 +715,23 @@ class AgentRepository:
         data = agent.to_dict()
         manifest = _public_manifest(agent)
         data["manifest"] = manifest.model_dump(mode="json", by_alias=True, exclude_none=True)
-        data["config_json"] = {key: value for key, value in data["config_json"].items() if key != "manifest"}
+        bot, automation_state = published_bot(agent)
+        if bot is not None:
+            data["bot"] = bot
+            data["automation_state"] = automation_state
+        raw_bot = (agent.config_json or {}).get("bot")
+        data["config_json"] = {
+            key: value for key, value in data["config_json"].items() if key not in {"manifest", "bot"}
+        }
+        data["bot_editable"] = (
+            not agent.is_subagent
+            and agent_origin(agent) == "custom"
+            and _shipped_manifest(agent.slug) is None
+            and user_can_manage_agent(user, agent)
+        )
+        if data["bot_editable"] and isinstance(raw_bot, dict):
+            # 原始声明（含批准标记）只给管理者；目录里的 bot 是发布后的形态。
+            data["bot_declaration"] = raw_bot
         # 预置（含没有清单的预置）的入口由代码拥有；只有自建主智能体的清单对管理者可编辑。
         data["manifest_editable"] = (
             not agent.is_subagent
@@ -681,8 +811,61 @@ def _save_custom_manifest(
     config["manifest"] = persisted
 
 
+def _save_bot_declaration(
+    config: dict,
+    *,
+    slug: str,
+    is_subagent: bool,
+    actor_role: str | None,
+    backend_id: str,
+    existing: dict | None,
+) -> None:
+    """在持久化前收口 ``config_json.bot``。
+
+    预置与子智能体的声明由代码拥有；自建声明不得占用内置角色，``unattended_approved``
+    只能由平台管理员变更，声明自动化入口时保存即核对无人值守约束。
+
+    Raises:
+        BotDeclarationError: 声明不合法或越权。
+    """
+    if get_agent_preset(slug) is not None or is_subagent:
+        raise BotDeclarationError("预置与子智能体的 Bot 声明不可修改")
+    if config.get("bot") is None:
+        config.pop("bot", None)
+        return
+    declaration = parse_bot_declaration(config["bot"])
+    capabilities = declaration.capabilities
+    if capabilities is not None and any(
+        role.startswith(_BUILTIN_ROLE_PREFIXES) for role in capabilities.roles
+    ):
+        raise BotDeclarationError("自建智能体不能占用内置自动化角色")
+    previous = (existing or {}).get("bot") if isinstance(existing, dict) else None
+    previous_approved = bool(previous.get("unattended_approved")) if isinstance(previous, dict) else False
+    if declaration.unattended_approved != previous_approved and actor_role != "superadmin":
+        raise BotDeclarationError("只有平台管理员可以变更无值守批准标记")
+    if "automation" in declaration.surfaces:
+        validate_headless_agent(backend_id=backend_id, context=config.get("context") or {})
+    config["bot"] = declaration.persisted()
+
+
 def _public_manifest(agent: Agent) -> AgentManifest:
     """给兼容客户端提供缺省对话声明，只公开当前有效的显式清单。"""
+    declaration = declared_bot(agent)
+    if declaration is not None:
+        # bot 优先：v1 字段由 bot 派生，冲突时不各自解释。
+        # 与 v1 清单一致的保守规则：声明自动化却不满足无人值守约束时整条不发布；
+        # 自建未批准时只发布对话入口。
+        if "automation" in declaration.surfaces and not bot_headless_compliant(agent):
+            _warn_once(agent.slug, f"已隐藏不符合无人值守约束的 Bot 声明：{agent.slug}")
+            return AgentManifest(schema="synlora-agent-manifest.v1", surfaces=[])
+        approved = trusted_preset_bot(agent) is not None or declaration.unattended_approved
+        if "automation" in declaration.surfaces and not approved:
+            _warn_once(agent.slug, f"已忽略未经平台管理员批准的 Bot 自动化入口：{agent.slug}")
+        try:
+            return parse_agent_manifest(derive_v1_manifest(declaration, automation_allowed=approved))
+        except AgentManifestError:
+            _warn_once(agent.slug, f"已忽略无法派生 v1 清单的 Bot 声明：{agent.slug}")
+            return AgentManifest(schema="synlora-agent-manifest.v1", surfaces=[])
     explicit = _shipped_manifest(agent.slug)
     if agent.is_subagent or (explicit is not None and trusted_preset_manifest(agent) is None):
         return AgentManifest(schema="synlora-agent-manifest.v1", surfaces=[])

@@ -6,6 +6,8 @@ from server.routers.agent_invocation_eval_router import agent_invocation_eval_ro
 from server.routers.agent_router import agent_router
 from server.routers.auth_dept_router import department
 from server.routers.auth_router import auth
+from server.routers.bot_compat_router import bot_compat
+from server.routers.bot_router import bot_router
 from server.routers.chat_router import chat
 from server.routers.dashboard_router import dashboard
 from server.routers.external_kb_router import external_kb
@@ -35,6 +37,8 @@ router.include_router(system)  # /api/system/* 系统状态与全局配置
 router.include_router(auth)  # /api/auth/* 登录、用户信息与 CLI 浏览器登录授权
 router.include_router(plane_compat)  # /api/health、/api/v1/* Plane(OpenEVA) 兼容面
 router.include_router(plane_workspace)  # /api/v1/plane/* Synlora 侧科研空间
+router.include_router(bot_compat)  # /api/v1/bots*、/api/v1/bot-items*、/api/v1/bot-runs*、/api/v1/bot-triggers
+router.include_router(bot_router)  # /api/bots/* Synlora 原生常驻 Bot 管理
 router.include_router(agent_router)  # /api/agent/* 智能体管理与运行态
 router.include_router(agent_invocation_call_router)  # /api/agent-invocation/agent-call/*
 router.include_router(agent_invocation_channel_router)  # /api/agent-invocation/channel/*

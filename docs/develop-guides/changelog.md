@@ -4,6 +4,24 @@
 
 同一版本的多次更新按功能归并。后续修复某项功能引入的问题时，直接更新原条目，避免同一问题在多个位置重复出现。当前版本的条目优先说明用户影响、操作变化和验证边界；实现细节只保留对升级、排障或贡献有帮助的部分。
 
+## v0.22.0.dev1
+
+### 功能
+
+- 常驻 Bot M1：契约与底座，不含界面。`agents` 记录的 `config_json.bot` 即 Bot 声明；目录（`GET /api/agent`）同时发布 `bot` 与 `automation_state`。声明自动化但不满足无人值守约束的整条不发布，自建未批准只发布对话入口；工作日与多星期周期在 v1 清单无法表达时省略 `schedule` 与 `task`，旧 Plane 继续按 v1 清单工作。
+- 账本：实例、事项、事项事件、自动化、记忆、记忆修订、对外调用队列七张表，业务 schema 升到 v16；`agent_runs.run_type` 增加 `bot`。启用实例时向 Plane `bind`，运行前向 Plane `authorize-run` 取只读 grant，终态回调 `settle`；对 Plane 的失败调用进 `bot_outbox_calls` 按 60 秒重试，`bind` 10 次失败后实例转 `INVALID(binding_revoked)`。
+- 一等运行：主会话用 `bot_start`、`bot_await`、`bot_status`、`bot_cancel` 派发，不切换智能体；Bot 运行有独立会话、Workdir 与 runtime scope，可提问（`needs_you`）与续跑。无值守运行只装配 Plane 注入的只读工具、以启用者身份授权，不提问不审批；运行创建失败一律把事项收敛为 `CLOSED(failed)`。
+- 调度与事件：定时自动化按到期领取；`POST /api/v1/bot-triggers` 接收 Plane 的事件推送（HMAC 签名，密钥 `PLANE_BOT_TRIGGER_SECRET` 缺省复用 `PLANE_SERVICE_TOKEN`），按订阅匹配并去重后起事件运行。「四处看看」在 M1 落地为 `SUGGESTED` 事项。
+- 记忆与草稿：实例级 Markdown 记忆只追加修订，可撤销到指定修订；`POST /api/bots/drafts` 生成 30 分钟 Redis 草稿。
+- 接口：原生 `/api/bots`（实例、模板库、草稿、事项与决策、运行、自动化、记忆）与 v1 兼容 `/api/v1/bots*`、`/api/v1/bot-items*`、`/api/v1/bot-runs*`、`/api/v1/bot-triggers`。总开关 `SYNLORA_BOTS_ENABLED`（默认开）关闭时不下发 `bot`、不收触发、Bot 端点返回 404。
+- 预置 `plane-topic-patrol` 与 `plane-alert-judge` 带 Bot 声明。
+
+### 边界
+
+- 升级含 schema 迁移（business v15 → v16）：开发环境先停 `api` 与 `worker` 再更新代码，`docker compose up -d api worker` 会先跑 `storage-migrator`；`scripts/deploy.sh test` 会拒绝 schema 不一致的日常更新。
+- 目录可见性与 `authorize-ask` 的 30 秒缓存按进程生效，多 worker 之间可能各自缓存；只影响可见性延迟，不影响授权。
+- 决策见 [常驻 Bot M1](./decisions/implemented/2026-12-25-resident-bots-m1.md)；92 实例验收与真实模型下的运行见验收记录。
+
 ## v0.21.0.dev6
 
 ### 优化

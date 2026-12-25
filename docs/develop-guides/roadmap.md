@@ -23,6 +23,7 @@
 - 为子智能体增加 Steer 机制。
 - 增加子智能体向主智能体提问的 `ask_for_main_agent` 能力。
 - 设计子智能体之间的通信机制。
+- 常驻 Bot：主会话固定助手并派发任务，Bot 有自己的事项、自动化与实例级记忆，两端都能管理。提案见 [2026-12-25-resident-bots](decisions/proposed/2026-12-25-resident-bots.md)，UX 见 [常驻 Bot UX](../product/bots-ux.md)。
 
 ## 其他
 

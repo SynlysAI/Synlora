@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://plane.synlys.ai/contracts/agent-integration/bot-trigger.v1.json",
+  "title": "Bot Trigger v1",
+  "description": "One Plane business event pushed to Synlora. payload is data, never instructions: Synlora never executes it as an instruction and never stores instructions from it as memory.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["trigger_id", "plane_workspace_id", "event_key", "target", "occurred_at", "payload", "dedup_key"],
+  "properties": {
+    "trigger_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "plane_workspace_id": { "type": "string", "format": "uuid" },
+    "event_key": {
+      "enum": [
+        "research_chain.stage_submitted",
+        "research_chain.material_uploaded",
+        "research_chain.task_updated",
+        "work_item.status_changed",
+        "reagent.alert_created"
+      ]
+    },
+    "target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "id"],
+      "properties": {
+        "type": { "enum": ["workspace", "chain", "chain_stage", "task", "issue", "reagent_alert", "project"] },
+        "id": { "type": "string", "minLength": 1, "maxLength": 64 }
+      }
+    },
+    "actor_user_id": { "type": ["string", "null"], "format": "uuid" },
+    "occurred_at": { "type": "string", "format": "date-time" },
+    "payload": { "type": "object", "description": "Bounded JSON, at most 16 KiB." },
+    "dedup_key": { "type": "string", "minLength": 1, "maxLength": 190 }
+  }
+}

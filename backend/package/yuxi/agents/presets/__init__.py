@@ -6,6 +6,7 @@ from importlib import import_module
 from pathlib import Path
 from typing import Any
 
+from yuxi.agents.bot_manifest import BotDeclaration
 from yuxi.agents.manifest import AgentManifest, validate_headless_agent
 
 
@@ -22,6 +23,8 @@ class AgentPreset:
     # these is upgraded on the next ensure_preset; administrator edits are left untouched.
     superseded_system_prompts: tuple[str, ...] = ()
     manifest: AgentManifest | None = None
+    # Bot 声明由代码拥有：预置即官方模板，目录发布时按代码声明计算生效入口。
+    bot: BotDeclaration | None = None
 
 
 def get_agent_preset(slug: str) -> AgentPreset | None:
@@ -42,6 +45,8 @@ def discover_agent_presets() -> list[AgentPreset]:
         if not isinstance(preset, AgentPreset):
             raise TypeError(f"{module.__name__}.PRESET 必须是 AgentPreset")
         if preset.manifest is not None and "schedule" in preset.manifest.surfaces:
+            validate_headless_agent(backend_id=preset.backend_id, context=preset.context)
+        if preset.bot is not None and "automation" in preset.bot.surfaces:
             validate_headless_agent(backend_id=preset.backend_id, context=preset.context)
         if preset.slug in presets:
             raise ValueError(f"重复的预置 Agent slug: {preset.slug}")

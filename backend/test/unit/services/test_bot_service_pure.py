@@ -1,0 +1,298 @@
+"""Bot 用例层的纯函数：周期、参数、过滤、序列化与任务信封。"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+
+import pytest
+from yuxi.services import bot_service
+from yuxi.services.bot_errors import BotError
+from yuxi.storage.postgres.models_business import BotAutomation, BotInstance, BotItem
+from yuxi.utils.datetime_utils import utc_now_naive
+
+pytestmark = pytest.mark.unit
+
+
+def _instance(**changes) -> BotInstance:
+    values = {
+        "id": "11111111-1111-1111-1111-111111111111",
+        "bot_slug": "plane-topic-patrol",
+        "manifest_revision": "rev",
+        "manifest_snapshot": {"capabilities": {"roles": ["research.topic_patrol"]}},
+        "visibility": "personal",
+        "scope_key": "user:u1",
+        "owner_uid": "u1",
+        "team_department_ids": [],
+        "team_user_uids": [],
+        "plane_workspace_id": None,
+        "plane_workspace_key": "",
+        "plane_workspace_slug": "",
+        "plane_ask_scope": "",
+        "plane_ask_user_ids": [],
+        "status": "ACTIVE",
+        "invalid_reason": "",
+        "approval_mode": None,
+        "memory_enabled": True,
+        "look_around_enabled": False,
+        "memory_upkeep_enabled": False,
+        "concurrency_limit": 2,
+        "daily_unattended_limit": 20,
+        "display_name": "课题巡检",
+        "display_avatar": {"kind": "builtin", "key": "patrol-owl"},
+        "revision": 1,
+        "creation_request_id": "req-1",
+        "creation_intent_hash": "hash",
+        "last_activity_at": None,
+        "created_at": utc_now_naive(),
+        "updated_at": utc_now_naive(),
+    }
+    values.update(changes)
+    return BotInstance(**values)
+
+
+def _item(**changes) -> BotItem:
+    values = {
+        "id": "22222222-2222-2222-2222-222222222222",
+        "instance_id": "11111111-1111-1111-1111-111111111111",
+        "status": "PLANNED",
+        "source": "DISPATCH",
+        "title": "巡检本课题",
+        "summary": None,
+        "intent": "巡检本课题",
+        "requester": {"kind": "user", "uid": "u1", "plane_user_id": None, "label": "u1"},
+        "run_id": None,
+        "thread_id": None,
+        "run_status": None,
+        "decision": None,
+        "answer": None,
+        "result": None,
+        "evidence_refs": [],
+        "dedup_key": None,
+        "creation_request_id": "req-item",
+        "closed_reason": None,
+        "closed_at": None,
+        "created_at": utc_now_naive(),
+        "updated_at": utc_now_naive(),
+    }
+    values.update(changes)
+    return BotItem(**values)
+
+
+def test_validate_schedule_normalizes_and_rejects():
+    assert bot_service.validate_schedule({"every": "weekly", "at": "09:00", "weekdays": [3, 1], "timezone": "UTC"}) == {
+        "every": "weekly",
+        "at": "09:00",
+        "timezone": "UTC",
+        "weekdays": [1, 3],
+    }
+    for invalid in (
+        {"every": "monthly"},
+        {"every": "daily", "at": "24:00"},
+        {"every": "daily", "at": "9:00"},
+        {"every": "weekly"},
+        {"every": "daily", "weekdays": [1]},
+        {"every": "daily", "timezone": "localtime"},
+        {"every": "daily", "unknown": 1},
+        "not-an-object",
+    ):
+        with pytest.raises(BotError) as excinfo:
+            bot_service.validate_schedule(invalid)
+        assert excinfo.value.code == "bot_automation_invalid"
+
+
+def test_next_run_at_for_each_cadence():
+    after = datetime(2026, 12, 25, 1, 30)  # UTC 周五 01:30
+
+    hourly = bot_service.next_run_at({"every": "hourly", "at": "08:15", "timezone": "UTC"}, after=after)
+    assert hourly == datetime(2026, 12, 25, 2, 15)
+
+    daily = bot_service.next_run_at({"every": "daily", "at": "08:00", "timezone": "UTC"}, after=after)
+    assert daily == datetime(2026, 12, 25, 8, 0)
+
+    workdays = bot_service.next_run_at({"every": "workdays", "at": "08:00", "timezone": "UTC"}, after=after)
+    assert workdays == datetime(2026, 12, 25, 8, 0)  # 周五
+    weekend = bot_service.next_run_at(
+        {"every": "workdays", "at": "08:00", "timezone": "UTC"}, after=datetime(2026, 12, 26, 9, 0)
+    )
+    assert weekend == datetime(2026, 12, 28, 8, 0)  # 跳过周末到周一
+
+    weekly = bot_service.next_run_at(
+        {"every": "weekly", "at": "08:00", "timezone": "UTC", "weekdays": [1]}, after=after
+    )
+    assert weekly == datetime(2026, 12, 28, 8, 0)
+
+
+def test_next_run_at_respects_timezone():
+    # 上海 08:00 = UTC 00:00
+    result = bot_service.next_run_at(
+        {"every": "daily", "at": "08:00", "timezone": "Asia/Shanghai"}, after=datetime(2026, 12, 25, 1, 0)
+    )
+    assert result == datetime(2026, 12, 26, 0, 0)
+
+
+def test_validate_params_against_schema():
+    schema = {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "lookback_days": {"type": "integer", "minimum": 1, "maximum": 30, "default": 7},
+            "mode": {"enum": ["fast", "full"]},
+        },
+        "required": ["lookback_days"],
+    }
+
+    assert bot_service.validate_params(schema, {"lookback_days": 3, "mode": "fast"}) == {
+        "lookback_days": 3,
+        "mode": "fast",
+    }
+    assert bot_service.validate_params(None, {}) == {}
+    for invalid in ({"mode": "fast"}, {"lookback_days": "3"}, {"lookback_days": True}, {"unknown": 1}):
+        with pytest.raises(BotError) as excinfo:
+            bot_service.validate_params(schema, invalid)
+        assert excinfo.value.code == "bot_automation_invalid"
+    with pytest.raises(BotError):
+        bot_service.validate_params(None, {"anything": 1})
+
+
+def test_event_filter_matching_and_merge():
+    payload = {"chain_id": "c1", "project_id": "p1", "status": "Done", "severity": 2}
+
+    assert bot_service._filter_matches({}, payload) is True
+    assert bot_service._filter_matches({"chain_ids": ["c1"]}, payload) is True
+    assert bot_service._filter_matches({"chain_ids": ["c2"]}, payload) is False
+    assert bot_service._filter_matches({"statuses": ["Done"]}, payload) is True
+    assert bot_service._filter_matches({"severity": [3]}, payload) is False
+    assert bot_service._filter_matches({"chain_ids": ["c1"]}, {}) is False
+
+    merged = bot_service.merge_filters(
+        [
+            {"filters": {"chain_ids": ["c1"]}},
+            {"filters": {"chain_ids": ["c2"], "statuses": ["Done"]}},
+        ]
+    )
+    # 第一个自动化不按状态过滤：并集在状态维度上不限。
+    assert merged == {"chain_ids": ["c1", "c2"]}
+    assert bot_service.merge_filters(
+        [
+            {"filters": {"chain_ids": ["c1"], "statuses": ["Done"]}},
+            {"filters": {"chain_ids": ["c2"], "statuses": ["Blocked"]}},
+        ]
+    ) == {"chain_ids": ["c1", "c2"], "statuses": ["Blocked", "Done"]}
+    # 任一自动化不限即不限
+    assert bot_service.merge_filters([{"filters": {}}, {"filters": {"chain_ids": ["c1"]}}]) == {}
+
+
+def test_serialize_instance_matches_contract_shape():
+    payload = bot_service.serialize_instance(_instance(), counts={"needs_you": 1, "in_progress": 0, "suggested": 0, "planned": 2})
+
+    assert payload["instance_id"] == "11111111-1111-1111-1111-111111111111"
+    assert payload["bot_slug"] == "plane-topic-patrol"
+    assert payload["visibility"] == "personal"
+    assert payload["status"] == "ACTIVE"
+    assert payload["counts"]["needs_you"] == 1
+    assert payload["display"]["avatar"]["key"] == "patrol-owl"
+    assert "invalid_reason" not in payload
+    assert "plane_workspace" not in payload
+
+    invalid = bot_service.serialize_instance(_instance(status="INVALID", invalid_reason="binding_revoked"))
+    assert invalid["invalid_reason"] == "binding_revoked"
+
+    workspace = bot_service.serialize_instance(
+        _instance(visibility="workspace", plane_workspace_id="w1", plane_ask_scope="users", plane_ask_user_ids=["u2"])
+    )
+    assert workspace["plane_workspace"] == {
+        "workspace_id": "w1",
+        "workspace_slug": "",
+        "ask_scope": "users",
+        "ask_user_ids": ["u2"],
+    }
+
+
+def test_serialize_item_hides_decision_unless_needs_you():
+    decision = {"kind": "question", "questions": []}
+    waiting = bot_service.serialize_item(_item(status="NEEDS_YOU", decision=decision))
+    assert waiting["decision"] == decision
+    assert "closed_at" not in waiting
+
+    answered = bot_service.serialize_item(_item(status="IN_PROGRESS", decision=decision))
+    assert answered["decision"] is None
+
+    closed = bot_service.serialize_item(_item(status="CLOSED", closed_reason="completed", closed_at=utc_now_naive()))
+    assert closed["closed_reason"] == "completed"
+    assert closed["closed_at"] is not None
+
+
+def test_serialize_automation_reports_last_run():
+    automation = BotAutomation(
+        id="a1",
+        instance_id="i1",
+        kind="SCHEDULE",
+        schedule={"every": "daily", "at": "08:00", "timezone": "UTC"},
+        params={},
+        events=[],
+        enabled=True,
+        next_run_at=utc_now_naive(),
+        last_item_id="22222222-2222-4222-8222-222222222222",
+        last_status="completed",
+        last_run_at=utc_now_naive(),
+        revision=2,
+        creation_request_id="req",
+        created_at=utc_now_naive(),
+        updated_at=utc_now_naive(),
+    )
+    payload = bot_service.serialize_automation(automation)
+
+    assert payload["automation_id"] == "a1"
+    assert payload["last_run"]["status"] == "completed"
+    assert payload["revision"] == 2
+    assert "events" not in payload
+
+    # 进行中的运行不发布 last_run（协议只接受四种终态）。
+    automation.last_status = "started"
+    assert bot_service.serialize_automation(automation)["last_run"] is None
+
+
+def test_task_envelope_and_prompt():
+    envelope = bot_service.build_task_envelope(
+        task="research.topic_patrol",
+        run_id="bot:item",
+        scope={"workspace_id": "w1", "target_type": "WORKSPACE", "target_id": "w1"},
+        params={"lookback_days": 7},
+        context={"source": "dispatch"},
+    )
+    assert envelope["schema"] == "plane-agent-task.v1"
+    assert envelope["task"] == "research.topic_patrol"
+
+    prompt = bot_service.render_run_prompt(envelope, intent="巡检本课题")
+    assert prompt.startswith("{")
+    assert prompt.endswith("用户意图：巡检本课题")
+    assert bot_service.render_run_prompt(envelope).count("用户意图") == 0
+
+
+def test_decision_expiry():
+    now = utc_now_naive()
+    fresh = _item(
+        status="NEEDS_YOU",
+        decision={"kind": "question", "expires_at": (now + timedelta(hours=1)).isoformat() + "Z"},
+    )
+    stale = _item(
+        status="NEEDS_YOU",
+        decision={"kind": "question", "expires_at": (now - timedelta(hours=1)).isoformat() + "Z"},
+    )
+
+    assert bot_service.decision_expired(fresh) is False
+    assert bot_service.decision_expired(stale) is True
+    assert bot_service.decision_expired(_item()) is False
+
+
+def test_scope_key_is_deterministic_per_roster():
+    first = bot_service._scope_key(
+        visibility="team", owner_uid="u1", team={"department_ids": [2, 1], "user_uids": ["b", "a"]}
+    )
+    second = bot_service._scope_key(
+        visibility="team", owner_uid="u2", team={"department_ids": [1, 2], "user_uids": ["a", "b"]}
+    )
+
+    assert first == second
+    assert bot_service._scope_key(visibility="personal", owner_uid="u1", team=None) == "user:u1"
+    assert bot_service._scope_key(visibility="workspace", owner_uid="u1", team=None) == "workspace"

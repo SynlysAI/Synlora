@@ -1,0 +1,794 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>常驻 Bot · 创建、设置与模板库原型</title>
+<link rel="icon" href="data:,">
+<style>
+  /* ===== Synlora 令牌（内联一份以便离线打开；实现时用 base.css 变量） ===== */
+  :root {
+    --main-700: #046a82; --main-600: #24839a; --main-500: #3996ae; --main-200: #a3d8e8; --main-100: #c4eaf5; --main-50: #e1f6fb; --main-30: #f7fbfd;
+    --gray-1000: #151616; --gray-900: #1e1f1f; --gray-800: #323333; --gray-700: #4c4d4d; --gray-600: #697070; --gray-500: #979999; --gray-400: #bdbfbf; --gray-300: #d7d9d9; --gray-200: #e4e6e6; --gray-150: #eef0f0; --gray-100: #eff2f2; --gray-50: #f5f7f7; --gray-25: #f8fafa; --gray-0: #ffffff;
+    --color-success-50: #e6f7e6; --color-success-700: #389e0d;
+    --color-error-50: #fff2f0; --color-error-700: #cf1322;
+    --color-warning-50: #fffbe6; --color-warning-900: #ad6800;
+    --avatar-bg: #eef0f0;
+    color-scheme: light;
+  }
+  :root.dark {
+    --main-700: #82c3d6; --main-600: #5faec2; --main-500: #4a9fb8; --main-200: #046a82; --main-100: #035065; --main-50: #023944; --main-30: #010d14;
+    --gray-1000: #f5f7f7; --gray-900: #eff2f2; --gray-800: #eef0f0; --gray-700: #e4e6e6; --gray-600: #d7d9d9; --gray-500: #bdbfbf; --gray-400: #979999; --gray-300: #697070; --gray-200: #4c4d4d; --gray-150: #323333; --gray-100: #1e1f1f; --gray-50: #151616; --gray-25: #0c0d0d; --gray-0: #030303;
+    --color-success-50: #162312; --color-success-700: #95de64;
+    --color-error-50: #2a1215; --color-error-700: #ff7875;
+    --color-warning-50: #2b2111; --color-warning-900: #ffc53d;
+    --avatar-bg: #1e1f1f;
+    color-scheme: dark;
+  }
+
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body { margin: 0; background: var(--gray-50); color: var(--gray-900); font-family: -apple-system, BlinkMacSystemFont, "Noto Sans SC", "Roboto", "HarmonyOS Sans SC", "Segoe UI", "Helvetica Neue", Arial, sans-serif; font-size: 14px; line-height: 1.6; }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  [hidden] { display: none !important; }
+  :focus-visible { outline: 2px solid var(--main-200); outline-offset: 1px; }
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  svg.i { flex: 0 0 auto; }
+
+  .toolbar { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; padding: 8px 12px; background: var(--gray-0); border-bottom: 1px solid var(--gray-200); font-size: 12px; color: var(--gray-600); }
+  .toolbar label { display: inline-flex; gap: 6px; align-items: center; }
+  .toolbar select { height: 26px; padding: 0 6px; border: 1px solid var(--gray-200); border-radius: 6px; background: var(--gray-0); font-size: 12px; }
+  .toolbar .sp { flex: 1; }
+
+  .app { display: flex; height: calc(100vh - 47px); min-height: 600px; }
+  .notes { flex: 0 0 264px; width: 264px; padding: 12px; overflow: auto; background: var(--gray-0); border-right: 1px solid var(--gray-200); font-size: 12px; color: var(--gray-600); }
+  .notes h2 { margin: 0 0 8px; font-size: 13px; font-weight: 600; color: var(--gray-1000); }
+  .notes ol { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; list-style: none; }
+  .notes .scn { display: block; width: 100%; padding: 6px 8px; border: 1px solid var(--gray-200); border-radius: 6px; background: var(--gray-0); text-align: left; font-size: 12px; color: var(--gray-900); }
+  .notes .scn.is-active { border-color: var(--main-500); background: var(--main-50); color: var(--main-700); }
+  .notes .desc { margin-top: 12px; }
+  .notes .desc p { margin: 0 0 6px; }
+  .notes .desc ul { margin: 0 0 6px; padding-left: 16px; }
+
+  .stage { flex: 1; display: flex; min-width: 0; }
+  .side { flex: 0 0 208px; width: 208px; display: flex; flex-direction: column; gap: 6px; padding: 12px 10px; overflow: auto; background: var(--gray-0); border-right: 1px solid var(--gray-200); }
+  .brand { padding: 2px 8px 6px; font-size: 15px; font-weight: 600; color: var(--gray-1000); }
+  .nav { display: flex; align-items: center; gap: 8px; width: 100%; height: 34px; padding: 0 8px; border: 0; border-radius: 6px; background: transparent; text-align: left; font-size: 13px; color: var(--gray-800); }
+  .nav:hover { background: var(--gray-100); }
+  .nav.is-active { background: var(--main-50); color: var(--main-700); }
+  .sec { padding: 8px 8px 2px; font-size: 11px; color: var(--gray-500); }
+
+  .main { flex: 1; display: flex; flex-direction: column; min-width: 0; background: var(--gray-0); }
+  .main-head { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--gray-200); }
+  .main-head .t { font-size: 15px; font-weight: 600; color: var(--gray-1000); }
+  .main-body { flex: 1; min-height: 0; padding: 14px 16px; overflow: auto; display: flex; flex-direction: column; gap: 12px; }
+  .main-body > * { flex: 0 0 auto; }
+  .composer { display: flex; flex-direction: column; gap: 8px; padding: 10px 16px 12px; border-top: 1px solid var(--gray-200); }
+  .composer textarea { width: 100%; min-height: 52px; padding: 8px 10px; border: 1px solid var(--gray-200); border-radius: 8px; background: var(--gray-0); resize: none; font-size: 14px; }
+  .composer-foot { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--gray-600); }
+  .composer-foot .send { margin-left: auto; }
+  .send { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border: 0; border-radius: 50%; background: var(--main-700); color: #fff; }
+
+  .btn { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 14px; border: 1px solid var(--gray-200); border-radius: 6px; background: var(--gray-0); font-size: 14px; white-space: nowrap; }
+  .btn:hover { border-color: var(--main-500); color: var(--main-700); }
+  .btn-primary { border-color: var(--main-700); background: var(--main-700); color: #fff; }
+  .btn-primary:hover { border-color: #035065; background: #035065; color: #fff; }
+  .btn-sm { height: 26px; padding: 0 10px; font-size: 12px; }
+  .btn-ghost { border-color: transparent; background: transparent; color: var(--gray-700); }
+  .btn-danger { border-color: var(--color-error-700); background: var(--color-error-50); color: var(--color-error-700); }
+  .btn[disabled] { opacity: 0.5; cursor: not-allowed; }
+  .chip { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 8px; border: 1px solid var(--gray-200); border-radius: 11px; background: var(--gray-50); font-size: 12px; color: var(--gray-700); white-space: nowrap; }
+  .chip-accent { border-color: var(--main-200); background: var(--main-50); color: var(--main-700); }
+  .chip-warn { border-color: var(--color-warning-900); background: var(--color-warning-50); color: var(--color-warning-900); }
+  .chip.is-on { border-color: var(--main-500); background: var(--main-50); color: var(--main-700); }
+  .seg { display: inline-flex; overflow: hidden; border: 1px solid var(--gray-200); border-radius: 6px; }
+  .seg button { padding: 4px 10px; border: 0; background: transparent; font-size: 12px; color: var(--gray-700); }
+  .seg button.is-on { background: var(--main-50); color: var(--main-700); }
+  .state-row { display: flex; align-items: flex-start; gap: 8px; padding: 8px 10px; border: 1px solid var(--gray-200); border-radius: 8px; background: var(--gray-50); font-size: 12px; color: var(--gray-700); }
+  .state-warn { border-color: var(--color-warning-900); background: var(--color-warning-50); color: var(--color-warning-900); }
+  .state-danger { border-color: var(--color-error-700); background: var(--color-error-50); color: var(--color-error-700); }
+  .row { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .row .grow { flex: 1; min-width: 0; }
+  .muted { color: var(--gray-600); }
+  .small { font-size: 12px; }
+  .h { font-size: 12px; font-weight: 600; color: var(--gray-700); }
+
+  .avatar { display: inline-block; flex: 0 0 auto; overflow: hidden; border-radius: 8px; background: var(--avatar-bg); }
+  .avatar svg { display: block; width: 100%; height: 100%; }
+  .avatar-24 { width: 24px; height: 24px; border-radius: 7px; }
+  .avatar-40 { width: 40px; height: 40px; border-radius: 11px; }
+  .avatar-56 { width: 56px; height: 56px; border-radius: 14px; }
+  .avatar-56.is-selected { box-shadow: 0 0 0 2px var(--main-700); }
+
+  .msg { display: flex; flex-direction: column; gap: 4px; }
+  .msg-user { align-self: flex-end; max-width: 78%; padding: 8px 12px; border-radius: 10px; background: var(--gray-100); }
+  .msg-bot { max-width: 92%; }
+  .msg-meta { font-size: 11px; color: var(--gray-500); }
+
+  .draft { display: flex; flex-direction: column; gap: 10px; max-width: 680px; padding: 14px; border: 1px solid var(--main-200); border-radius: 10px; background: var(--main-30); }
+  .draft-head { display: flex; align-items: center; gap: 12px; }
+  .draft-title { font-size: 15px; font-weight: 600; color: var(--gray-1000); }
+  .field { display: flex; align-items: center; gap: 8px; min-height: 32px; font-size: 13px; }
+  .field label { flex: 0 0 104px; color: var(--gray-700); }
+  .field input[type="text"], .field select, .field input[type="number"], .field input[type="time"] { flex: 1; min-width: 0; height: 30px; padding: 0 8px; border: 1px solid var(--gray-200); border-radius: 6px; background: var(--gray-0); }
+  .field input[type="number"] { flex: 0 0 84px; }
+  .field textarea { flex: 1; min-width: 0; min-height: 52px; padding: 6px 8px; border: 1px solid var(--gray-200); border-radius: 6px; background: var(--gray-0); resize: none; }
+  .field .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .member-list { display: flex; flex-direction: column; gap: 4px; max-height: 120px; padding: 6px; overflow: auto; border: 1px solid var(--gray-200); border-radius: 6px; background: var(--gray-0); }
+  .member { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+  .advanced { border: 1px solid var(--gray-200); border-radius: 8px; background: var(--gray-25); }
+  .advanced > summary { padding: 8px 10px; cursor: pointer; font-size: 13px; color: var(--gray-700); }
+  .advanced-body { display: flex; flex-direction: column; gap: 4px; padding: 0 10px 10px; }
+  .trial { padding: 8px 10px; border: 1px solid var(--gray-200); border-radius: 8px; background: var(--gray-0); font-size: 12px; color: var(--gray-700); }
+
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }
+  .card { display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border: 1px solid var(--gray-200); border-radius: 8px; background: var(--gray-0); }
+  .card.is-selected { border-color: var(--main-500); }
+  .card-head { display: flex; align-items: flex-start; gap: 10px; }
+  .card-title { font-size: 14px; font-weight: 600; }
+  .card-purpose { margin-top: 2px; font-size: 12px; color: var(--gray-700); }
+  .card-cap { font-size: 12px; color: var(--gray-600); }
+  .card-foot { display: flex; align-items: center; gap: 8px; margin-top: auto; }
+  .card-foot .sp { flex: 1; }
+  .drawer { flex: 0 0 340px; width: 340px; padding: 16px; overflow: auto; background: var(--gray-0); border-left: 1px solid var(--gray-200); display: flex; flex-direction: column; gap: 10px; }
+  .kv { display: grid; grid-template-columns: 96px 1fr; gap: 4px 8px; margin: 0; font-size: 12px; }
+  .kv dt { color: var(--gray-600); }
+  .kv dd { margin: 0; }
+
+  .backdrop { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; background: rgba(0, 0, 0, 0.45); z-index: 30; }
+  .modal { width: 520px; max-width: calc(100vw - 32px); max-height: calc(100vh - 64px); padding: 16px 18px; overflow: auto; border: 1px solid var(--gray-200); border-radius: 12px; background: var(--gray-0); display: flex; flex-direction: column; gap: 12px; }
+  .modal h2 { margin: 0; font-size: 15px; font-weight: 600; }
+  .avatar-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+  .avatar-cell { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 8px; border: 1px solid var(--gray-200); border-radius: 8px; background: var(--gray-0); font-size: 11px; color: var(--gray-600); }
+  .avatar-cell.is-selected { border-color: var(--main-500); background: var(--main-30); }
+  .modal-foot { display: flex; justify-content: flex-end; gap: 8px; }
+</style>
+</head>
+<body>
+<div class="toolbar" role="region" aria-label="原型控制">
+  <label>身份
+    <select id="role-select">
+      <option value="member" selected>成员</option>
+      <option value="admin">管理员</option>
+    </select>
+  </label>
+  <label>故障
+    <select id="fault-select">
+      <option value="none" selected>无</option>
+      <option value="trial_fail">试跑失败</option>
+      <option value="name_conflict">名称冲突</option>
+      <option value="unapproved">无人值守未批准</option>
+      <option value="save_fail">保存失败</option>
+    </select>
+  </label>
+  <span class="sp"></span>
+  <label>主题
+    <select id="theme-select">
+      <option value="light" selected>浅色</option>
+      <option value="dark">深色</option>
+    </select>
+  </label>
+</div>
+
+<div class="app">
+  <aside class="notes" id="notes" aria-label="场景说明"></aside>
+  <main class="stage">
+    <nav class="side" id="side" aria-label="主导航"></nav>
+    <section class="main" id="main" aria-label="主区域"></section>
+    <aside class="drawer" id="drawer" aria-label="模板详情" hidden></aside>
+  </main>
+</div>
+<div id="modal-root"></div>
+<div id="live" class="sr-only" aria-live="polite"></div>
+<script>
+(function () {
+  'use strict';
+
+  /* ---------- 小工具 ---------- */
+  const $ = (selector, root = document) => root.querySelector(selector);
+  const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
+  const esc = (value) => String(value).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
+
+  const ICONS = {
+    Plus: '<path d="M5 12h14"></path><path d="M12 5v14"></path>',
+    X: '<path d="M18 6 6 18"></path><path d="m6 6 12 12"></path>',
+    Check: '<path d="M20 6 9 17l-5-5"></path>',
+    Users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M22 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path>',
+    User: '<path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"></path><circle cx="12" cy="7" r="4"></circle>',
+    Building2: '<path d="M6 22V4a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v18Z"></path><path d="M6 12H4a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h2"></path><path d="M18 9h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-2"></path><path d="M10 6h4"></path><path d="M10 10h4"></path><path d="M10 14h4"></path><path d="M10 18h4"></path>',
+    ShieldCheck: '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"></path><path d="m9 12 2 2 4-4"></path>',
+    Info: '<circle cx="12" cy="12" r="10"></circle><path d="M12 16v-4"></path><path d="M12 8h.01"></path>',
+    AlertTriangle: '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"></path><path d="M12 9v4"></path><path d="M12 17h.01"></path>',
+    ExternalLink: '<path d="M15 3h6v6"></path><path d="M10 14 21 3"></path><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>',
+    Lock: '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path>',
+    Eye: '<path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"></path><circle cx="12" cy="12" r="3"></circle>',
+    Moon: '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path>',
+    CalendarClock: '<path d="M21 7.5V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h3.5"></path><path d="M16 2v4"></path><path d="M8 2v4"></path><path d="M3 10h5"></path><path d="M17.5 17.5 16 16.3V14"></path><circle cx="16" cy="16" r="6"></circle>',
+    Zap: '<path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"></path>',
+    Sparkles: '<path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"></path><path d="M20 3v4"></path><path d="M22 5h-4"></path><path d="M4 17v2"></path><path d="M5 18H3"></path>',
+    ChevronRight: '<path d="m9 18 6-6-6-6"></path>',
+    RefreshCw: '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"></path><path d="M21 3v5h-5"></path><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"></path><path d="M8 16H3v5"></path>',
+    Search: '<circle cx="11" cy="11" r="8"></circle><path d="m21 21-4.3-4.3"></path>',
+    Upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="17 8 12 3 7 8"></polyline><line x1="12" x2="12" y1="3" y2="15"></line>',
+    Pencil: '<path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"></path><path d="m15 5 4 4"></path>',
+    ArrowUp: '<path d="m5 12 7-7 7 7"></path><path d="M12 19V5"></path>',
+    MessageCirclePlus: '<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"></path><path d="M12 8v8"></path><path d="M8 12h8"></path>',
+    HardDrive: '<line x1="22" x2="2" y1="12" y2="12"></line><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"></path><line x1="6" x2="6.01" y1="16" y2="16"></line><line x1="10" x2="10.01" y1="16" y2="16"></line>',
+    Library: '<path d="m16 6 4 14"></path><path d="M12 6v14"></path><path d="M8 8v12"></path><path d="M4 4v16"></path>',
+    Wrench: '<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"></path>',
+    BookOpen: '<path d="M12 7v14"></path><path d="M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z"></path>',
+  };
+  function icon(name, size = 14) {
+    return '<svg class="i" xmlns="http://www.w3.org/2000/svg" width="' + size + '" height="' + size + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + (ICONS[name] || '') + '</svg>';
+  }
+
+  /* ---------- 头像：8 个内置 key，分类用于选择器 ---------- */
+  const AVATARS = {
+    'patrol-owl': '<ellipse cx="32" cy="37" rx="17" ry="18" fill="#8fa3b8"/><path d="M17 23l5-9 5 8z" fill="#8fa3b8"/><path d="M47 23l-5-9-5 8z" fill="#8fa3b8"/><circle cx="25" cy="34" r="7" fill="#fff"/><circle cx="39" cy="34" r="7" fill="#fff"/><circle cx="26" cy="35" r="3" fill="#2b3440"/><circle cx="38" cy="35" r="3" fill="#2b3440"/><path d="M32 39l-3 5h6z" fill="#e0a458"/><ellipse cx="32" cy="48" rx="9" ry="5" fill="#b9c7d6"/>',
+    'patrol-hound': '<rect x="14" y="20" width="36" height="30" rx="12" fill="#c9a27e"/><rect x="8" y="22" width="9" height="18" rx="4.5" fill="#a9825f"/><rect x="47" y="22" width="9" height="18" rx="4.5" fill="#a9825f"/><rect x="22" y="35" width="20" height="13" rx="6.5" fill="#ead9c6"/><circle cx="24" cy="31" r="2.6" fill="#2b3440"/><circle cx="40" cy="31" r="2.6" fill="#2b3440"/><ellipse cx="32" cy="39" rx="3.4" ry="2.4" fill="#2b3440"/>',
+    'review-fox': '<path d="M32 52L12 27l8-11 12 8 12-8 8 11z" fill="#d08a5b"/><path d="M32 52L21 37h22z" fill="#fff"/><circle cx="25" cy="33" r="2.6" fill="#2b3440"/><circle cx="39" cy="33" r="2.6" fill="#2b3440"/><circle cx="32" cy="45" r="2.8" fill="#2b3440"/>',
+    'data-octopus': '<circle cx="32" cy="30" r="16" fill="#9db8a5"/><rect x="13" y="38" width="6" height="14" rx="3" fill="#9db8a5"/><rect x="22" y="41" width="6" height="13" rx="3" fill="#9db8a5"/><rect x="36" y="41" width="6" height="13" rx="3" fill="#9db8a5"/><rect x="45" y="38" width="6" height="14" rx="3" fill="#9db8a5"/><circle cx="26" cy="30" r="3" fill="#2b3440"/><circle cx="38" cy="30" r="3" fill="#2b3440"/><circle cx="32" cy="38" r="2" fill="#2b3440"/>',
+    'research-rabbit': '<rect x="21" y="8" width="8" height="22" rx="4" fill="#d9d3e3"/><rect x="35" y="8" width="8" height="22" rx="4" fill="#d9d3e3"/><circle cx="32" cy="39" r="15" fill="#e6e1ee"/><circle cx="26" cy="37" r="2.6" fill="#2b3440"/><circle cx="38" cy="37" r="2.6" fill="#2b3440"/><ellipse cx="32" cy="44" rx="2.6" ry="2" fill="#d08a9a"/>',
+    'admin-penguin': '<ellipse cx="32" cy="36" rx="16" ry="18" fill="#55657a"/><ellipse cx="32" cy="41" rx="10" ry="11" fill="#fff"/><circle cx="26" cy="30" r="3" fill="#fff"/><circle cx="38" cy="30" r="3" fill="#fff"/><circle cx="26" cy="30" r="1.5" fill="#2b3440"/><circle cx="38" cy="30" r="1.5" fill="#2b3440"/><path d="M32 34l-4 3h8z" fill="#e0a458"/>',
+    'general-bot': '<rect x="31" y="13" width="2" height="9" fill="#a8b3bd"/><circle cx="32" cy="12" r="3" fill="#e0a458"/><rect x="14" y="22" width="36" height="28" rx="8" fill="#a8b3bd"/><rect x="21" y="30" width="7" height="8" rx="3" fill="#fff"/><rect x="36" y="30" width="7" height="8" rx="3" fill="#fff"/><rect x="23" y="32" width="3" height="4" rx="1.5" fill="#2b3440"/><rect x="38" y="32" width="3" height="4" rx="1.5" fill="#2b3440"/><rect x="25" y="42" width="14" height="3" rx="1.5" fill="#2b3440"/>',
+    'general-duck': '<circle cx="32" cy="36" r="16" fill="#e0c088"/><path d="M30 12c4 0 6 3 6 6-3-1-5-1-8 0 0-3 0-5 2-6z" fill="#e0c088"/><circle cx="26" cy="33" r="2.6" fill="#2b3440"/><circle cx="38" cy="33" r="2.6" fill="#2b3440"/><rect x="24" y="40" width="16" height="7" rx="3.5" fill="#d98a4a"/>',
+  };
+  function avatar(key, size = 40, extra = '') {
+    const body = AVATARS[key] || AVATARS['general-bot'];
+    return '<span class="avatar avatar-' + size + (extra ? ' ' + extra : '') + '" aria-hidden="true"><svg viewBox="0 0 64 64" xmlns="http://www.w3.org/2000/svg"><rect width="64" height="64" rx="14" fill="var(--avatar-bg)"/>' + body + '</svg></span>';
+  }
+  const AVATAR_CATEGORIES = [
+    { id: 'all', label: '全部' },
+    { id: 'patrol', label: '巡检' },
+    { id: 'review', label: '审查' },
+    { id: 'data', label: '数据' },
+    { id: 'research', label: '研究' },
+    { id: 'admin', label: '行政' },
+    { id: 'general', label: '通用' },
+  ];
+  const AVATAR_LIST = [
+    { key: 'patrol-owl', category: 'patrol', name: '猫头鹰' },
+    { key: 'patrol-hound', category: 'patrol', name: '猎犬' },
+    { key: 'review-fox', category: 'review', name: '狐狸' },
+    { key: 'data-octopus', category: 'data', name: '章鱼' },
+    { key: 'research-rabbit', category: 'research', name: '兔子' },
+    { key: 'admin-penguin', category: 'admin', name: '企鹅' },
+    { key: 'general-bot', category: 'general', name: '小机器人' },
+    { key: 'general-duck', category: 'general', name: '小鸭' },
+  ];
+
+  /* ---------- 示例数据（与另外三个原型同一套 Bot） ---------- */
+  const TEMPLATES = [
+    { slug: 'plane-topic-patrol', name: '课题巡检', avatar: 'patrol-owl', category: 'patrol', origin: '官方模板', purpose: '定时巡检回看窗口内有事件的研究链，输出带证据的进度风险。', cap: '工具 4 · 只读 · 结果：发现', tiers: 'research.read', dispatch: true, automation: true, approved: true, defaults: '工作日 08:00', hint: '巡检本课题的进度风险', installed: 'workspace', bound: true },
+    { slug: 'chain-review', name: '科研链审查', avatar: 'review-fox', category: 'review', origin: '官方模板', purpose: '审查阶段材料是否齐全、证据是否可追溯，给出缺口清单。', cap: '工具 4 · 只读 · 结果：报告', tiers: 'research.read', dispatch: true, automation: false, approved: true, defaults: '', hint: '审查这个阶段的材料缺口', installed: 'team', bound: true },
+    { slug: 'plane-data-analyst', name: '科研数据分析', avatar: 'data-octopus', category: 'data', origin: '官方模板', purpose: '读取授权范围内的数据节点，做统计与图表说明。', cap: '工具 6 · 写提案需审批 · 结果：数据', tiers: 'workspace.read、workspace.propose', dispatch: true, automation: false, approved: true, defaults: '', hint: '分析这个节点的数据', installed: 'personal', bound: true },
+    { slug: 'reagent-watch', name: '试剂预警', avatar: 'patrol-hound', category: 'review', origin: '自建 · 李同学', purpose: '盯着试剂预警，新预警出现时先核对库存与采购单。', cap: '工具 5 · 只读 · 结果：发现', tiers: 'research.read、workspace.read', dispatch: true, automation: true, approved: false, defaults: '事件：试剂预警新建', hint: '核对这条试剂预警', installed: 'workspace', bound: true },
+    { slug: 'weekly-digest', name: '周报汇总', avatar: 'general-duck', category: 'general', origin: '自建 · 你', purpose: '每周五汇总本周研究链动态，写成周报草稿。', cap: '工具 4 · 只读 · 结果：报告', tiers: 'research.read', dispatch: true, automation: true, approved: true, defaults: '每周五 17:00', hint: '汇总本周动态', installed: 'personal', bound: true },
+    { slug: 'instrument-booking', name: '仪器预约助手', avatar: 'general-bot', category: 'admin', origin: '官方模板', purpose: '整理仪器预约冲突，提醒待确认的预约。', cap: '工具 3 · 只读 · 结果：发现', tiers: 'workspace.read', dispatch: true, automation: false, approved: true, defaults: '', hint: '看看本周的预约冲突', installed: 'workspace', bound: true },
+    { slug: 'paper-polish', name: '论文润色', avatar: 'research-rabbit', category: 'research', origin: '自建 · 你', purpose: '按期刊格式润色段落，保留术语与引用。', cap: '工具 3 · 只读 · 结果：报告', tiers: 'workspace.read', dispatch: true, automation: false, approved: true, defaults: '', hint: '润色这段引言', installed: null, bound: false },
+    { slug: 'kb-tidy', name: '知识库整理', avatar: 'admin-penguin', category: 'general', origin: '自建 · 你', purpose: '整理知识库里的重复条目与过期文件，给出清理建议。', cap: '工具 3 · 只读 · 结果：发现', tiers: 'workspace.read', dispatch: true, automation: false, approved: true, defaults: '', hint: '整理这个知识库', installed: 'personal', bound: false },
+  ];
+  const MEMBERS = ['张老师', '李同学', '王同学', '赵同学'];
+  const TIERS = ['research.read', 'workspace.read', 'workspace.propose', 'research.propose'];
+
+  const state = {
+    scenario: 'bootstrap',
+    theme: 'light',
+    role: 'member',
+    fault: 'none',
+    view: 'chat',
+    messages: [],
+    draft: null,
+    avatarOpen: false,
+    avatarCategory: 'all',
+    avatarPick: 'patrol-owl',
+    avatarTarget: 'draft',
+    detail: '',
+    advancedOpen: false,
+    notice: '',
+    form: {
+      name: '课题巡检', avatar: 'patrol-owl', purpose: '定时巡检回看窗口内有事件的研究链，输出带证据的进度风险。',
+      tiers: ['research.read'], skills: '全部（含新增）', knowledges: '2 个', subagents: '通用任务',
+      approval: 'default', visibility: 'personal', askUsers: [], schedule: 'workdays', at: '08:00',
+      memory: true, look: false, upkeep: false, concurrency: 2, daily: 20,
+      model: '系统默认', steps: 50, summaryThreshold: 0, keepMessages: 10, toolTokenLimit: 3, retries: 2,
+    },
+  };
+
+  const SCENARIOS = [
+    { id: 'bootstrap', title: '对话式自举与草稿卡', desc: '<p>主对话一句话触发：先试跑一小块，再产出草稿卡。</p><ul><li>草稿卡含名称、头像、职责、能力档位、默认自动化、可见性与记忆开关。</li><li>草稿不落库，刷新即消失；点「创建」才创建。</li></ul>' },
+    { id: 'avatar', title: '头像选择', desc: '<p>内置可爱头像按分类选；也可以上传。</p><ul><li>选中态用外圈描边，头像不表达状态。</li><li>上传限 PNG、SVG、JPG，≤1 MB，正方形裁切。</li></ul>' },
+    { id: 'form', title: '精简设置表单', desc: '<p>身份、能力、权限、可见性、自动化默认值、记忆与自发任务、配额。</p><ul><li>模型、步数、摘要、token 上限等收进「高级」。</li></ul>' },
+    { id: 'templates', title: '模板库', desc: '<p>卡片带头像、职责、能力一行与可自动化徽标。</p><ul><li>没有审核四态、没有安装复制、没有安装量。</li><li>详情抽屉不暴露提示词。</li></ul>' },
+    { id: 'who-can-ask', title: '可见性三档', desc: '<p>个人、团队、工作区；团队档要选部门或成员。</p>' },
+    { id: 'errors', title: '错误态', desc: '<p>用工具栏切换：试跑失败、名称冲突、无人值守未批准、保存失败。</p><ul><li>失败留在原地并保留输入。</li></ul>' },
+  ];
+
+  function tpl(slug) {
+    return TEMPLATES.find((t) => t.slug === slug);
+  }
+  function installedLabel(value) {
+    return { personal: '已启用 · 个人', team: '已启用 · 团队', workspace: '已启用 · 工作区' }[value] || '';
+  }
+  function announce(text) {
+    $('#live').textContent = text;
+  }
+  function newDraft() {
+    return {
+      name: '课题巡检', avatar: 'patrol-owl',
+      purpose: '每天早上巡检回看窗口内有事件的研究链，输出带证据的进度风险。',
+      tiers: ['research.read'], schedule: 'workdays', at: '08:00',
+      visibility: 'personal', askUsers: [], memory: true, error: '',
+    };
+  }
+
+  /* ---------- 渲染 ---------- */
+  function renderNotes() {
+    const current = SCENARIOS.find((s) => s.id === state.scenario) || SCENARIOS[0];
+    $('#notes').innerHTML =
+      '<h2>场景</h2><ol>' +
+      SCENARIOS.map((s) => '<li><button class="scn' + (s.id === state.scenario ? ' is-active' : '') + '" type="button" data-scenario="' + s.id + '">' + esc(s.title) + '</button></li>').join('') +
+      '</ol><div class="desc"><h2>' + esc(current.title) + '</h2>' + current.desc + '</div>';
+  }
+  function renderToolbar() {
+    $('#role-select').value = state.role;
+    $('#fault-select').value = state.fault;
+    $('#theme-select').value = state.theme;
+    document.documentElement.classList.toggle('dark', state.theme === 'dark');
+  }
+  function renderSide() {
+    return '<div class="brand">Synlora</div>' +
+      '<button class="nav' + (state.view === 'chat' ? ' is-active' : '') + '" type="button" data-act="view-chat">' + icon('MessageCirclePlus', 15) + '新建对话</button>' +
+      '<div class="sec">Bot</div>' +
+      '<button class="nav" type="button" data-act="view-form">' + icon('Sparkles', 15) + '课题巡检</button>' +
+      '<button class="nav" type="button" data-act="view-form">' + icon('Sparkles', 15) + '周报汇总</button>' +
+      '<button class="nav' + (state.view === 'templates' ? ' is-active' : '') + '" type="button" data-act="view-templates">' + icon('Search', 15) + '模板库</button>' +
+      '<button class="nav" type="button" data-act="view-chat">' + icon('Plus', 15) + '新建 Bot</button>' +
+      '<div class="sec">工作区</div>' +
+      '<button class="nav" type="button" data-act="nav">' + icon('HardDrive', 15) + '科研空间</button>' +
+      '<button class="nav" type="button" data-act="nav">' + icon('Library', 15) + '知识库 · 技能</button>';
+  }
+  function noticeRow() {
+    if (!state.notice) return '';
+    const kind = typeof state.notice === 'string' ? 'info' : state.notice.kind;
+    const text = typeof state.notice === 'string' ? state.notice : state.notice.text;
+    const cls = kind === 'error' ? ' state-danger' : kind === 'warn' ? ' state-warn' : '';
+    return '<div class="state-row' + cls + '" role="' + (kind === 'error' ? 'alert' : 'status') + '">' + icon(kind === 'error' ? 'AlertTriangle' : 'Info', 13) + '<span>' + esc(text) + '</span></div>';
+  }
+  function tierChips(selected, act) {
+    return TIERS.map((t) => '<button class="chip' + (selected.includes(t) ? ' is-on' : '') + '" type="button" data-act="' + act + '" data-tier="' + t + '">' + t + '</button>').join('');
+  }
+  function visSeg(value, act) {
+    return ['personal', 'team', 'workspace'].map((v) => '<button type="button" class="' + (value === v ? 'is-on' : '') + '" data-act="' + act + '" data-vis="' + v + '">' + ({ personal: '个人', team: '团队', workspace: '工作区' })[v] + '</button>').join('');
+  }
+  function memberList(selected) {
+    return '<div class="member-list">' + MEMBERS.map((name) => '<label class="member"><input type="checkbox" data-member="' + esc(name) + '"' + (selected.includes(name) ? ' checked' : '') + '>' + esc(name) + '</label>').join('') + '</div>';
+  }
+  function scheduleFields(value, at, prefix, disabled) {
+    const options = ['none', 'workdays', 'daily', 'weekly'].map((v) => '<option value="' + v + '"' + (value === v ? ' selected' : '') + '>' + ({ none: '不预设', workdays: '工作日', daily: '每天', weekly: '每周' })[v] + '</option>').join('');
+    return '<select id="' + prefix + '-schedule"' + (disabled ? ' disabled' : '') + '>' + options + '</select>' + (value !== 'none' ? '<input id="' + prefix + '-at" type="time" value="' + esc(at) + '"' + (disabled ? ' disabled' : '') + '>' : '');
+  }
+  function renderDraft() {
+    const d = state.draft;
+    if (!d) return '';
+    const unapproved = state.fault === 'unapproved';
+    const trialFailed = state.fault === 'trial_fail';
+    const trial = trialFailed
+      ? '<div class="state-row state-danger" role="alert">' + icon('AlertTriangle', 13) + '<span class="grow">试跑失败：读不到可用的只读工具（示例）。草稿还在，可以重试。</span><button class="btn btn-sm" type="button" data-act="draft-retry">重试试跑</button></div>'
+      : '<div class="trial"><strong>试跑结果</strong>：读了 3 条链，产出 1 条发现。它建议把引用统一写成 &lt;对象类型&gt;:&lt;id&gt;，并只巡检回看窗口内有事件的链。</div>';
+    return '<div class="draft" id="draft-card">' +
+      '<div class="draft-head">' + avatar(d.avatar, 56) + '<div class="grow"><div class="draft-title">草稿 · ' + esc(d.name) + '</div><div class="small muted">确认前不会创建任何东西；草稿不落库，刷新即消失。</div></div><button class="btn btn-sm" type="button" data-act="avatar-open" data-target="draft">' + icon('Pencil', 12) + '换头像</button></div>' +
+      '<div class="field"><label for="draft-name">名称</label><input id="draft-name" type="text" value="' + esc(d.name) + '"></div>' +
+      '<div class="field"><label for="draft-purpose">一句话职责</label><textarea id="draft-purpose">' + esc(d.purpose) + '</textarea></div>' +
+      '<div class="field"><label>能力档位</label><div class="chips">' + tierChips(d.tiers, 'draft-tier') + '</div></div>' +
+      '<div class="field"><label for="draft-schedule">默认自动化</label>' + scheduleFields(d.schedule, d.at, 'draft', unapproved) + '</div>' +
+      (unapproved ? '<div class="state-row state-warn">' + icon('Info', 13) + '<span>自建 Bot 还没有获得无人值守批准：可以创建并派发，自动化入口不可用。</span></div>' : '') +
+      '<div class="field"><label>谁能问</label><div class="seg" role="group" aria-label="谁能问">' + visSeg(d.visibility, 'draft-vis') + '</div></div>' +
+      (d.visibility === 'team' ? memberList(d.askUsers) : '') +
+      '<div class="field"><label for="draft-memory">实例记忆</label><input id="draft-memory" type="checkbox"' + (d.memory ? ' checked' : '') + '></div>' +
+      trial +
+      (d.error ? '<div class="state-row state-danger" role="alert">' + icon('AlertTriangle', 13) + '<span>' + esc(d.error) + '</span></div>' : '') +
+      '<div class="row"><button class="btn btn-primary" type="button" data-act="draft-create"' + (trialFailed ? ' disabled' : '') + '>创建</button><button class="btn btn-ghost" type="button" data-act="draft-discard">放弃草稿</button></div>' +
+      '</div>';
+  }
+  function renderChat() {
+    const rows = state.messages.map((m) => m.role === 'user'
+      ? '<div class="msg"><div class="msg-user">' + esc(m.text) + '</div><div class="msg-meta" style="align-self:flex-end">' + esc(m.at) + '</div></div>'
+      : '<div class="msg"><div class="msg-bot">' + esc(m.text) + '</div><div class="msg-meta">主助手 · ' + esc(m.at) + '</div></div>').join('');
+    return rows + renderDraft() + noticeRow();
+  }
+  function renderComposer() {
+    return '<div class="composer"><textarea id="composer-input" placeholder="想让它做什么？例如：做一个每天早上巡检课题风险的 bot"></textarea>' +
+      '<div class="composer-foot"><span class="chip">主助手</span><span class="muted small">输入 @ 派发给已启用的 Bot</span><button class="send" type="button" data-act="send" aria-label="发送">' + icon('ArrowUp', 15) + '</button></div></div>';
+  }
+  function renderForm() {
+    const f = state.form;
+    const unapproved = state.fault === 'unapproved';
+    const advanced = state.advancedOpen
+      ? '<div class="advanced-body">' +
+        '<div class="field"><label for="form-model">模型</label><select id="form-model"><option>' + esc(f.model) + '</option><option>deepseek-v4.1-flash</option></select></div>' +
+        '<div class="field"><label for="form-steps">单次运行步数</label><input id="form-steps" type="number" min="1" value="' + f.steps + '"></div>' +
+        '<div class="field"><label for="form-summary">摘要阈值</label><input id="form-summary" type="number" min="0" value="' + f.summaryThreshold + '"></div>' +
+        '<div class="field"><label for="form-keep">摘要后保留消息数</label><input id="form-keep" type="number" min="0" value="' + f.keepMessages + '"></div>' +
+        '<div class="field"><label for="form-token">工具结果上限（K）</label><input id="form-token" type="number" min="1" value="' + f.toolTokenLimit + '"></div>' +
+        '<div class="field"><label for="form-retries">模型重试次数</label><input id="form-retries" type="number" min="0" value="' + f.retries + '"></div></div>'
+      : '';
+    return noticeRow() +
+      '<div class="h">身份</div>' +
+      '<div class="field"><label for="form-name">名称</label><input id="form-name" type="text" value="' + esc(f.name) + '"></div>' +
+      '<div class="field"><label>头像</label>' + avatar(f.avatar, 40) + '<button class="btn btn-sm" type="button" data-act="avatar-open" data-target="form">' + icon('Pencil', 12) + '换头像</button></div>' +
+      '<div class="field"><label for="form-purpose">一句话职责</label><textarea id="form-purpose">' + esc(f.purpose) + '</textarea></div>' +
+      '<div class="h">能力</div>' +
+      '<div class="field"><label>工具档位</label><div class="chips">' + tierChips(f.tiers, 'form-tier') + '</div></div>' +
+      '<div class="field"><label for="form-skills">技能</label><select id="form-skills"><option>' + esc(f.skills) + '</option><option>固定选择</option><option>不使用</option></select></div>' +
+      '<div class="field"><label for="form-knowledges">知识库</label><select id="form-knowledges"><option>' + esc(f.knowledges) + '</option><option>全部（含新增）</option><option>不使用</option></select></div>' +
+      '<div class="field"><label for="form-subagents">子任务</label><select id="form-subagents"><option>' + esc(f.subagents) + '</option><option>全部（含新增）</option><option>不使用</option></select></div>' +
+      '<div class="h">权限与可见性</div>' +
+      '<div class="field"><label for="form-approval">默认审批模式</label><select id="form-approval"><option value="default"' + (f.approval === 'default' ? ' selected' : '') + '>危险时询问</option><option value="always_trust"' + (f.approval === 'always_trust' ? ' selected' : '') + '>总是允许</option></select></div>' +
+      '<div class="field"><label>谁能问</label><div class="seg" role="group" aria-label="谁能问">' + visSeg(f.visibility, 'form-vis') + '</div></div>' +
+      (f.visibility === 'team' ? memberList(f.askUsers) : '') +
+      '<div class="small muted">工作区实例由管理员在 Plane 上架；个人与团队实例在这里改。</div>' +
+      '<div class="h">自动化与记忆</div>' +
+      '<div class="field"><label for="form-schedule">默认自动化</label>' + scheduleFields(f.schedule, f.at, 'form', unapproved) + '</div>' +
+      (unapproved ? '<div class="state-row state-warn">' + icon('Info', 13) + '<span>这个 Bot 还没有获得无人值守批准，自动化入口不可用。</span></div>' : '') +
+      '<div class="field"><label for="form-memory">实例记忆</label><input id="form-memory" type="checkbox"' + (f.memory ? ' checked' : '') + '></div>' +
+      '<div class="field"><label for="form-look">四处看看</label><input id="form-look" type="checkbox"' + (f.look ? ' checked' : '') + (unapproved ? ' disabled' : '') + '></div>' +
+      '<div class="field"><label for="form-upkeep">夜间记忆整理</label><input id="form-upkeep" type="checkbox"' + (f.upkeep ? ' checked' : '') + (unapproved ? ' disabled' : '') + '></div>' +
+      '<div class="h">配额</div>' +
+      '<div class="field"><label for="form-concurrency">并发上限</label><input id="form-concurrency" type="number" min="1" max="20" value="' + f.concurrency + '"></div>' +
+      '<div class="field"><label for="form-daily">每日无值守上限</label><input id="form-daily" type="number" min="0" max="500" value="' + f.daily + '"></div>' +
+      '<div class="advanced"><button class="btn btn-ghost" type="button" data-act="advanced-toggle" aria-expanded="' + state.advancedOpen + '">' + (state.advancedOpen ? '收起高级' : '展开高级（模型、步数、摘要、token 上限）') + '</button>' + advanced + '</div>' +
+      '<div class="row"><button class="btn btn-primary" type="button" data-act="form-save">保存</button></div>';
+  }
+  function renderTemplates() {
+    const admin = state.role === 'admin';
+    const cards = TEMPLATES.map((t) => {
+      const auto = !t.automation
+        ? '<span class="chip">仅派发</span>'
+        : (t.approved && state.fault !== 'unapproved' ? '<span class="chip chip-accent">' + icon('CalendarClock', 11) + '可自动化</span>' : '<span class="chip chip-warn">' + icon('Lock', 11) + '自动化未批准</span>');
+      const inst = t.installed ? '<span class="chip chip-accent">' + installedLabel(t.installed) + '</span>' + (t.bound ? '' : '<span class="chip">未接入 Plane</span>') : '';
+      const foot = t.installed
+        ? '<button class="btn btn-sm btn-ghost" type="button" data-act="detail" data-slug="' + t.slug + '">详情</button><span class="sp"></span><button class="btn btn-sm" type="button" data-act="detail" data-slug="' + t.slug + '">查看实例</button>'
+        : '<button class="btn btn-sm btn-ghost" type="button" data-act="detail" data-slug="' + t.slug + '">详情</button><span class="sp"></span>' +
+          (admin ? '<button class="btn btn-sm" type="button" data-act="enable" data-slug="' + t.slug + '" data-vis="workspace">' + icon('Building2', 12) + '上架到工作区</button>' : '') +
+          '<button class="btn btn-sm btn-primary" type="button" data-act="enable" data-slug="' + t.slug + '" data-vis="personal">' + icon('Plus', 12) + '个人启用</button>';
+      return '<div class="card' + (state.detail === t.slug ? ' is-selected' : '') + '" data-card="' + t.slug + '">' +
+        '<div class="card-head">' + avatar(t.avatar, 40) + '<div class="grow"><div class="card-title">' + esc(t.name) + '</div><div class="card-purpose">' + esc(t.purpose) + '</div></div></div>' +
+        '<div class="card-cap">' + esc(t.cap) + '</div>' +
+        '<div class="row" style="flex-wrap:wrap;gap:6px"><span class="chip">' + esc(t.origin) + '</span>' + auto + inst + '</div>' +
+        '<div class="card-foot">' + foot + '</div></div>';
+    }).join('');
+    return noticeRow() + '<div class="row"><span class="chip">' + icon('Search', 12) + '搜索模板（示意）</span><span class="muted small">共 ' + TEMPLATES.length + ' 个</span></div><div class="grid">' + cards + '</div>';
+  }
+  function renderDrawer() {
+    const drawer = $('#drawer');
+    const t = state.detail ? tpl(state.detail) : null;
+    if (!t) {
+      drawer.hidden = true;
+      drawer.innerHTML = '';
+      return;
+    }
+    drawer.hidden = false;
+    const admin = state.role === 'admin';
+    drawer.innerHTML = '<div class="row">' + avatar(t.avatar, 56) + '<div class="grow"><div class="card-title">' + esc(t.name) + '</div><div class="muted small">' + esc(t.origin) + '</div></div><button class="btn btn-sm btn-ghost" type="button" data-act="drawer-close" aria-label="关闭详情">' + icon('X', 14) + '</button></div>' +
+      '<div class="h">职责</div><div>' + esc(t.purpose) + '</div>' +
+      '<div class="h">能力</div><dl class="kv"><dt>工具档位</dt><dd>' + esc(t.tiers) + '</dd><dt>能力摘要</dt><dd>' + esc(t.cap) + '</dd><dt>默认自动化</dt><dd>' + esc(t.defaults || '无') + '</dd><dt>可以这样问</dt><dd>' + esc(t.hint) + '</dd></dl>' +
+      '<div class="state-row">' + icon('Lock', 13) + '<span>详情不展示提示词与工具参数全文。</span></div>' +
+      '<div class="row" style="margin-top:auto">' +
+      (t.installed
+        ? '<span class="muted small">' + installedLabel(t.installed) + '</span>'
+        : '<button class="btn btn-primary" type="button" data-act="enable" data-slug="' + t.slug + '" data-vis="personal">' + icon('Plus', 12) + '个人启用</button>' +
+          (admin ? '<button class="btn" type="button" data-act="enable" data-slug="' + t.slug + '" data-vis="workspace">' + icon('Building2', 12) + '上架到工作区</button>' : '')) +
+      '</div>';
+  }
+  function renderModal() {
+    const root = $('#modal-root');
+    if (!state.avatarOpen) {
+      root.innerHTML = '';
+      return;
+    }
+    const list = AVATAR_LIST.filter((a) => state.avatarCategory === 'all' || a.category === state.avatarCategory);
+    const cats = AVATAR_CATEGORIES.map((c) => '<button type="button" class="' + (state.avatarCategory === c.id ? 'is-on' : '') + '" data-act="avatar-cat" data-cat="' + c.id + '">' + c.label + '</button>').join('');
+    const cells = list.map((a) => '<button class="avatar-cell' + (state.avatarPick === a.key ? ' is-selected' : '') + '" type="button" data-act="avatar-pick" data-key="' + a.key + '">' + avatar(a.key, 56, state.avatarPick === a.key ? 'is-selected' : '') + '<span>' + esc(a.name) + '</span><span class="muted">' + a.key + '</span></button>').join('');
+    root.innerHTML = '<div class="backdrop" data-act="backdrop"><div class="modal" role="dialog" aria-modal="true" aria-label="选择头像"><h2>选择头像</h2>' +
+      '<div class="seg" role="group" aria-label="头像分类">' + cats + '</div>' +
+      '<div class="avatar-grid">' + cells + '</div>' +
+      '<div class="row"><button class="btn btn-sm" type="button" data-act="avatar-upload">' + icon('Upload', 12) + '上传图片</button><span class="muted small">PNG、SVG、JPG，≤1 MB，正方形裁切。</span></div>' +
+      '<div class="modal-foot"><button class="btn" type="button" data-act="avatar-cancel">取消</button><button class="btn btn-primary" type="button" data-act="avatar-confirm">用这个头像</button></div></div></div>';
+  }
+  function renderMain() {
+    const title = state.view === 'templates' ? '模板库' : state.view === 'form' ? 'Bot 设置 · ' + state.form.name : '对话';
+    const body = state.view === 'templates' ? renderTemplates() : state.view === 'form' ? renderForm() : renderChat();
+    return '<div class="main-head">' + icon(state.view === 'chat' ? 'MessageSquare' : 'Settings', 16) + '<span class="t">' + esc(title) + '</span><span class="grow"></span>' +
+      (state.view !== 'chat' ? '<button class="btn btn-sm" type="button" data-act="view-chat">回对话</button>' : '') + '</div>' +
+      '<div class="main-body" id="main-body">' + body + '</div>' + (state.view === 'chat' ? renderComposer() : '');
+  }
+  function renderAll() {
+    renderNotes();
+    renderToolbar();
+    $('#side').innerHTML = renderSide();
+    $('#main').innerHTML = renderMain();
+    renderDrawer();
+    renderModal();
+  }
+
+  /* ---------- 交互 ---------- */
+  function seedChat() {
+    state.messages = [
+      { role: 'user', text: '做一个每天早上巡检课题风险的 bot', at: '刚刚' },
+      { role: 'bot', text: '我先试跑一小块，看看这件事需要什么，然后给你一张草稿卡。', at: '刚刚' },
+    ];
+    state.draft = newDraft();
+  }
+  function currentAvatarTarget() {
+    return state.avatarTarget === 'form' ? state.form : state.draft;
+  }
+
+  document.addEventListener('click', (event) => {
+    const scene = event.target.closest('[data-scenario]');
+    if (scene) {
+      applyScenario(scene.dataset.scenario);
+      return;
+    }
+    const target = event.target.closest('[data-act]');
+    if (!target) return;
+    const act = target.dataset.act;
+    if (act === 'backdrop' && event.target !== target) return;
+    const slug = target.dataset.slug;
+    switch (act) {
+      case 'view-chat':
+        state.view = 'chat';
+        if (!state.messages.length) seedChat();
+        renderAll();
+        break;
+      case 'view-templates':
+        state.view = 'templates';
+        state.detail = '';
+        renderAll();
+        break;
+      case 'view-form':
+        state.view = 'form';
+        renderAll();
+        break;
+      case 'nav':
+        state.notice = '原型里不切换其他页面。';
+        renderAll();
+        break;
+      case 'send': {
+        const input = $('#composer-input');
+        const text = input ? input.value.trim() : '';
+        if (!text) {
+          announce('先写一句想让它做什么');
+          break;
+        }
+        state.messages.push({ role: 'user', text: text, at: '刚刚' });
+        state.messages.push({ role: 'bot', text: '我先试跑一小块，看看这件事需要什么，然后给你一张草稿卡。', at: '刚刚' });
+        state.draft = newDraft();
+        state.draft.name = text.replace(/^做一个/, '').replace(/的\s*bot$/, '').slice(0, 12) || '新 Bot';
+        state.notice = '';
+        renderAll();
+        announce('已生成草稿卡，确认后才会创建');
+        break;
+      }
+      case 'draft-tier': {
+        const tier = target.dataset.tier;
+        const list = state.draft.tiers;
+        state.draft.tiers = list.includes(tier) ? list.filter((t) => t !== tier) : list.concat(tier);
+        renderAll();
+        break;
+      }
+      case 'draft-vis':
+        state.draft.visibility = target.dataset.vis;
+        renderAll();
+        break;
+      case 'draft-retry':
+        state.fault = 'none';
+        state.notice = '试跑成功，草稿已更新。';
+        renderAll();
+        break;
+      case 'draft-create':
+        if (state.fault === 'name_conflict') {
+          state.draft.error = '名称已被占用：「' + state.draft.name + '」已存在。换一个名字再试。';
+          renderAll();
+          announce('创建失败：名称已被占用');
+          break;
+        }
+        state.messages.push({ role: 'bot', text: '已创建「' + state.draft.name + '」为' + ({ personal: '个人实例', team: '团队实例', workspace: '工作区实例' })[state.draft.visibility] + '。它现在出现在 Bot 区。', at: '刚刚' });
+        state.draft = null;
+        state.notice = '已创建。草稿不会保留。';
+        renderAll();
+        announce('已创建');
+        break;
+      case 'draft-discard':
+        state.draft = null;
+        state.messages.push({ role: 'bot', text: '已放弃草稿，没有创建任何东西。', at: '刚刚' });
+        renderAll();
+        announce('已放弃草稿');
+        break;
+      case 'avatar-open':
+        state.avatarTarget = target.dataset.target;
+        state.avatarPick = (state.avatarTarget === 'form' ? state.form.avatar : state.draft.avatar);
+        state.avatarCategory = 'all';
+        state.avatarOpen = true;
+        renderModal();
+        break;
+      case 'avatar-cat':
+        state.avatarCategory = target.dataset.cat;
+        renderModal();
+        break;
+      case 'avatar-pick':
+        state.avatarPick = target.dataset.key;
+        renderModal();
+        break;
+      case 'avatar-upload':
+        state.notice = '上传头像：PNG、SVG、JPG，≤1 MB，正方形裁切（原型不接后端）。';
+        state.avatarOpen = false;
+        renderAll();
+        break;
+      case 'avatar-cancel':
+      case 'backdrop':
+        state.avatarOpen = false;
+        renderModal();
+        break;
+      case 'avatar-confirm': {
+        const holder = currentAvatarTarget();
+        if (holder) holder.avatar = state.avatarPick;
+        state.avatarOpen = false;
+        renderAll();
+        announce('已换成 ' + state.avatarPick);
+        break;
+      }
+      case 'form-tier': {
+        const tier = target.dataset.tier;
+        const list = state.form.tiers;
+        state.form.tiers = list.includes(tier) ? list.filter((t) => t !== tier) : list.concat(tier);
+        renderAll();
+        break;
+      }
+      case 'form-vis':
+        state.form.visibility = target.dataset.vis;
+        renderAll();
+        break;
+      case 'advanced-toggle':
+        state.advancedOpen = !state.advancedOpen;
+        renderAll();
+        break;
+      case 'form-save':
+        state.form.name = $('#form-name').value;
+        state.form.purpose = $('#form-purpose').value;
+        state.form.approval = $('#form-approval').value;
+        state.form.schedule = $('#form-schedule').value;
+        if ($('#form-at')) state.form.at = $('#form-at').value;
+        state.form.memory = $('#form-memory').checked;
+        state.form.look = $('#form-look').checked;
+        state.form.upkeep = $('#form-upkeep').checked;
+        state.form.concurrency = Number($('#form-concurrency').value) || 2;
+        state.form.daily = Number($('#form-daily').value) || 0;
+        if (state.fault === 'save_fail') {
+          state.notice = { kind: 'error', text: '保存失败：工作区策略正在被另一位管理员修改。你的输入还在，稍后再试。' };
+        } else {
+          state.notice = '已保存。';
+        }
+        renderAll();
+        announce(typeof state.notice === 'string' ? state.notice : state.notice.text);
+        break;
+      case 'detail':
+        state.detail = slug;
+        renderAll();
+        break;
+      case 'drawer-close':
+        state.detail = '';
+        renderAll();
+        break;
+      case 'enable':
+        state.notice = (target.dataset.vis === 'workspace' ? '已上架到工作区：' : '已启用为个人实例：') + tpl(slug).name + '。启用是引用，不复制。';
+        state.detail = '';
+        renderAll();
+        announce(state.notice);
+        break;
+    }
+  });
+
+  document.addEventListener('input', (event) => {
+    const target = event.target;
+    if (state.draft && target.id === 'draft-name') state.draft.name = target.value;
+    if (state.draft && target.id === 'draft-purpose') state.draft.purpose = target.value;
+    if (state.draft && target.id === 'draft-at') state.draft.at = target.value;
+    if (target.id === 'form-name') state.form.name = target.value;
+    if (target.id === 'form-purpose') state.form.purpose = target.value;
+    if (target.id === 'form-at') state.form.at = target.value;
+  });
+
+  document.addEventListener('change', (event) => {
+    const target = event.target;
+    if (target.id === 'role-select') { state.role = target.value; renderAll(); return; }
+    if (target.id === 'fault-select') { state.fault = target.value; renderAll(); return; }
+    if (target.id === 'theme-select') { state.theme = target.value; renderToolbar(); return; }
+    if (state.draft && target.id === 'draft-schedule') { state.draft.schedule = target.value; renderAll(); return; }
+    if (state.draft && target.id === 'draft-memory') { state.draft.memory = target.checked; return; }
+    if (target.id === 'form-schedule') { state.form.schedule = target.value; renderAll(); return; }
+    if (target.id === 'form-memory') { state.form.memory = target.checked; return; }
+    if (target.id === 'form-look') { state.form.look = target.checked; return; }
+    if (target.id === 'form-upkeep') { state.form.upkeep = target.checked; return; }
+    if (target.id === 'form-approval') { state.form.approval = target.value; return; }
+    if (target.dataset.member) {
+      const name = target.dataset.member;
+      const holder = state.view === 'form' ? state.form : state.draft;
+      if (!holder) return;
+      holder.askUsers = target.checked ? holder.askUsers.concat(name) : holder.askUsers.filter((n) => n !== name);
+    }
+  });
+
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape') return;
+    if (state.avatarOpen) {
+      event.preventDefault();
+      state.avatarOpen = false;
+      renderModal();
+      return;
+    }
+    if (state.detail) {
+      event.preventDefault();
+      state.detail = '';
+      renderAll();
+    }
+  });
+
+  /* ---------- 场景切换与启动 ---------- */
+  function applyScenario(id) {
+    state.scenario = id;
+    state.role = 'member';
+    state.fault = 'none';
+    state.view = 'chat';
+    state.messages = [];
+    state.draft = null;
+    state.avatarOpen = false;
+    state.avatarCategory = 'all';
+    state.avatarPick = 'patrol-owl';
+    state.avatarTarget = 'draft';
+    state.detail = '';
+    state.advancedOpen = false;
+    state.notice = '';
+    state.form = {
+      name: '课题巡检', avatar: 'patrol-owl', purpose: '定时巡检回看窗口内有事件的研究链，输出带证据的进度风险。',
+      tiers: ['research.read'], skills: '全部（含新增）', knowledges: '2 个', subagents: '通用任务',
+      approval: 'default', visibility: 'personal', askUsers: [], schedule: 'workdays', at: '08:00',
+      memory: true, look: false, upkeep: false, concurrency: 2, daily: 20,
+      model: '系统默认', steps: 50, summaryThreshold: 0, keepMessages: 10, toolTokenLimit: 3, retries: 2,
+    };
+    switch (id) {
+      case 'bootstrap':
+        seedChat();
+        break;
+      case 'avatar':
+        seedChat();
+        state.avatarOpen = true;
+        state.avatarTarget = 'draft';
+        break;
+      case 'form':
+        state.view = 'form';
+        break;
+      case 'templates':
+        state.view = 'templates';
+        break;
+      case 'who-can-ask':
+        state.view = 'form';
+        state.form.visibility = 'team';
+        state.form.askUsers = ['张老师'];
+        break;
+      case 'errors':
+        seedChat();
+        state.fault = 'trial_fail';
+        break;
+      default:
+        break;
+    }
+    renderAll();
+  }
+
+  applyScenario('bootstrap');
+})();
+</script>
+</body>
+</html>

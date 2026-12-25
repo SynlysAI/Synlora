@@ -1,0 +1,330 @@
+"""Bot 调度：到期领取、并发与配额、跳过记录、决策过期、Plane 调用重试与事件触发。"""
+
+from __future__ import annotations
+
+import hashlib
+from datetime import datetime, timedelta
+from typing import Any
+
+from sqlalchemy import select
+from yuxi.repositories.bot_repository import BotRepository
+from yuxi.services import bot_run_service, bot_service, plane_bot_client
+from yuxi.services.bot_config import (
+    BIND_MAX_ATTEMPTS,
+    DECISION_SWEEP_LIMIT,
+    OUTBOX_MAX_ATTEMPTS,
+    OUTBOX_RETRY_SECONDS,
+    bots_enabled,
+)
+from yuxi.services.bot_errors import BotError
+from yuxi.storage.postgres.manager import pg_manager
+from yuxi.storage.postgres.models_business import BotAutomation, BotInstance, BotOutboxCall, User
+from yuxi.utils.datetime_utils import utc_now_naive
+from yuxi.utils.logging_config import logger
+
+
+def _stable_id(prefix: str, value: str) -> str:
+    """生成稳定且长度受限的幂等键。"""
+    return f"{prefix[:16]}-{hashlib.sha256(value.encode()).hexdigest()[:47]}"
+
+
+def _utc_day_start(now: datetime) -> datetime:
+    return now.replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+async def _skip_reason(db, *, instance: BotInstance, automation: BotAutomation, now: datetime) -> str | None:
+    """并发、每日配额与实例开关判断；返回跳过原因或 None。"""
+    repo = BotRepository(db)
+    if instance.status != "ACTIVE":
+        return "instance_inactive"
+    if automation.kind == "LOOK_AROUND" and not instance.look_around_enabled:
+        return "look_around_disabled"
+    if automation.kind == "MEMORY_UPKEEP" and not instance.memory_upkeep_enabled:
+        return "memory_upkeep_disabled"
+    active_total = await repo.count_active_runs(str(instance.id))
+    if active_total >= int(instance.concurrency_limit):
+        return "concurrency_limit"
+    if automation.kind != "EVENT" and await repo.count_active_unattended_runs(str(instance.id)) > 0:
+        return "unattended_running"
+    if automation.kind == "MEMORY_UPKEEP" and active_total > 0:
+        return "instance_busy"
+    if int(instance.daily_unattended_limit) <= 0:
+        return "quota_disabled"
+    used = await repo.count_unattended_runs_since(str(instance.id), _utc_day_start(now))
+    if used >= int(instance.daily_unattended_limit):
+        return "quota_exceeded"
+    return None
+
+
+async def _claim_due(db, *, now: datetime) -> tuple[BotAutomation, datetime] | None:
+    """行锁领取一条到期自动化并在同一事务内推进下次到期时间。"""
+    repo = BotRepository(db)
+    automation = await repo.claim_due_automation(now=now)
+    if automation is None:
+        return None
+    scheduled_for = automation.next_run_at or now
+    try:
+        automation.next_run_at = bot_service.next_run_at(automation.schedule or {}, after=now)
+    except BotError:
+        automation.enabled = False
+        automation.next_run_at = None
+        logger.error("已停用无法计算下次触发时间的 Bot 自动化: automation=%s", automation.id)
+    automation.last_run_at = now
+    automation.updated_at = now
+    await db.commit()
+    return automation, scheduled_for
+
+
+async def claim_and_run_due_automations(*, limit: int = 20) -> dict[str, int]:
+    """领取到期自动化并发起无值守运行；跳过与失败都记在自动化上，不排队。"""
+    summary = {"due": 0, "started": 0, "skipped": 0, "failed": 0}
+    if not bots_enabled():
+        return summary
+    for _ in range(max(0, limit)):
+        async with pg_manager.get_async_session_context() as db:
+            claimed = await _claim_due(db, now=utc_now_naive())
+            if claimed is None:
+                break
+            automation, scheduled_for = claimed
+            automation_id = str(automation.id)
+        summary["due"] += 1
+        async with pg_manager.get_async_session_context() as db:
+            automation = await BotRepository(db).get_automation(automation_id, lock=True)
+            if automation is None:
+                continue
+            instance = await BotRepository(db).get_instance(str(automation.instance_id))
+            if instance is None:
+                continue
+            now = utc_now_naive()
+            reason = await _skip_reason(db, instance=instance, automation=automation, now=now)
+            if reason is not None:
+                automation.last_status = "skipped"
+                automation.last_item_id = None
+                automation.last_run_at = now
+                await db.commit()
+                summary["skipped"] += 1
+                continue
+            try:
+                item = await bot_service.start_unattended_run(
+                    db,
+                    instance=instance,
+                    automation=automation,
+                    request_id=_stable_id("botauto", f"{automation.id}:{scheduled_for.isoformat()}"),
+                )
+            except BotError as exc:
+                automation.last_status = exc.code
+                automation.last_item_id = None
+                automation.last_run_at = now
+                await db.commit()
+                summary["failed"] += 1
+                logger.info("bot automation run denied: automation=%s code=%s", automation.id, exc.code)
+                continue
+            except Exception:
+                automation.last_status = "run_failed"
+                automation.last_item_id = None
+                automation.last_run_at = now
+                await db.commit()
+                summary["failed"] += 1
+                logger.error("bot automation run failed: automation=%s", automation.id, exc_info=True)
+                continue
+            automation.last_status = "started"
+            automation.last_item_id = str(item.id)
+            automation.last_run_at = now
+            await db.commit()
+            summary["started"] += 1
+    return summary
+
+
+async def run_decision_expiry(*, limit: int = DECISION_SWEEP_LIMIT) -> int:
+    """收敛过期决策：取消仍在等待的运行并关闭事项。"""
+    if not bots_enabled():
+        return 0
+    expired = 0
+    async with pg_manager.get_async_session_context() as db:
+        items = await bot_service.list_expired_decision_items(db, limit=limit)
+        item_ids = [str(item.id) for item in items]
+    for item_id in item_ids:
+        async with pg_manager.get_async_session_context() as db:
+            item = await BotRepository(db).get_item(item_id, lock=True)
+            if item is None or not bot_service.decision_expired(item):
+                continue
+            try:
+                await bot_service.expire_decision(db, item=item)
+                expired += 1
+            except Exception:
+                await db.rollback()
+                logger.warning("bot decision expiry failed: item=%s", item_id, exc_info=True)
+    return expired
+
+
+async def _execute_call(db, call: BotOutboxCall) -> None:
+    """执行一次对 Plane 的异步调用；失败抛错由调用方计数与重试。"""
+    payload = call.payload or {}
+    workspace_id = str(payload.get("workspace_id") or "")
+    if call.kind == "bind":
+        instance = await BotRepository(db).get_instance(str(payload.get("instance_id") or ""))
+        user = await db.scalar(select(User).where(User.uid == str(payload.get("uid") or ""), User.is_deleted == 0))
+        if instance is None or user is None or not workspace_id:
+            return
+        await plane_bot_client.bind_instance(
+            db,
+            user=user,
+            workspace_id=workspace_id,
+            payload=bot_service.bind_payload(instance),
+        )
+        if instance.status == "PENDING_BINDING":
+            instance.status = "ACTIVE"
+            instance.updated_at = utc_now_naive()
+        return
+    if call.kind == "settle":
+        user = await db.scalar(select(User).where(User.uid == str(payload.get("uid") or ""), User.is_deleted == 0))
+        if user is None or not workspace_id:
+            return
+        await plane_bot_client.settle_run(
+            db,
+            user=user,
+            workspace_id=workspace_id,
+            run_grant_id=str(payload.get("run_grant_id") or ""),
+            status=str(payload.get("status") or "failed"),
+            item_id=str(payload.get("item_id") or ""),
+        )
+        return
+    if call.kind == "subscriptions":
+        user = await db.scalar(select(User).where(User.uid == str(payload.get("uid") or ""), User.is_deleted == 0))
+        if user is None or not workspace_id:
+            return
+        subscriptions = await bot_service.workspace_subscriptions(db, workspace_id=workspace_id)
+        await plane_bot_client.sync_subscriptions(
+            db,
+            user=user,
+            workspace_id=workspace_id,
+            subscriptions=subscriptions,
+        )
+        return
+    raise BotError("bot_invalid_request", f"未知的重试调用类型：{call.kind}")
+
+
+async def _fail_call(db, call: BotOutboxCall) -> None:
+    """重试耗尽后的收敛：绑定失败把实例标为失效，其余只记录。"""
+    if call.kind != "bind":
+        return
+    instance = await BotRepository(db).get_instance(str((call.payload or {}).get("instance_id") or ""))
+    if instance is None:
+        return
+    instance.status = "INVALID"
+    instance.invalid_reason = "binding_revoked"
+    instance.updated_at = utc_now_naive()
+
+
+async def process_outbox_calls(*, limit: int = 20) -> dict[str, int]:
+    """处理到期的 Plane 调用重试（bind / settle / subscriptions）。"""
+    summary = {"processed": 0, "succeeded": 0, "failed": 0}
+    if not bots_enabled():
+        return summary
+    async with pg_manager.get_async_session_context() as db:
+        due = await BotRepository(db).claim_due_calls(now=utc_now_naive(), limit=limit)
+        call_ids = [str(call.id) for call in due]
+    for call_id in call_ids:
+        async with pg_manager.get_async_session_context() as db:
+            call = await db.scalar(select(BotOutboxCall).where(BotOutboxCall.id == call_id).with_for_update())
+            if call is None:
+                continue
+            summary["processed"] += 1
+            try:
+                await _execute_call(db, call)
+                await db.delete(call)
+                await db.commit()
+                summary["succeeded"] += 1
+            except Exception as exc:
+                call.attempts = int(call.attempts) + 1
+                call.last_error = type(exc).__name__[:255]
+                call.updated_at = utc_now_naive()
+                limit_attempts = BIND_MAX_ATTEMPTS if call.kind == "bind" else OUTBOX_MAX_ATTEMPTS
+                if call.attempts >= limit_attempts:
+                    await _fail_call(db, call)
+                    await db.delete(call)
+                else:
+                    call.next_attempt_at = utc_now_naive() + timedelta(seconds=OUTBOX_RETRY_SECONDS)
+                await db.commit()
+                summary["failed"] += 1
+                plane_bot_client.log_call_failure(call.kind, exc)
+    return summary
+
+
+async def process_bot_trigger(db, *, trigger: dict[str, Any]) -> dict[str, Any]:
+    """处理一次 Plane 业务事件：按订阅匹配、24 小时去重、逐个授权起跑。
+
+    Args:
+        db: 数据库会话。
+        trigger: 已通过签名校验的触发体。
+
+    Returns:
+        接受结果与匹配、起跑、跳过计数。
+    """
+    workspace_id = str(trigger.get("plane_workspace_id") or "")
+    event_key = str(trigger.get("event_key") or "")
+    payload = trigger.get("payload") if isinstance(trigger.get("payload"), dict) else {}
+    dedup_key = str(trigger.get("dedup_key") or trigger.get("trigger_id") or "")
+    target = trigger.get("target") if isinstance(trigger.get("target"), dict) else None
+    trigger_id = str(trigger.get("trigger_id") or "")
+    matched = await bot_service.match_event_automations(
+        db, workspace_id=workspace_id, event_key=event_key, payload=payload
+    )
+    repo = BotRepository(db)
+    started = skipped = 0
+    now = utc_now_naive()
+    for instance, automation in matched:
+        if dedup_key and await bot_service.recent_dedup_exists(
+            db, instance_id=str(instance.id), dedup_key=dedup_key
+        ):
+            skipped += 1
+            continue
+        reason = await _skip_reason(db, instance=instance, automation=automation, now=now)
+        if reason is not None:
+            automation.last_status = "skipped"
+            automation.last_run_at = now
+            skipped += 1
+            continue
+        try:
+            item = await bot_service.start_unattended_run(
+                db,
+                instance=instance,
+                automation=automation,
+                request_id=_stable_id("bottrig", f"{automation.id}:{dedup_key or trigger_id}"),
+                dedup_key=dedup_key or None,
+                target=target,
+                event_payload=payload,
+            )
+        except BotError as exc:
+            automation.last_status = exc.code
+            automation.last_run_at = now
+            skipped += 1
+            logger.info("bot trigger run denied: instance=%s code=%s", instance.id, exc.code)
+            continue
+        automation.last_status = "started"
+        automation.last_item_id = str(item.id)
+        automation.last_run_at = now
+        started += 1
+    await db.commit()
+    return {
+        "accepted": True,
+        "trigger_id": trigger_id,
+        "matched": len(matched),
+        "started": started,
+        "skipped": skipped,
+    }
+
+
+async def reconcile_bots() -> dict[str, Any]:
+    """worker 周期性收敛：投影、决策过期、Plane 调用重试与到期自动化。"""
+    summary: dict[str, Any] = {"projected": 0, "expired": 0, "outbox": {}, "due": {}}
+    if not bots_enabled():
+        return summary
+    try:
+        summary["projected"] = await bot_run_service.reconcile_bot_runs()
+        summary["expired"] = await run_decision_expiry()
+        summary["outbox"] = await process_outbox_calls()
+        summary["due"] = await claim_and_run_due_automations()
+    except Exception:
+        logger.error("bot reconcile failed", exc_info=True)
+    return summary

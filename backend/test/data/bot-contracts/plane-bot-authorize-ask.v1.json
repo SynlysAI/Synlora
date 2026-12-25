@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://plane.synlys.ai/contracts/agent-integration/plane-bot-authorize-ask.v1.json",
+  "title": "Plane Bot Authorize Ask v1 (response)",
+  "description": "Response of POST /api/research/workspaces/<workspace_id>/synlora/bots/authorize-ask. The request body is described by $defs/request. Read-only; Plane recomputes membership and the who-can-ask scope on every call.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["allowed", "denied"],
+  "properties": {
+    "allowed": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["instance_id", "visibility", "ask_scope"],
+        "properties": {
+          "instance_id": { "type": "string", "format": "uuid" },
+          "visibility": { "enum": ["personal", "team", "workspace"] },
+          "ask_scope": { "enum": ["members", "users"] }
+        }
+      },
+      "maxItems": 50
+    },
+    "denied": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["instance_id", "reason"],
+        "properties": {
+          "instance_id": { "type": "string", "format": "uuid" },
+          "reason": { "enum": ["not_member", "not_bound", "instance_paused", "instance_invalid", "ask_scope"] }
+        }
+      },
+      "maxItems": 50
+    }
+  },
+  "$defs": {
+    "request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["instance_ids"],
+      "properties": {
+        "instance_ids": {
+          "type": "array",
+          "items": { "type": "string", "format": "uuid" },
+          "uniqueItems": true,
+          "minItems": 1,
+          "maxItems": 50
+        }
+      }
+    }
+  }
+}

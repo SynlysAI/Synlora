@@ -1,0 +1,479 @@
+"""常驻 Bot 账本的 PostgreSQL 访问边界：实例、事项、事件、自动化、记忆与重试队列。"""
+
+from __future__ import annotations
+
+import base64
+import json
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import and_, delete, func, or_, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+from yuxi.storage.postgres.models_business import (
+    BotAutomation,
+    BotInstance,
+    BotItem,
+    BotItemEvent,
+    BotMemory,
+    BotMemoryRevision,
+    BotOutboxCall,
+)
+from yuxi.utils.datetime_utils import utc_now_naive
+
+MAX_PAGE_SIZE = 100
+
+
+def encode_cursor(payload: dict[str, Any]) -> str:
+    """把关键集游标编码为不透明字符串。"""
+    raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+    return base64.urlsafe_b64encode(raw.encode("utf-8")).decode("ascii").rstrip("=")
+
+
+def decode_cursor(cursor: str | None) -> dict[str, Any] | None:
+    """解析关键集游标；非法游标返回 None，由调用方按缺省处理。"""
+    if not cursor:
+        return None
+    try:
+        padded = cursor + "=" * (-len(cursor) % 4)
+        payload = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8"))
+    except (ValueError, TypeError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+class BotRepository:
+    """账本表的读写；可见性与状态机判断属于 service。"""
+
+    def __init__(self, db: AsyncSession):
+        self.db = db
+
+    # ------------------------------------------------------------------ 实例
+    async def get_instance(self, instance_id: str, *, lock: bool = False) -> BotInstance | None:
+        stmt = select(BotInstance).where(BotInstance.id == str(instance_id))
+        if lock:
+            stmt = stmt.with_for_update()
+        return await self.db.scalar(stmt)
+
+    async def get_instance_by_scope(
+        self, *, bot_slug: str, scope_key: str, plane_workspace_key: str
+    ) -> BotInstance | None:
+        return await self.db.scalar(
+            select(BotInstance).where(
+                BotInstance.bot_slug == bot_slug,
+                BotInstance.scope_key == scope_key,
+                BotInstance.plane_workspace_key == plane_workspace_key,
+            )
+        )
+
+    async def get_instance_by_creation_request(self, request_id: str) -> BotInstance | None:
+        return await self.db.scalar(
+            select(BotInstance).where(BotInstance.creation_request_id == str(request_id))
+        )
+
+    async def add_instance(self, instance: BotInstance) -> BotInstance:
+        self.db.add(instance)
+        await self.db.flush()
+        return instance
+
+    async def list_instances_by_ids(self, instance_ids: list[str]) -> list[BotInstance]:
+        if not instance_ids:
+            return []
+        result = await self.db.execute(select(BotInstance).where(BotInstance.id.in_(instance_ids)))
+        return list(result.scalars().all())
+
+    async def list_instances_for_workspace(self, workspace_id: str) -> list[BotInstance]:
+        result = await self.db.execute(
+            select(BotInstance)
+            .where(BotInstance.plane_workspace_id == str(workspace_id))
+            .order_by(BotInstance.created_at.desc(), BotInstance.id.desc())
+        )
+        return list(result.scalars().all())
+
+    async def list_candidate_instances(
+        self,
+        *,
+        uid: str,
+        department_ids: list[int],
+    ) -> list[BotInstance]:
+        """按 Synlora 自身作用域列出候选实例：本人个人实例与本人所属团队实例。
+
+        工作区实例绑定 Plane 工作区，可见性由 Plane ``authorize-ask`` 判定，不在这里放行。
+        """
+        conditions = [and_(BotInstance.owner_uid == uid, BotInstance.visibility == "personal")]
+        team_conditions = [BotInstance.team_user_uids.op("@>")([uid])]
+        if department_ids:
+            team_conditions.append(
+                or_(*[BotInstance.team_department_ids.op("@>")([int(dept)]) for dept in department_ids])
+            )
+        conditions.append(and_(BotInstance.visibility == "team", or_(*team_conditions)))
+        result = await self.db.execute(
+            select(BotInstance).where(or_(*conditions)).order_by(BotInstance.created_at.desc())
+        )
+        return list(result.scalars().all())
+
+    async def counts_for_instances(self, instance_ids: list[str]) -> dict[str, dict[str, int]]:
+        """按实例统计事项状态分布，供列表与缩略图直接渲染。"""
+        counts = {
+            instance_id: {"needs_you": 0, "in_progress": 0, "suggested": 0, "planned": 0}
+            for instance_id in instance_ids
+        }
+        if not instance_ids:
+            return counts
+        result = await self.db.execute(
+            select(BotItem.instance_id, BotItem.status, func.count(BotItem.id))
+            .where(BotItem.instance_id.in_(instance_ids), BotItem.status != "CLOSED")
+            .group_by(BotItem.instance_id, BotItem.status)
+        )
+        mapping = {"NEEDS_YOU": "needs_you", "IN_PROGRESS": "in_progress", "SUGGESTED": "suggested", "PLANNED": "planned"}
+        for instance_id, status, total in result.all():
+            key = mapping.get(str(status))
+            if key:
+                counts[str(instance_id)][key] = int(total)
+        return counts
+
+    # ------------------------------------------------------------------ 事项
+    async def get_item(self, item_id: str, *, lock: bool = False) -> BotItem | None:
+        stmt = select(BotItem).where(BotItem.id == str(item_id))
+        if lock:
+            stmt = stmt.with_for_update()
+        return await self.db.scalar(stmt)
+
+    async def get_item_by_creation_request(self, request_id: str) -> BotItem | None:
+        return await self.db.scalar(select(BotItem).where(BotItem.creation_request_id == str(request_id)))
+
+    async def add_item(self, item: BotItem) -> BotItem:
+        self.db.add(item)
+        await self.db.flush()
+        return item
+
+    async def list_items(
+        self,
+        *,
+        instance_ids: list[str],
+        status: str | None = None,
+        limit: int = 50,
+        cursor: str | None = None,
+    ) -> list[BotItem]:
+        if not instance_ids:
+            return []
+        stmt = select(BotItem).where(BotItem.instance_id.in_(instance_ids))
+        if status:
+            stmt = stmt.where(BotItem.status == status)
+        payload = decode_cursor(cursor)
+        if payload and payload.get("updated_at") and payload.get("id"):
+            stmt = stmt.where(
+                or_(
+                    BotItem.updated_at < datetime.fromisoformat(str(payload["updated_at"])),
+                    and_(
+                        BotItem.updated_at == datetime.fromisoformat(str(payload["updated_at"])),
+                        BotItem.id < str(payload["id"]),
+                    ),
+                )
+            )
+        stmt = stmt.order_by(BotItem.updated_at.desc(), BotItem.id.desc()).limit(min(max(1, limit), MAX_PAGE_SIZE))
+        result = await self.db.execute(stmt)
+        return list(result.scalars().all())
+
+    async def find_recent_dedup_item(
+        self, *, instance_id: str, dedup_key: str, since: datetime
+    ) -> BotItem | None:
+        """同一实例内 24 小时去重窗口中是否已有同键事项。"""
+        return await self.db.scalar(
+            select(BotItem)
+            .where(
+                BotItem.instance_id == str(instance_id),
+                BotItem.dedup_key == dedup_key,
+                BotItem.created_at >= since,
+            )
+            .order_by(BotItem.created_at.desc())
+            .limit(1)
+        )
+
+    async def count_active_runs(self, instance_id: str) -> int:
+        """实例当前未终结的运行条数（并发判断）。"""
+        total = await self.db.scalar(
+            select(func.count(BotItem.id)).where(
+                BotItem.instance_id == str(instance_id),
+                BotItem.run_id.is_not(None),
+                BotItem.status.in_(("PLANNED", "IN_PROGRESS", "NEEDS_YOU")),
+            )
+        )
+        return int(total or 0)
+
+    async def count_unattended_runs_since(self, instance_id: str, since: datetime) -> int:
+        """实例自 ``since`` 起已发起的无值守运行条数（每日配额）。"""
+        total = await self.db.scalar(
+            select(func.count(BotItem.id)).where(
+                BotItem.instance_id == str(instance_id),
+                BotItem.source.in_(("SCHEDULE", "EVENT", "LOOK_AROUND", "MEMORY_UPKEEP")),
+                BotItem.created_at >= since,
+                BotItem.run_id.is_not(None),
+            )
+        )
+        return int(total or 0)
+
+    async def count_active_unattended_runs(self, instance_id: str) -> int:
+        """实例当前未终结的无值守运行条数（到期时已有无值守在跑即跳过）。"""
+        total = await self.db.scalar(
+            select(func.count(BotItem.id)).where(
+                BotItem.instance_id == str(instance_id),
+                BotItem.run_id.is_not(None),
+                BotItem.status.in_(("PLANNED", "IN_PROGRESS", "NEEDS_YOU")),
+                BotItem.source.in_(("SCHEDULE", "EVENT", "LOOK_AROUND", "MEMORY_UPKEEP")),
+            )
+        )
+        return int(total or 0)
+
+    async def list_items_with_active_runs(self, *, limit: int = 100) -> list[BotItem]:
+        """列出仍有运行在推进的事项，供投影与恢复使用。"""
+        result = await self.db.execute(
+            select(BotItem)
+            .where(BotItem.run_id.is_not(None), BotItem.status.in_(("PLANNED", "IN_PROGRESS", "NEEDS_YOU")))
+            .order_by(BotItem.updated_at.asc())
+            .limit(limit)
+        )
+        return list(result.scalars().all())
+
+    async def list_items_by_status(self, status: str, *, limit: int = 100) -> list[BotItem]:
+        """按状态列出事项（跨实例），供决策过期等全局收敛使用。"""
+        result = await self.db.execute(
+            select(BotItem)
+            .where(BotItem.status == status)
+            .order_by(BotItem.updated_at.asc())
+            .limit(min(max(1, limit), MAX_PAGE_SIZE))
+        )
+        return list(result.scalars().all())
+
+    async def list_runs(
+        self,
+        *,
+        instance_ids: list[str],
+        status: str | None = None,
+        limit: int = 50,
+        cursor: str | None = None,
+    ) -> list[BotItem]:
+        """运行列表以事项为事实源：一条事项对应一次运行。"""
+        if not instance_ids:
+            return []
+        stmt = select(BotItem).where(BotItem.instance_id.in_(instance_ids), BotItem.run_id.is_not(None))
+        if status:
+            stmt = stmt.where(BotItem.run_status == status)
+        payload = decode_cursor(cursor)
+        if payload and payload.get("created_at") and payload.get("id"):
+            created_at = datetime.fromisoformat(str(payload["created_at"]))
+            stmt = stmt.where(
+                or_(
+                    BotItem.created_at < created_at,
+                    and_(BotItem.created_at == created_at, BotItem.id < str(payload["id"])),
+                )
+            )
+        stmt = stmt.order_by(BotItem.created_at.desc(), BotItem.id.desc()).limit(
+            min(max(1, limit), MAX_PAGE_SIZE)
+        )
+        result = await self.db.execute(stmt)
+        return list(result.scalars().all())
+
+    # ------------------------------------------------------------------ 事件
+    async def append_event(
+        self,
+        *,
+        item_id: str,
+        instance_id: str,
+        event_type: str,
+        payload: dict[str, Any],
+        source_key: str | None = None,
+    ) -> BotItemEvent | None:
+        """追加一条事项事件；带幂等源键的重复投影返回 None。"""
+        if source_key:
+            existing = await self.db.scalar(select(BotItemEvent.seq).where(BotItemEvent.source_key == source_key))
+            if existing is not None:
+                return None
+        event = BotItemEvent(
+            item_id=str(item_id),
+            instance_id=str(instance_id),
+            type=event_type,
+            payload=payload or {},
+            source_key=source_key,
+            created_at=utc_now_naive(),
+        )
+        try:
+            async with self.db.begin_nested():
+                self.db.add(event)
+                await self.db.flush()
+        except IntegrityError:
+            # 并发投影撞上幂等源键唯一约束：按已存在处理，不改写既有事件。
+            return None
+        return event
+
+    async def list_events_after(
+        self,
+        *,
+        instance_ids: list[str],
+        after_seq: int = 0,
+        limit: int = 500,
+    ) -> list[BotItemEvent]:
+        if not instance_ids:
+            return []
+        result = await self.db.execute(
+            select(BotItemEvent)
+            .where(BotItemEvent.instance_id.in_(instance_ids), BotItemEvent.seq > int(after_seq))
+            .order_by(BotItemEvent.seq.asc())
+            .limit(min(max(1, limit), 500))
+        )
+        return list(result.scalars().all())
+
+    async def list_item_events(self, item_id: str, *, after_seq: int = 0, limit: int = 200) -> list[BotItemEvent]:
+        result = await self.db.execute(
+            select(BotItemEvent)
+            .where(BotItemEvent.item_id == str(item_id), BotItemEvent.seq > int(after_seq))
+            .order_by(BotItemEvent.seq.asc())
+            .limit(min(max(1, limit), 500))
+        )
+        return list(result.scalars().all())
+
+    # ------------------------------------------------------------------ 自动化
+    async def get_automation(self, automation_id: str, *, lock: bool = False) -> BotAutomation | None:
+        stmt = select(BotAutomation).where(BotAutomation.id == str(automation_id))
+        if lock:
+            stmt = stmt.with_for_update()
+        return await self.db.scalar(stmt)
+
+    async def get_automation_by_creation_request(self, request_id: str) -> BotAutomation | None:
+        return await self.db.scalar(
+            select(BotAutomation).where(BotAutomation.creation_request_id == str(request_id))
+        )
+
+    async def add_automation(self, automation: BotAutomation) -> BotAutomation:
+        self.db.add(automation)
+        await self.db.flush()
+        return automation
+
+    async def list_automations(self, instance_id: str) -> list[BotAutomation]:
+        result = await self.db.execute(
+            select(BotAutomation)
+            .where(BotAutomation.instance_id == str(instance_id))
+            .order_by(BotAutomation.created_at.asc(), BotAutomation.id.asc())
+        )
+        return list(result.scalars().all())
+
+    async def list_event_automations(self, instance_ids: list[str]) -> list[BotAutomation]:
+        """列出启用中的事件自动化，供触发匹配与订阅同步使用。"""
+        if not instance_ids:
+            return []
+        result = await self.db.execute(
+            select(BotAutomation).where(
+                BotAutomation.instance_id.in_(instance_ids),
+                BotAutomation.kind == "EVENT",
+                BotAutomation.enabled.is_(True),
+            )
+        )
+        return list(result.scalars().all())
+
+    async def claim_due_automation(self, *, now: datetime) -> BotAutomation | None:
+        """行锁领取一条到期自动化；``next_run_at`` 由 service 在同一事务内推进。"""
+        return await self.db.scalar(
+            select(BotAutomation)
+            .join(BotInstance, BotInstance.id == BotAutomation.instance_id)
+            .where(
+                BotAutomation.enabled.is_(True),
+                BotAutomation.next_run_at.is_not(None),
+                BotAutomation.next_run_at <= now,
+                BotInstance.status == "ACTIVE",
+            )
+            .order_by(BotAutomation.next_run_at.asc(), BotAutomation.id.asc())
+            .with_for_update(skip_locked=True, of=BotAutomation)
+            .limit(1)
+        )
+
+    async def delete_automation(self, automation: BotAutomation) -> None:
+        await self.db.delete(automation)
+        await self.db.flush()
+
+    # ------------------------------------------------------------------ 记忆
+    async def get_memory(self, instance_id: str, *, lock: bool = False) -> BotMemory | None:
+        stmt = select(BotMemory).where(BotMemory.instance_id == str(instance_id))
+        if lock:
+            stmt = stmt.with_for_update()
+        return await self.db.scalar(stmt)
+
+    async def add_memory(self, memory: BotMemory) -> BotMemory:
+        self.db.add(memory)
+        await self.db.flush()
+        return memory
+
+    async def add_memory_revision(self, revision: BotMemoryRevision) -> BotMemoryRevision:
+        self.db.add(revision)
+        await self.db.flush()
+        return revision
+
+    async def list_memory_revisions(self, instance_id: str, *, limit: int = 50) -> list[BotMemoryRevision]:
+        result = await self.db.execute(
+            select(BotMemoryRevision)
+            .where(BotMemoryRevision.instance_id == str(instance_id))
+            .order_by(BotMemoryRevision.revision.desc())
+            .limit(min(max(1, limit), MAX_PAGE_SIZE))
+        )
+        return list(result.scalars().all())
+
+    async def get_memory_revision(self, instance_id: str, revision: int) -> BotMemoryRevision | None:
+        return await self.db.scalar(
+            select(BotMemoryRevision).where(
+                BotMemoryRevision.instance_id == str(instance_id),
+                BotMemoryRevision.revision == int(revision),
+            )
+        )
+
+    async def get_memory_revision_by_request(
+        self, instance_id: str, request_id: str
+    ) -> BotMemoryRevision | None:
+        """按写入幂等键读取既有修订。"""
+        if not request_id:
+            return None
+        return await self.db.scalar(
+            select(BotMemoryRevision).where(
+                BotMemoryRevision.instance_id == str(instance_id),
+                BotMemoryRevision.request_id == str(request_id),
+            )
+        )
+
+    # ------------------------------------------------------------------ 重试队列
+    async def enqueue_call(
+        self,
+        *,
+        call_id: str,
+        kind: str,
+        payload: dict[str, Any],
+        next_attempt_at: datetime,
+    ) -> BotOutboxCall:
+        """幂等登记一次对 Plane 的异步调用；已存在时只更新载荷与下次尝试时间。"""
+        existing = await self.db.scalar(select(BotOutboxCall).where(BotOutboxCall.id == call_id).with_for_update())
+        if existing is None:
+            existing = BotOutboxCall(
+                id=call_id,
+                kind=kind,
+                payload=payload,
+                attempts=0,
+                next_attempt_at=next_attempt_at,
+                last_error="",
+            )
+            self.db.add(existing)
+        else:
+            existing.kind = kind
+            existing.payload = payload
+            existing.next_attempt_at = next_attempt_at
+        await self.db.flush()
+        return existing
+
+    async def claim_due_calls(self, *, now: datetime, limit: int = 20) -> list[BotOutboxCall]:
+        result = await self.db.execute(
+            select(BotOutboxCall)
+            .where(BotOutboxCall.next_attempt_at <= now)
+            .order_by(BotOutboxCall.next_attempt_at.asc())
+            .with_for_update(skip_locked=True)
+            .limit(limit)
+        )
+        return list(result.scalars().all())
+
+    async def delete_call(self, call_id: str) -> None:
+        await self.db.execute(delete(BotOutboxCall).where(BotOutboxCall.id == str(call_id)))

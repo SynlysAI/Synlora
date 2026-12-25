@@ -1,0 +1,102 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://plane.synlys.ai/contracts/agent-integration/bot-automation.v1.json",
+  "title": "Bot Automation v1",
+  "description": "One automation of a bot instance. Unattended automations require the directory automation_state to be approved.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["automation_id", "instance_id", "kind", "enabled", "revision", "created_at", "updated_at"],
+  "properties": {
+    "automation_id": { "type": "string", "format": "uuid" },
+    "instance_id": { "type": "string", "format": "uuid" },
+    "kind": { "enum": ["SCHEDULE", "EVENT", "LOOK_AROUND", "MEMORY_UPKEEP"] },
+    "schedule": { "$ref": "#/$defs/schedule" },
+    "params": { "type": "object", "description": "Validated against the declaration params_schema; {} when there is none." },
+    "events": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/eventSubscription" },
+      "minItems": 1,
+      "maxItems": 8
+    },
+    "enabled": { "type": "boolean" },
+    "next_run_at": { "type": ["string", "null"], "format": "date-time" },
+    "last_run": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["item_id", "status", "at"],
+      "properties": {
+        "item_id": { "type": "string", "format": "uuid" },
+        "status": { "enum": ["completed", "failed", "cancelled", "skipped"] },
+        "at": { "type": "string", "format": "date-time" }
+      }
+    },
+    "revision": { "type": "integer", "minimum": 1 },
+    "created_at": { "type": "string", "format": "date-time" },
+    "updated_at": { "type": "string", "format": "date-time" }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "kind": { "enum": ["SCHEDULE", "LOOK_AROUND", "MEMORY_UPKEEP"] } },
+        "required": ["kind"]
+      },
+      "then": { "required": ["schedule"] }
+    },
+    {
+      "if": { "properties": { "kind": { "const": "EVENT" } }, "required": ["kind"] },
+      "then": { "required": ["events"] }
+    }
+  ],
+  "$defs": {
+    "schedule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["every", "at", "timezone"],
+      "properties": {
+        "every": { "enum": ["hourly", "daily", "workdays", "weekly"] },
+        "at": { "type": "string", "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$" },
+        "weekdays": {
+          "type": "array",
+          "items": { "type": "integer", "minimum": 1, "maximum": 7 },
+          "uniqueItems": true,
+          "minItems": 1,
+          "maxItems": 7
+        },
+        "timezone": { "type": "string", "minLength": 1, "maxLength": 64 }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "every": { "const": "weekly" } }, "required": ["every"] },
+          "then": { "required": ["weekdays"] },
+          "else": { "not": { "required": ["weekdays"] } }
+        }
+      ]
+    },
+    "eventSubscription": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["event_key"],
+      "properties": {
+        "event_key": {
+          "enum": [
+            "research_chain.stage_submitted",
+            "research_chain.material_uploaded",
+            "research_chain.task_updated",
+            "work_item.status_changed",
+            "reagent.alert_created"
+          ]
+        },
+        "filters": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "chain_ids": { "type": "array", "items": { "type": "string", "format": "uuid" }, "uniqueItems": true, "maxItems": 50 },
+            "project_ids": { "type": "array", "items": { "type": "string", "format": "uuid" }, "uniqueItems": true, "maxItems": 50 },
+            "statuses": { "type": "array", "items": { "type": "string", "maxLength": 40 }, "uniqueItems": true, "maxItems": 50 },
+            "severity": { "type": "array", "items": { "type": "string", "maxLength": 40 }, "uniqueItems": true, "maxItems": 50 }
+          }
+        }
+      }
+    }
+  }
+}

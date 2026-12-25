@@ -1,5 +1,6 @@
 """Plane 科研自动化判定智能体（零内置能力，只读工具由 Plane grant 运行时注入）。"""
 
+from yuxi.agents.bot_manifest import parse_bot_declaration
 from yuxi.agents.manifest import parse_agent_manifest
 from yuxi.agents.presets import AgentPreset
 
@@ -126,6 +127,22 @@ PRESET = AgentPreset(
                 "requires_tools": ["research.read"],
                 "result_kind": "findings",
             },
+        }
+    ),
+    bot=parse_bot_declaration(
+        {
+            "schema": "synlora-bot-manifest.v2",
+            "purpose": "按任务给定的契约对科研链预警做可追溯判定，只输出判定结果。",
+            "avatar": {"kind": "builtin", "key": "review-fox"},
+            "category": "review",
+            "surfaces": ["automation"],
+            "capabilities": {
+                "roles": ["research_alert.action_match"],
+                "requires_tools": ["research.read"],
+                "result_kind": "findings",
+            },
+            "unattended_approved": True,
+            "template": {"is_template": True, "version": "1.0.0"},
         }
     ),
 )

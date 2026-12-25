@@ -9,6 +9,7 @@ P4 实例验收的观察项：工作区级巡检没有引导模型聚焦「回�
 任务信封与结果信封的契约见 Plane 仓库 docs/contracts/agent-integration/agent-manifest.v1.md 第 3 节。
 """
 
+from yuxi.agents.bot_manifest import parse_bot_declaration
 from yuxi.agents.manifest import parse_agent_manifest
 from yuxi.agents.presets import AgentPreset
 
@@ -105,6 +106,49 @@ PRESET = AgentPreset(
                 },
             },
             "entry_hints": [{"page_kinds": ["research_chain"], "label": "巡检本课题的进度风险"}],
+        }
+    ),
+    bot=parse_bot_declaration(
+        {
+            "schema": "synlora-bot-manifest.v2",
+            "purpose": "定时巡检回看窗口内有事件的研究链，输出带证据的进度风险。",
+            "avatar": {"kind": "builtin", "key": "patrol-owl"},
+            "category": "patrol",
+            "surfaces": ["dispatch", "automation"],
+            "capabilities": {
+                "roles": ["research.topic_patrol"],
+                "requires_tools": ["research.read"],
+                "result_kind": "findings",
+            },
+            "automation_defaults": {
+                "schedule": {"every": "daily", "at": "08:00", "timezone": "Asia/Shanghai"},
+                "params_schema": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": {
+                        "lookback_days": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 30,
+                            "default": 7,
+                            "title": "回看天数",
+                        },
+                        "max_stages_per_chain": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 13,
+                            "default": 3,
+                            "title": "每条链最多读取的阶段数",
+                        },
+                    },
+                },
+                "events": ["research_chain.task_updated"],
+            },
+            "approval": "default",
+            "entry_hints": [{"page_kinds": ["research_chain"], "label": "巡检本课题的进度风险"}],
+            "unattended_approved": True,
+            "template": {"is_template": True, "version": "1.0.0"},
+            "memory": {"enabled": True},
         }
     ),
 )
