@@ -8,6 +8,7 @@
 - PostgreSQL 是 Request、Run、Message、权限和业务终态的 Owner；Redis/ARQ 是投递与短期事件平面。
 - 写入事实、提交事务、发布队列/事件的顺序必须显式；通知不能早于 owning transaction 的 commit point。
 - 跨 repository 用例只有一个事务 Owner；需要经 HTTP 返回的一次性 secret 必须可由幂等请求安全重放，不能先不可逆消费再祈望响应送达。凭据撤销必须保留足以阻止同一幂等请求复活 secret 的 tombstone。
+- 常驻 Bot 的旧计划导入按旧 `plan_id` 与 `idempotency_key` 持久映射；单项失败用保存点回滚，不得留下半成品实例或自动化。导入不启动运行、不取 Plane grant；回滚不删除记录。指标与告警日志只保留 ID、聚合值和稳定错误码。
 - parser、HTTP、模型/tool JSON、持久化、worker、process、wire 和用户路径是运行时校验边界；已由 Python 类型和同进程调用保证的内部值不重复 hostile validation。
 - 核心启动依赖失败要阻止 readiness；可选集成降级要记录组件名、失败类型与当前能力。
 - AgentRun 的状态转换、lease、输出和终态投影由 repository/service 统一维护，调用方不得直接拼装并行真相。

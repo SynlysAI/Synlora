@@ -2,8 +2,8 @@
 
 | 项目 | 内容 |
 | --- | --- |
-| 文档状态 | M3 已实现（2026-12-25）；原型走查结果见第 7 节，实现结果见第 9 节 |
-| 日期 | 2026-12-25 |
+| 文档状态 | M3–M5 已实现（2026-12-26）；原型走查结果见第 7 节，实现结果见第 9–10 节 |
+| 日期 | 2026-12-26 |
 | 对应决策 | [常驻 Bot：主会话加常驻 Bot，账本在 Synlora](../develop-guides/decisions/proposed/2026-12-25-resident-bots.md) |
 | 上游契约 | Plane 仓库的 [Bot 声明与目录 v2](https://github.com/SynlysAI/plane/blob/main/docs/contracts/agent-integration/bot-manifest.v2.md) 与 [Bot 协议 v1](https://github.com/SynlysAI/plane/blob/main/docs/contracts/agent-integration/bot-protocol.v1.md)（合入 main 后链接生效） |
 | 上游规范 | [产品体验与界面设计规范](../develop-guides/design.md) |
@@ -130,3 +130,10 @@ Synlora 侧要回答：常驻 Bot 在侧栏怎么被看见、怎么进入它的�
 | 主对话 | 固定主助手，没有智能体下拉；`@Bot` 只插入派发标记；旧智能体会话只读归档 |
 
 验证记录见 Plane 仓库的 `docs/verification/resident-bots-m3-20261225/` 与 `docs/verification/resident-bots-m3-92-20261225/`。
+
+## 10. M5 迁移与观测结果
+
+- 侧栏入口和既有 Bot 五页签保持不变，不新增观测或迁移页面。模板库只列显式模板，`installed_from` 副本留在普通 Bot 管理里并显示来源。
+- 旧市场接口固定返回 410 并带弃用标记；原 `config_json.market` 不再影响目录、保存或模板呈现，只在数据库保留一个发布周期供代码回滚。
+- 声明回填由运维命令先 dry-run 再 apply；缺描述的主智能体在声明里带 `purpose_pending`。旧计划导入失败项只进入人工处理，不在界面上制造半成品 Bot 或自动化。
+- 观测由平台管理员读取聚合结果，阈值告警写入服务日志和状态；界面不显示消息、页面上下文或记忆正文。

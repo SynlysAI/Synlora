@@ -1582,6 +1582,7 @@ class BotInstance(Base):
     plane_ask_scope = Column(String(16), nullable=False, default="")
     plane_ask_user_ids = Column(JSON_VALUE, nullable=False, default=list)
     status = Column(String(24), nullable=False, default="PENDING_BINDING")
+    pending_binding_since = Column(DateTime, nullable=True, comment="最近一次进入 PENDING_BINDING 的时间")
     invalid_reason = Column(String(32), nullable=False, default="")
     approval_mode = Column(String(24), nullable=True)
     memory_enabled = Column(Boolean, nullable=False, default=False)
@@ -1760,3 +1761,87 @@ class BotOutboxCall(Base):
     last_error = Column(String(255), nullable=False, default="")
     created_at = Column(DateTime, default=utc_now_naive, nullable=False)
     updated_at = Column(DateTime, default=utc_now_naive, onupdate=utc_now_naive, nullable=False)
+
+
+class BotPlanImportRequest(Base):
+    """旧计划导入/回滚请求的幂等结果；重放相同载荷返回原结果。"""
+
+    __tablename__ = "bot_plan_import_requests"
+
+    request_id = Column(String(64), primary_key=True)
+    operation = Column(String(16), nullable=False, comment="import/rollback")
+    request_hash = Column(String(64), nullable=False)
+    result = Column(JSON_VALUE, nullable=False, default=dict)
+    created_at = Column(DateTime, default=utc_now_naive, nullable=False)
+
+
+class BotPlanImport(Base):
+    """旧定时计划到个人实例与 SCHEDULE 自动化的稳定映射。"""
+
+    __tablename__ = "bot_plan_imports"
+    __table_args__ = (
+        UniqueConstraint("plan_id", name="uq_bot_plan_imports_plan"),
+        UniqueConstraint("idempotency_key", name="uq_bot_plan_imports_idempotency"),
+        Index("ix_bot_plan_imports_workspace", "plane_workspace_id"),
+    )
+
+    id = Column(String(64), primary_key=True, comment="导入映射 UUID")
+    plan_id = Column(String(64), nullable=False, comment="Plane 旧计划稳定 UUID")
+    idempotency_key = Column(String(96), nullable=False)
+    source_digest = Column(String(64), nullable=False, comment="规范化旧计划载荷 SHA-256")
+    plane_workspace_id = Column(String(64), nullable=False)
+    creator_plane_user_id = Column(String(64), nullable=False)
+    synlora_user_uid = Column(String(64), nullable=False)
+    instance_id = Column(
+        String(64),
+        ForeignKey("bot_instances.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
+    automation_id = Column(
+        String(64),
+        ForeignKey("bot_automations.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
+    status = Column(String(16), nullable=False, default="IMPORTED", comment="IMPORTED/ROLLED_BACK")
+    rolled_back_at = Column(DateTime, nullable=True)
+    restored_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=utc_now_naive, nullable=False)
+    updated_at = Column(DateTime, default=utc_now_naive, onupdate=utc_now_naive, nullable=False)
+
+
+class BotDispatchSample(Base):
+    """派发准确率的人工抽检样本；只存标识、标签和稳定原因码。"""
+
+    __tablename__ = "bot_dispatch_samples"
+    __table_args__ = (Index("ix_bot_dispatch_samples_created", "created_at"),)
+
+    id = Column(String(64), primary_key=True, comment="样本 UUID")
+    item_id = Column(
+        String(64),
+        ForeignKey("bot_items.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
+    instance_id = Column(String(64), nullable=False, index=True)
+    reviewer_uid = Column(String(64), nullable=False)
+    label = Column(String(16), nullable=False, comment="accurate/inaccurate")
+    reason_code = Column(String(32), nullable=False)
+    request_id = Column(String(64), nullable=False, unique=True)
+    created_at = Column(DateTime, default=utc_now_naive, nullable=False)
+
+
+class BotAlertState(Base):
+    """告警的当前状态与最近一次聚合值，用于只在触发和恢复时切换。"""
+
+    __tablename__ = "bot_alert_states"
+
+    code = Column(String(64), primary_key=True)
+    status = Column(String(16), nullable=False, default="OK", comment="OK/FIRING")
+    observed_value = Column(JSON_VALUE, nullable=False, default=dict)
+    threshold = Column(JSON_VALUE, nullable=False, default=dict)
+    firing_since = Column(DateTime, nullable=True)
+    resolved_at = Column(DateTime, nullable=True)
+    observed_at = Column(DateTime, default=utc_now_naive, nullable=False)
+    changed_at = Column(DateTime, default=utc_now_naive, nullable=False)

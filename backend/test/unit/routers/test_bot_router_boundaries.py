@@ -166,6 +166,20 @@ def test_plane_workspace_admin_claim_grants_management_only_for_same_workspace()
     assert bot_memory_service.can_read_memory(instance, admin) is False
 
 
+@pytest.mark.asyncio
+async def test_native_observability_requires_platform_admin():
+    """普通用户不能读取全局 Bot 指标，避免跨实例用量与告警泄露。"""
+    router = _router()
+    with pytest.raises(BotError) as failure:
+        await router.get_observability(
+            window_hours=24,
+            pending_threshold_seconds=None,
+            user=SimpleNamespace(role="user"),
+            db=object(),
+        )
+    assert failure.value.code == "bot_forbidden"
+
+
 def test_compat_user_attaches_plane_workspace_admin_claim(monkeypatch):
     """只有委托令牌中与当前用户匹配的管理员声明才会附加到请求用户。"""
     router = importlib.import_module("server.routers.bot_compat_router")

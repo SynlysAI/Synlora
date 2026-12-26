@@ -10,9 +10,15 @@ from typing import Any
 
 from fastapi import APIRouter, Body, Depends, File, Query, Request, UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
-from yuxi.repositories.agent_repository import AgentRepository, published_bot
+from yuxi.repositories.agent_repository import AgentRepository, is_published_template, published_bot
 from yuxi.repositories.bot_repository import BotRepository
-from yuxi.services import bot_avatar_service, bot_draft_service, bot_memory_service, bot_service
+from yuxi.services import (
+    bot_avatar_service,
+    bot_draft_service,
+    bot_memory_service,
+    bot_observability_service,
+    bot_service,
+)
 from yuxi.services.bot_config import bots_enabled
 from yuxi.services.bot_errors import BotError
 from yuxi.storage.postgres.models_business import User
@@ -92,7 +98,7 @@ async def list_templates(
     rows: list[dict[str, Any]] = []
     for agent in await AgentRepository(db).list_visible(user=user):
         published, state = published_bot(agent)
-        if published is None:
+        if published is None or not is_published_template(agent, published):
             continue
         rows.append(
             {
@@ -114,6 +120,40 @@ async def list_avatars(user: User = Depends(get_required_user)) -> dict[str, Any
     _require_enabled()
     del user
     return bot_avatar_service.list_avatars()
+
+
+@bot_router.get("/observability")
+async def get_observability(
+    window_hours: int = Query(24, ge=1, le=720),
+    pending_threshold_seconds: int | None = Query(None, ge=60, le=2592000),
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """平台管理员读取聚合指标与当前告警状态。"""
+    _require_enabled()
+    if str(user.role) not in {"admin", "superadmin"}:
+        raise BotError("bot_forbidden", "只有平台管理员可以读取 Bot 观测指标")
+    return await bot_observability_service.collect_metrics(
+        db,
+        window_hours=window_hours,
+        pending_threshold_seconds=pending_threshold_seconds,
+    )
+
+
+@bot_router.post("/observability/dispatch-samples", status_code=201)
+async def create_dispatch_sample(
+    payload: dict = Body(...),
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """记录人工派发准确率抽检；只保存标识、标签和稳定原因码。"""
+    _require_enabled()
+    return await bot_observability_service.record_dispatch_sample(
+        db,
+        user=user,
+        item_id=str(payload.get("item_id") or ""),
+        payload=payload,
+    )
 
 
 @bot_router.get("/team-options")

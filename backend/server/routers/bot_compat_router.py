@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from yuxi.agents.bot_manifest import BOT_EVENT_KEYS
 from yuxi.repositories.agent_repository import AgentRepository
 from yuxi.repositories.bot_repository import BotRepository
-from yuxi.services import bot_memory_service, bot_scheduler, bot_service
+from yuxi.services import bot_memory_service, bot_observability_service, bot_scheduler, bot_service
 from yuxi.services.bot_config import TRIGGER_PAYLOAD_LIMIT, bot_trigger_secret
 from yuxi.services.bot_errors import BotError
 from yuxi.services.plane_auth_service import plane_config
@@ -194,13 +194,13 @@ async def list_templates(
     """模板库：目录里发布 Bot 声明的主智能体。"""
     bot_service.require_enabled()
     _require_user(user)
-    from yuxi.repositories.agent_repository import published_bot
+    from yuxi.repositories.agent_repository import is_published_template, published_bot
     from yuxi.services.agent_capability_service import build_capability_summary
 
     rows: list[dict[str, Any]] = []
     for agent in await AgentRepository(db).list_visible(user=user):
         published, state = published_bot(agent)
-        if published is None:
+        if published is None or not is_published_template(agent, published):
             continue
         rows.append(
             {
@@ -241,6 +241,38 @@ async def import_plans(
         db,
         request_id=str(payload.get("request_id") or ""),
         plans=plans,
+    )
+
+
+@bot_compat.post("/bots/import-plans/rollback")
+async def rollback_imported_plans(
+    request: Request,
+    payload: dict = Body(...),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """回滚旧计划导入（服务令牌），只暂停与停用，不删除历史。"""
+    _require_service_token(request)
+    plans = payload.get("plans") if isinstance(payload.get("plans"), list) else []
+    return await bot_service.rollback_plans(
+        db,
+        request_id=str(payload.get("request_id") or ""),
+        plans=plans,
+    )
+
+
+@bot_compat.get("/bots/observability")
+async def get_service_observability(
+    request: Request,
+    window_hours: int = Query(24, ge=1, le=720),
+    pending_threshold_seconds: int | None = Query(None, ge=60, le=2592000),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """供 Plane 和运维脚本读取同一份聚合指标（服务令牌）。"""
+    _require_service_token(request)
+    return await bot_observability_service.collect_metrics(
+        db,
+        window_hours=window_hours,
+        pending_threshold_seconds=pending_threshold_seconds,
     )
 
 

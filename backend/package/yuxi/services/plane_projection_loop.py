@@ -98,6 +98,12 @@ async def plane_projection_loop() -> None:
                 await _log_automation_metrics_once()
             except Exception as exc:
                 logger.warning(f"plane automation metrics failed: type={type(exc).__name__}")
+            try:
+                from yuxi.services.bot_observability_service import observe_once as observe_bot_metrics_once
+
+                await observe_bot_metrics_once()
+            except Exception as exc:
+                logger.warning(f"bot observability failed: type={type(exc).__name__}")
         await asyncio.sleep(POLL_SECONDS)
 
 

@@ -4,6 +4,10 @@
 类型：feature
 Owner：backend/package/yuxi/repositories/agent_repository.py
 
+后续：
+
+- 2026-12-26 由[常驻 Bot M5](2026-12-26-resident-bots-m5.md)取代市场接口；原始数据保留一个发布周期。
+
 ## 问题
 
 Synlora 的智能体只对自己「看得见配置」的人有意义。列表卡片只有名称、slug 和一句描述，一个主智能体关联了哪些子智能体、能调用哪些工具，要打开编辑弹窗逐个分组才知道；Plane 的 Agent Dock 选择器更只有名字。自建智能体没有发布路径：共享范围虽然支持全局、部门和指定用户，但没有分类、搜索、安装和用量，普通成员也改不了共享范围，做好的智能体只能自己用。清单（`manifest`）在后端已随智能体返回并进入 Plane 目录，前端却没有编辑入口，自建智能体实际上发不了定时入口。
@@ -47,7 +51,7 @@ Synlora 的智能体只对自己「看得见配置」的人有意义。列表卡
 
 **原型**
 
-原型先行并按走查结果精简：Synlora 的 [`agent-market.html`](../../../product/prototypes/agent-market.html)（[说明](../../../product/agent-market-prototype.md)）与 Plane 的 `agent-dock-market.html`（Plane 仓库 `docs/product/agent-dock-market-prototype.md`）。Dock 原型第一版右栏一次摊开能力 chips、子智能体、slug 和两个等宽按钮，走查时觉得繁杂，改为上面的引导式三段后再实现。
+原型先行并按走查结果精简：Synlora 的 `agent-market.html`（[说明](../../../product/agent-market-prototype.md)）与 Plane 的 `agent-dock-market.html`（Plane 仓库 `docs/product/agent-dock-market-prototype.md`）。Dock 原型第一版右栏一次摊开能力 chips、子智能体、slug 和两个等宽按钮，走查时觉得繁杂，改为上面的引导式三段后再实现。
 
 ## 替代方案
 

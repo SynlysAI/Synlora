@@ -848,6 +848,7 @@ async def create_instance(
                     merged_notification = _merge_notification_overrides(scoped.notification_config, incoming)
                     scoped.notification_config = _validate_notification(merged_notification)
             scoped.status = "PENDING_BINDING"
+            scoped.pending_binding_since = now
             scoped.creation_request_id = request_id
             scoped.creation_intent_hash = intent_hash
             scoped.revision = int(scoped.revision) + 1
@@ -877,6 +878,7 @@ async def create_instance(
         instance.manifest_revision = declaration_revision(snapshot)
         instance.manifest_snapshot = snapshot
         instance.status = "PENDING_BINDING" if plane_workspace else "ACTIVE"
+        instance.pending_binding_since = now if plane_workspace else None
         instance.invalid_reason = ""
         instance.approval_mode = approval_mode
         instance.memory_enabled = intent["memory_enabled"]
@@ -908,6 +910,7 @@ async def create_instance(
             plane_ask_scope=(plane_workspace or {}).get("ask_scope", ""),
             plane_ask_user_ids=(plane_workspace or {}).get("ask_user_ids", []),
             status="PENDING_BINDING" if plane_workspace else "ACTIVE",
+            pending_binding_since=now if plane_workspace else None,
             invalid_reason="",
             approval_mode=approval_mode,
             memory_enabled=intent["memory_enabled"],
@@ -961,6 +964,7 @@ async def bind_instance_now(db: AsyncSession, *, instance: BotInstance) -> bool:
     repo = BotRepository(db)
     if owner is None:
         instance.status = "INVALID"
+        instance.pending_binding_since = None
         instance.invalid_reason = "owner_inactive"
         await db.commit()
         return False
@@ -991,6 +995,7 @@ async def bind_instance_now(db: AsyncSession, *, instance: BotInstance) -> bool:
         return False
     if instance.status == "PENDING_BINDING":
         instance.status = "ACTIVE"
+        instance.pending_binding_since = None
         instance.updated_at = utc_now_naive()
     await db.commit()
     return True
@@ -1123,6 +1128,7 @@ async def update_instance(
         if instance.status not in ("ACTIVE", "PAUSED", "PENDING_BINDING"):
             raise BotError("bot_instance_invalid", "实例当前状态不允许切换")
         instance.status = status
+        instance.pending_binding_since = None
     if "approval_mode" in payload:
         value = payload.get("approval_mode")
         if value is not None and str(value) not in ("default", "always_trust"):
@@ -1186,6 +1192,7 @@ async def update_instance(
     if binding_changed and new_plane_ws and instance.status == "ACTIVE":
         # 新绑定或换工作区：先标记接入中，绑定成功后再恢复 ACTIVE。
         instance.status = "PENDING_BINDING"
+        instance.pending_binding_since = utc_now_naive()
     instance.revision = int(instance.revision) + 1
     instance.last_request_id = request_id
     instance.last_intent_hash = intent_hash
@@ -2452,17 +2459,28 @@ def _validate_events(value: Any) -> list[dict[str, Any]]:
     return normalized
 
 
-async def _require_unattended_allowed(db: AsyncSession, *, instance: BotInstance) -> None:
+async def _require_unattended_allowed(
+    db: AsyncSession,
+    *,
+    instance: BotInstance,
+    allow_pending_binding: bool = False,
+) -> None:
     """无值守自动化要求目录里该 Bot 的 ``automation_state`` 为 approved。"""
     _agent, _published, state = await resolve_bot(db, bot_slug=instance.bot_slug)
     if state != "approved":
         raise BotError("bot_unattended_not_approved", "该 Bot 的无值守运行尚未获批准")
-    if instance.status != "ACTIVE":
+    if instance.status != "ACTIVE" and not (allow_pending_binding and instance.status == "PENDING_BINDING"):
         raise BotError("bot_instance_invalid", "实例当前不可运行自动化")
 
 
 async def create_automation(
-    db: AsyncSession, *, user: User, instance: BotInstance, payload: dict[str, Any]
+    db: AsyncSession,
+    *,
+    user: User,
+    instance: BotInstance,
+    payload: dict[str, Any],
+    commit: bool = True,
+    allow_pending_binding: bool = False,
 ) -> BotAutomation:
     """新建自动化；无值守要求目录批准。"""
     require_enabled()
@@ -2472,7 +2490,11 @@ async def create_automation(
     kind = str(payload.get("kind") or "")
     if kind not in AUTOMATION_KINDS:
         raise BotError("bot_automation_invalid", f"kind 只能是 {'、'.join(AUTOMATION_KINDS)}")
-    await _require_unattended_allowed(db, instance=instance)
+    await _require_unattended_allowed(
+        db,
+        instance=instance,
+        allow_pending_binding=allow_pending_binding,
+    )
     if kind == "LOOK_AROUND" and not instance.look_around_enabled:
         raise BotError("bot_automation_invalid", "实例尚未启用「四处看看」")
     if kind == "MEMORY_UPKEEP" and not instance.memory_upkeep_enabled:
@@ -2503,8 +2525,11 @@ async def create_automation(
         updated_at=now,
     )
     await repo.add_automation(automation)
-    await db.commit()
-    await sync_instance_subscriptions(db, instance=instance)
+    if commit:
+        await db.commit()
+        await sync_instance_subscriptions(db, instance=instance)
+    else:
+        await db.flush()
     return automation
 
 
@@ -2790,79 +2815,22 @@ async def start_unattended_run(
 
 
 async def import_plans(db: AsyncSession, *, request_id: str, plans: list[dict[str, Any]]) -> dict[str, Any]:
-    """把 Plane 旧定时计划导入为个人实例与 SCHEDULE 自动化。
+    """把 Plane 旧定时计划导入为个人实例与 SCHEDULE 自动化。"""
+    from yuxi.services.bot_plan_import import import_plans as run_import_plans
 
-    解析不到创建者、Bot 不在目录或未获批准的条目留在 ``skipped`` 里交人工处理；
-    同一计划重复导入按稳定幂等键返回既有实例与自动化。
-    """
-    from yuxi.repositories.plane_account_link_repository import PlaneAccountLinkRepository
+    return await run_import_plans(db, request_id=request_id, plans=plans)
 
-    require_enabled()
-    _require_request_id(request_id)
-    imported = 0
-    skipped: list[dict[str, Any]] = []
-    for plan in (plans or [])[:200]:
-        if not isinstance(plan, dict):
-            skipped.append({"plan_id": "", "reason": "invalid_plan"})
-            continue
-        plan_id = str(plan.get("plan_id") or "")
-        workspace_id = str(plan.get("plane_workspace_id") or "")
-        creator_plane_user_id = str(plan.get("creator_plane_user_id") or "")
-        bot_slug = str(plan.get("bot_slug") or "")
-        if not plan_id or not workspace_id or not creator_plane_user_id or not bot_slug:
-            skipped.append({"plan_id": plan_id, "reason": "invalid_plan"})
-            continue
-        links = await PlaneAccountLinkRepository(db).list_for_plane_user(creator_plane_user_id)
-        candidates = [link for link in links if str(link.plane_workspace_id) == workspace_id]
-        user = (
-            await db.scalar(select(User).where(User.id == candidates[0].synlora_user_id, User.is_deleted == 0))
-            if candidates
-            else None
-        )
-        if user is None:
-            skipped.append({"plan_id": plan_id, "reason": "creator_unresolved"})
-            continue
-        try:
-            _agent, _published, state = await resolve_bot(db, bot_slug=bot_slug)
-        except BotError:
-            skipped.append({"plan_id": plan_id, "reason": "bot_not_found"})
-            continue
-        if state != "approved":
-            skipped.append({"plan_id": plan_id, "reason": "bot_unattended_not_approved"})
-            continue
-        digest = hashlib.sha256(plan_id.encode("utf-8")).hexdigest()[:40]
-        try:
-            instance = await create_instance(
-                db,
-                user=user,
-                payload={
-                    "request_id": f"import-instance-{digest}",
-                    "bot_slug": bot_slug,
-                    "visibility": "personal",
-                    "plane_workspace": {
-                        "workspace_id": workspace_id,
-                        "workspace_slug": str(plan.get("workspace_slug") or ""),
-                        "ask_scope": "members",
-                    },
-                },
-            )
-            await create_automation(
-                db,
-                user=user,
-                instance=instance,
-                payload={
-                    "request_id": f"import-automation-{digest}",
-                    "kind": "SCHEDULE",
-                    "schedule": plan.get("schedule"),
-                    "params": plan.get("params") or {},
-                    "enabled": True,
-                },
-            )
-        except BotError as exc:
-            skipped.append({"plan_id": plan_id, "reason": exc.code})
-            continue
-        imported += 1
-    return {"request_id": request_id, "imported": imported, "skipped": skipped}
+
+async def rollback_plans(
+    db: AsyncSession,
+    *,
+    request_id: str,
+    plans: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """回滚旧计划导入：只暂停实例并停用自动化，保留映射与历史。"""
+    from yuxi.services.bot_plan_import import rollback_plans as run_rollback_plans
+
+    return await run_rollback_plans(db, request_id=request_id, plans=plans)
 
 
 async def run_automation_now(
@@ -3134,6 +3102,7 @@ __all__ = [
     "require_enabled",
     "resolve_bot",
     "rerun_item",
+    "rollback_plans",
     "run_automation_now",
     "serialize_automation",
     "serialize_event",

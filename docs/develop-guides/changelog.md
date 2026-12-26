@@ -4,6 +4,17 @@
 
 同一版本的多次更新按功能归并。后续修复某项功能引入的问题时，直接更新原条目，避免同一问题在多个位置重复出现。当前版本的条目优先说明用户影响、操作变化和验证边界；实现细节只保留对升级、排障或贡献有帮助的部分。
 
+## v0.24.0.dev1
+
+### 常驻 Bot M5
+
+- 声明回填：新增 `python -m yuxi.services.bot_backfill`，默认 dry-run，`--apply` 只补缺失字段并输出报告。`purpose` 取描述或名称，空描述/截断写 `purpose_pending`；头像、入口和能力从存量图标与 v1 清单确定性派生。预置转带版本模板，`installed_from` 副本保持独立；已有字段和原始配置不删除。
+- 旧计划迁移：`import-plans` 按稳定 `plan_id`、幂等键和摘要创建个人实例与 `SCHEDULE` 自动化，单项保存点保证失败无半成品，重复或部分失败重试不重复创建。导入只登记绑定 outbox，不启动运行、不取 Plane grant；新增 rollback 端点，只暂停实例并停用自动化。
+- 市场退场：旧市场接口固定返回 `410 agent_market_retired` 与 `Deprecation: true`；`config_json.market` 不再参与目录、保存、模板与授权，原值保留供回滚。模板库只发布显式模板，已安装副本继续独立管理。
+- 观测与告警：新增管理员观测接口、v1 服务端只读聚合、人工派发抽检、长期 `PENDING_BINDING` 状态与阈值切换日志；模型用量按实例、来源和是否无值守拆分。新增 `SYNLORA_BOT_OBSERVATION_WINDOW_HOURS` 与 `SYNLORA_BOT_PENDING_BINDING_ALERT_SECONDS`。
+- 升级：business schema v17 → v18，创建计划导入请求/映射、人工抽检与告警状态表；重复执行幂等，不删除旧表、旧计划或历史。旧市场和新的不兼容边界要求按 `0.24` 升级，回滚使用前一发布与备份。
+- 边界：M4 一周观察窗口仍在进行，本版本不宣称其通过；93 生产未触碰。92 迁移演练与本机验证见 Plane 仓库 M5 验收记录。
+
 ## v0.23.0.dev1
 
 ### 常驻 Bot M4

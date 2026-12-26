@@ -320,3 +320,35 @@ def test_published_declaration_and_task_envelope_match_contract():
         context={"source": "dispatch"},
     )
     _validate("plane-agent-task.v1", envelope)
+
+
+def test_legacy_plan_import_request_and_result_match_contract():
+    """旧计划导入的稳定 ID、幂等键、摘要与逐项结果符合契约。"""
+    plan = {
+        "schema": "bot-plan-import.v1",
+        "plan_id": "70000000-0000-4000-8000-000000000001",
+        "idempotency_key": "legacy-plan-70000000-0000-4000-8000-000000000001",
+        "plane_workspace_id": "5f0b8a1e-6d0a-4e22-9c9a-2b1d4f0c8e11",
+        "workspace_slug": "public-lab",
+        "creator_plane_user_id": "d0000000-0000-4000-8000-0000000000aa",
+        "bot_slug": "plane-topic-patrol",
+        "schedule": {"every": "daily", "at": "08:00", "timezone": "Asia/Shanghai"},
+        "params": {"lookback_days": 7},
+        "enabled": True,
+        "source_digest": "a" * 64,
+    }
+    _validate("bot-plan-import.v1", plan)
+    _validate(
+        "bot-plan-import-result.v1",
+        {
+            "schema": "bot-plan-import-result.v1",
+            "plan_id": plan["plan_id"],
+            "idempotency_key": plan["idempotency_key"],
+            "source_digest": plan["source_digest"],
+            "status": "imported",
+            "instance_id": "a1c2e3f4-1111-4a2b-8c3d-000000000001",
+            "automation_id": "c0000000-0000-4000-8000-000000000001",
+            "created": True,
+            "restored": False,
+        },
+    )

@@ -191,6 +191,7 @@ async def _execute_call(db, call: BotOutboxCall) -> None:
         )
         if instance.status == "PENDING_BINDING":
             instance.status = "ACTIVE"
+            instance.pending_binding_since = None
             instance.updated_at = utc_now_naive()
         return
     if call.kind == "revoke_binding":
@@ -253,7 +254,11 @@ async def _fail_call(db, call: BotOutboxCall) -> None:
             return
     elif str(instance.plane_workspace_id or "") != workspace_id:
         return
+    elif instance.status == "PAUSED":
+        # 回滚同步 PAUSED 失败时保留暂停态，恢复流程不得因重试耗尽失去原实例。
+        return
     instance.status = "INVALID"
+    instance.pending_binding_since = None
     instance.invalid_reason = "binding_revoked"
     instance.updated_at = utc_now_naive()
 

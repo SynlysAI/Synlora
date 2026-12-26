@@ -58,6 +58,14 @@ BUILTIN_AVATAR_KEYS = (
     "general-panda",
 )
 BOT_CATEGORIES = ("patrol", "review", "data", "research", "admin", "general")
+BOT_DEFAULT_AVATARS = {
+    "patrol": "patrol-owl",
+    "review": "review-fox",
+    "data": "data-octopus",
+    "research": "research-rabbit",
+    "admin": "admin-penguin",
+    "general": "general-bot",
+}
 BOT_SURFACES = ("dispatch", "automation")
 # v2 工具档位词表；展开与收窄由 Plane 负责，未登记的档位不能绑定。
 BOT_TOOL_TIERS = (
@@ -315,6 +323,7 @@ class BotDeclaration(_DeclarationModel):
 
     schema_id: Literal[BOT_SCHEMA_ID] = Field(alias="schema")
     purpose: str = Field(min_length=1, max_length=200)
+    purpose_pending: bool = False
     avatar: _Avatar
     category: Literal["patrol", "review", "data", "research", "admin", "general"]
     surfaces: Annotated[list[Literal["dispatch", "automation"]], AfterValidator(_unique_identifiers)] = Field(

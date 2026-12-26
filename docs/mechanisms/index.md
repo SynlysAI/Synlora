@@ -6,6 +6,7 @@
 
 - 想知道配置怎样进入一次 Agent 运行：先看[Agent 运行时上下文](./agent-runtime.md)。
 - 想知道 Agent 文件和命令在哪里执行：再看[沙盒与文件系统](./sandbox.md)。
+- 想知道常驻 Bot 的实例、旧计划迁移和告警怎样收敛：看[常驻 Bot](./resident-bots.md)。
 - 想知道长对话怎样压缩：继续看[上下文压缩](./context-compression.md)。
 - 想知道文档怎样从上传变成可检索：最后看[知识库](./knowledge-base.md)。
 
@@ -18,6 +19,7 @@
 | [Agent 运行时上下文](./agent-runtime.md) | 配置、权限、文件和 checkpoint 怎样组成一次运行？ | [配置和开发智能体](../agents/agents-config.md) |
 | [沙盒与文件系统](./sandbox.md) | runtime identity、挂载、路径权限和回收怎样协作？ | [沙盒配置与运维](../advanced/sandbox-operations.md) |
 | [上下文压缩](./context-compression.md) | 单一阈值怎样控制工具结果压缩、摘要和主动压缩？ | [中间件](../agents/middleware.md)、[智能体配置](../agents/agents-config.md) |
+| [常驻 Bot](./resident-bots.md) | 实例、事项、旧计划迁移与观测由谁拥有、失败后怎样恢复？ | [Bot UX](../product/bots-ux.md)、[Bot 声明](../agents/agents-config.md) |
 | [知识库](./knowledge-base.md) | 文件状态、存储、权限和 Agent 检索怎样连接？ | [知识库教程](../intro/knowledge-base.md)、[文档处理](../advanced/document-processing.md) |
 
 只有当主题有稳定的 Owner、真实 consumer 和可验证链路时，才新增机制页。未来设计放入 roadmap 或 proposed decision，不画进当前运行图。

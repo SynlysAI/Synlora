@@ -15,6 +15,10 @@
       "pattern": "\\S",
       "description": "One sentence describing the job."
     },
+    "purpose_pending": {
+      "type": "boolean",
+      "description": "True when legacy backfill used the agent name because no description existed."
+    },
     "avatar": { "$ref": "#/$defs/avatar" },
     "category": {
       "enum": ["patrol", "review", "data", "research", "admin", "general"],

@@ -4,7 +4,7 @@ import uuid
 from typing import Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 from yuxi.agents.buildin import AgentBackendNotFoundError, get_agent_backend, list_agent_backend_info
@@ -37,18 +37,6 @@ from yuxi.services.agent_run_service import (
     stream_agent_run_events,
 )
 from yuxi.services.input_message_service import build_chat_input_message
-from yuxi.services.agent_capability_service import build_capability_summary
-from yuxi.services.agent_market_service import (
-    MarketError,
-    install as market_install,
-    install_counts,
-    installed_copies,
-    list_pending,
-    list_published,
-    market_card,
-    review as market_review,
-    submit_for_review,
-)
 from yuxi.services.agent_request_service import RunOrigin, AgentRequestInput, submit_agent_request
 from yuxi.storage.postgres.manager import pg_manager
 from yuxi.storage.postgres.models_business import User
@@ -240,109 +228,74 @@ async def create_agent(
     return {"agent": await _serialize_agent(repo, item, current_user, include_configurable_items=True)}
 
 
-class MarketReview(BaseModel):
-    reason: str | None = Field(None, max_length=500)
-
-
-def _market_status(exc: MarketError) -> int:
-    return exc.status
-
-
-async def _market_cards(db: AsyncSession, user: User, agents, counts: dict) -> list[dict]:
-    """市场列表项：能力摘要按请求者可见范围解析，并标出请求者已安装的副本。"""
-    installed = await installed_copies(db, user=user, sources=[agent.slug for agent in agents])
-    cards = []
-    for agent in agents:
-        summary = await build_capability_summary(db, agent, user=user)
-        cards.append(
-            market_card(
-                agent, summary=summary, installs=counts.get(agent.slug, 0), installed_slug=installed.get(agent.slug)
-            )
-        )
-    return cards
+def _market_retired() -> JSONResponse:
+    """旧智能体市场已退场；显式返回 410 并带弃用标记。"""
+    return JSONResponse(
+        status_code=410,
+        content={
+            "error": "agent_market_retired",
+            "message": "智能体市场已下线；请使用模板库或继续管理已安装的 Bot。",
+        },
+        headers={"Deprecation": "true", "X-Retired-Api": "agent-market"},
+    )
 
 
 @agent_router.get("/market")
 async def list_market_agents(
-    category: str | None = Query(None),
-    q: str | None = Query(None),
     current_user: User = Depends(get_required_user),
-    db: AsyncSession = Depends(get_db),
 ):
-    """已上架的智能体；任何登录用户可读，按请求者可见范围过滤。"""
-    agents = await list_published(db, user=current_user, category=category, query=q)
-    counts = await install_counts(db, [agent.slug for agent in agents])
-    return {"items": await _market_cards(db, current_user, agents, counts)}
+    """旧市场列表已下线。"""
+    del current_user
+    return _market_retired()
 
 
 @agent_router.get("/market/pending")
 async def list_market_pending(
     current_user: User = Depends(get_admin_user),
-    db: AsyncSession = Depends(get_db),
 ):
-    """待审核列表；仅管理员。"""
-    agents = await list_pending(db, user=current_user)
-    counts = await install_counts(db, [agent.slug for agent in agents])
-    return {"items": await _market_cards(db, current_user, agents, counts)}
+    """旧市场待审列表已下线。"""
+    del current_user
+    return _market_retired()
 
 
 @agent_router.post("/{agent_id}/market/submit")
 async def submit_market_review(
     agent_id: str,
     current_user: User = Depends(get_required_user),
-    db: AsyncSession = Depends(get_db),
 ):
-    try:
-        item = await submit_for_review(db, slug=agent_id, user=current_user)
-    except MarketError as exc:
-        raise HTTPException(status_code=_market_status(exc), detail=str(exc)) from exc
-    repo = AgentRepository(db)
-    return {"agent": await _serialize_agent(repo, item, current_user)}
+    """旧市场申请入口已下线。"""
+    del agent_id, current_user
+    return _market_retired()
 
 
 @agent_router.post("/{agent_id}/market/approve")
 async def approve_market_review(
     agent_id: str,
     current_user: User = Depends(get_admin_user),
-    db: AsyncSession = Depends(get_db),
 ):
-    try:
-        item = await market_review(db, slug=agent_id, user=current_user, approve=True, reason=None)
-    except MarketError as exc:
-        raise HTTPException(status_code=_market_status(exc), detail=str(exc)) from exc
-    repo = AgentRepository(db)
-    return {"agent": await _serialize_agent(repo, item, current_user)}
+    """旧市场审核入口已下线。"""
+    del agent_id, current_user
+    return _market_retired()
 
 
 @agent_router.post("/{agent_id}/market/reject")
 async def reject_market_review(
     agent_id: str,
-    payload: MarketReview,
     current_user: User = Depends(get_admin_user),
-    db: AsyncSession = Depends(get_db),
 ):
-    try:
-        item = await market_review(db, slug=agent_id, user=current_user, approve=False, reason=payload.reason)
-    except MarketError as exc:
-        raise HTTPException(status_code=_market_status(exc), detail=str(exc)) from exc
-    repo = AgentRepository(db)
-    return {"agent": await _serialize_agent(repo, item, current_user)}
+    """旧市场驳回入口已下线。"""
+    del agent_id, current_user
+    return _market_retired()
 
 
 @agent_router.post("/{agent_id}/install")
 async def install_market_agent(
     agent_id: str,
     current_user: User = Depends(get_required_user),
-    db: AsyncSession = Depends(get_db),
 ):
-    try:
-        item = await market_install(db, slug=agent_id, user=current_user)
-    except MarketError as exc:
-        raise HTTPException(status_code=_market_status(exc), detail=str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    repo = AgentRepository(db)
-    return {"agent": await _serialize_agent(repo, item, current_user)}
+    """旧市场安装入口已下线。"""
+    del agent_id, current_user
+    return _market_retired()
 
 
 @agent_router.get("/{agent_id}")

@@ -186,6 +186,10 @@ async def _load_template_declaration(db: AsyncSession, *, user: User, template_s
     if agent is None or agent.is_subagent or not user_can_access_agent(user, agent):
         return None
     published, _state = published_bot(agent)
+    from yuxi.repositories.agent_repository import is_published_template
+
+    if not is_published_template(agent, published):
+        return None
     return published
 
 

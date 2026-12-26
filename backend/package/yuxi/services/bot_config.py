@@ -65,6 +65,18 @@ PLANE_BOT_TIMEOUT_SECONDS = 10.0
 DECISION_SWEEP_LIMIT = 100
 PROJECTION_LIMIT = 100
 
+# M5 观测阈值；可由部署环境覆盖，测试直接传入显式阈值验证触发与恢复。
+DEFAULT_OBSERVATION_WINDOW_HOURS = 24
+DEFAULT_PENDING_BINDING_ALERT_SECONDS = 3600
+DISPATCH_SAMPLE_LABELS = ("accurate", "inaccurate")
+DISPATCH_SAMPLE_REASONS = (
+    "correct_bot",
+    "wrong_bot",
+    "wrong_scope",
+    "unclear_intent",
+    "other",
+)
+
 
 def bots_enabled() -> bool:
     """常驻 Bot 总开关；关闭后不下发 ``bot``、不收触发、Bot 端点返回 404。"""
@@ -77,3 +89,28 @@ def bots_enabled() -> bool:
 def bot_trigger_secret() -> str:
     """Plane 事件推送的 HMAC 密钥；未单独配置时复用服务令牌。"""
     return (os.environ.get("PLANE_BOT_TRIGGER_SECRET") or plane_config.plane_service_token or "").strip()
+
+
+def observation_window_hours() -> int:
+    """返回指标聚合窗口小时数；非法配置回落 24 小时。"""
+    return _positive_int_env("SYNLORA_BOT_OBSERVATION_WINDOW_HOURS", DEFAULT_OBSERVATION_WINDOW_HOURS)
+
+
+def pending_binding_alert_seconds() -> int:
+    """返回实例长期处于 PENDING_BINDING 的告警阈值。"""
+    return _positive_int_env(
+        "SYNLORA_BOT_PENDING_BINDING_ALERT_SECONDS",
+        DEFAULT_PENDING_BINDING_ALERT_SECONDS,
+    )
+
+
+def _positive_int_env(name: str, default: int) -> int:
+    """读取正整数环境变量；未配置或非法时使用默认值。"""
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    try:
+        value = int(str(raw).strip())
+    except ValueError:
+        return default
+    return value if value > 0 else default

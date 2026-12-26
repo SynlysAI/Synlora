@@ -77,6 +77,7 @@ export default defineConfig({
         items: [
           { text: '阅读路径', link: '/mechanisms/' },
           { text: 'Agent 运行时上下文', link: '/mechanisms/agent-runtime' },
+          { text: '常驻 Bot', link: '/mechanisms/resident-bots' },
           { text: 'Agent 请求队列与调度', link: '/mechanisms/agent-request-queue' },
           { text: '沙盒与文件系统', link: '/mechanisms/sandbox' },
           { text: '上下文压缩', link: '/mechanisms/context-compression' },
@@ -102,6 +103,7 @@ export default defineConfig({
           { text: 'Langfuse 集成', link: '/advanced/langfuse-integration' },
           { text: 'API Key 外部集成', link: '/advanced/api-key-integration' },
           { text: 'Plane 科研自动化对接', link: '/advanced/plane-integration' },
+          { text: '常驻 Bot M5 迁移与观测', link: '/advanced/resident-bots-migration' },
           { text: '第三方认证', link: '/advanced/third-party-auth' },
           { text: '按用户统计模型用量', link: '/advanced/model-usage-tracking' },
           { text: '品牌自定义', link: '/advanced/branding' }

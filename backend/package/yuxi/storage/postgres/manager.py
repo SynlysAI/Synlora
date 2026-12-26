@@ -23,7 +23,7 @@ from yuxi.utils import logger
 from yuxi.utils.singleton import SingletonMeta
 
 AGENT_RUN_TERMINAL_STATUS_SQL = ", ".join(f"'{status}'" for status in AGENT_RUN_TERMINAL_STATUSES)
-BUSINESS_SCHEMA_VERSION = 17
+BUSINESS_SCHEMA_VERSION = 18
 KNOWLEDGE_SCHEMA_VERSION = 2
 SCHEMA_VERSION_TABLE = "yuxi_schema_migrations"
 # 常驻 Bot 账本表：迁移时按模型定义创建，避免手写 DDL 与模型漂移。
@@ -35,6 +35,12 @@ BOT_LEDGER_TABLES = (
     "bot_memories",
     "bot_memory_revisions",
     "bot_outbox_calls",
+)
+BOT_M5_TABLES = (
+    "bot_plan_import_requests",
+    "bot_plan_imports",
+    "bot_dispatch_samples",
+    "bot_alert_states",
 )
 AGENT_RUN_LEASE_SCHEMA_STATEMENTS = (
     "ALTER TABLE IF EXISTS agent_runs ADD COLUMN IF NOT EXISTS worker_id VARCHAR(128)",
@@ -705,7 +711,7 @@ class PostgresManager(metaclass=SingletonMeta):
             version = await conn.scalar(
                 text(f"SELECT version FROM {SCHEMA_VERSION_TABLE} WHERE domain = 'business' FOR UPDATE")
             )
-            if version in (16, BUSINESS_SCHEMA_VERSION):
+            if version in (16, 17, BUSINESS_SCHEMA_VERSION):
                 return
             if version not in (None, 15):
                 raise RuntimeError(f"Unsupported business schema version: {version}")
@@ -714,7 +720,9 @@ class PostgresManager(metaclass=SingletonMeta):
                 lambda sync_conn: BusinessBase.metadata.create_all(sync_conn, tables=tables, checkfirst=True)
             )
             # 运行形态约束随 bot 运行类型变化：旧库带着只允许 chat/resume/subagent 的约束。
-            await conn.execute(text(f"ALTER TABLE agent_runs DROP CONSTRAINT IF EXISTS {AGENT_RUN_SHAPE_CONSTRAINT_NAME}"))
+            await conn.execute(
+                text(f"ALTER TABLE agent_runs DROP CONSTRAINT IF EXISTS {AGENT_RUN_SHAPE_CONSTRAINT_NAME}")
+            )
             await conn.execute(
                 text(
                     f"ALTER TABLE agent_runs ADD CONSTRAINT {AGENT_RUN_SHAPE_CONSTRAINT_NAME} "
@@ -737,7 +745,7 @@ class PostgresManager(metaclass=SingletonMeta):
             version = await conn.scalar(
                 text(f"SELECT version FROM {SCHEMA_VERSION_TABLE} WHERE domain = 'business' FOR UPDATE")
             )
-            if version == BUSINESS_SCHEMA_VERSION:
+            if version in (17, BUSINESS_SCHEMA_VERSION):
                 return
             if version not in (None, 16):
                 raise RuntimeError(f"Unsupported business schema version: {version}")
@@ -745,6 +753,42 @@ class PostgresManager(metaclass=SingletonMeta):
                 text(
                     "ALTER TABLE IF EXISTS bot_instances "
                     "ADD COLUMN IF NOT EXISTS notification_config JSONB NOT NULL DEFAULT '{}'::jsonb"
+                )
+            )
+            await conn.execute(
+                text(f"""
+                    INSERT INTO {SCHEMA_VERSION_TABLE} (domain, version, applied_at)
+                    VALUES ('business', 17, CURRENT_TIMESTAMP)
+                    ON CONFLICT (domain) DO UPDATE
+                    SET version = 17, applied_at = EXCLUDED.applied_at
+                """)
+            )
+
+    async def upgrade_bot_m5_schema(self) -> None:
+        """创建旧计划迁移与观测表，并原子记录 business v18。"""
+        self._check_initialized()
+        async with self.async_engine.begin() as conn:
+            version = await conn.scalar(
+                text(f"SELECT version FROM {SCHEMA_VERSION_TABLE} WHERE domain = 'business' FOR UPDATE")
+            )
+            if version == BUSINESS_SCHEMA_VERSION:
+                return
+            if version not in (None, 17):
+                raise RuntimeError(f"Unsupported business schema version: {version}")
+            tables = [BusinessBase.metadata.tables[name] for name in BOT_M5_TABLES]
+            await conn.run_sync(
+                lambda sync_conn: BusinessBase.metadata.create_all(sync_conn, tables=tables, checkfirst=True)
+            )
+            await conn.execute(
+                text(
+                    "ALTER TABLE IF EXISTS bot_instances "
+                    "ADD COLUMN IF NOT EXISTS pending_binding_since TIMESTAMP WITHOUT TIME ZONE"
+                )
+            )
+            await conn.execute(
+                text(
+                    "UPDATE bot_instances SET pending_binding_since = updated_at "
+                    "WHERE status = 'PENDING_BINDING' AND pending_binding_since IS NULL"
                 )
             )
             await conn.execute(
