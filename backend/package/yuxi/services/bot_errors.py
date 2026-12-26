@@ -1,0 +1,62 @@
+"""常驻 Bot 的稳定错误码与异常。"""
+
+from __future__ import annotations
+
+from typing import Any
+
+# 协议错误码到 HTTP 状态的固定映射；客户端按 code 处理，不解析 message。
+ERROR_STATUS: dict[str, int] = {
+    "bot_not_found": 404,
+    "bot_instance_not_found": 404,
+    "bot_instance_invalid": 409,
+    "bot_instance_pending_binding": 409,
+    "bot_not_askable": 403,
+    "bot_item_not_found": 404,
+    "bot_decision_expired": 409,
+    "bot_decision_already_answered": 409,
+    "bot_run_busy": 429,
+    "bot_run_not_found": 404,
+    "bot_unattended_not_approved": 403,
+    "bot_quota_exceeded": 429,
+    "bot_automation_invalid": 422,
+    "bot_memory_forbidden": 403,
+    "bot_manifest_invalid": 422,
+    "bot_avatar_unknown": 422,
+    "bot_avatar_invalid": 422,
+    "bot_avatar_upload_failed": 502,
+    "bot_name_conflict": 409,
+    "bot_definition_invalid": 422,
+    "bot_draft_not_found": 404,
+    "bot_request_conflict": 409,
+    "plane_authorize_denied": 403,
+    "plane_unavailable": 503,
+    # M1 扩展：总开关关闭、管理动作越权与通用请求校验。
+    "bot_disabled": 404,
+    "bot_forbidden": 403,
+    "bot_invalid_request": 422,
+    "bot_revision_conflict": 409,
+}
+
+
+class BotError(Exception):
+    """Bot 协议错误；``code`` 稳定，``message`` 面向用户。
+
+    Args:
+        code: 协议错误码。
+        message: 面向用户的说明，不含凭据。
+        details: 可选的补充字段（如授权拒绝原因）。
+    """
+
+    def __init__(self, code: str, message: str, *, details: dict[str, Any] | None = None):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.status_code = ERROR_STATUS.get(code, 400)
+        self.details = details or {}
+
+    def to_payload(self) -> dict[str, Any]:
+        """返回协议统一的错误响应体。"""
+        payload: dict[str, Any] = {"code": self.code, "message": self.message}
+        if self.details:
+            payload.update(self.details)
+        return payload

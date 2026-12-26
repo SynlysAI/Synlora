@@ -50,6 +50,8 @@ worker 准备执行时复查智能体，不向 Plane 再次回验 grant；grant 
 
 `plane-alert-judge`（名称"科研链预警判定"）是 `ChatbotAgent` 类型的预置智能体，由启动时的预置角色发现机制（`yuxi.agents.presets.discover_agent_presets`）落库：`tools`、`skills`、`subagents` 全为空，系统提示词只定义角色与纪律（只读、不写、不提问、证据必须来自工具结果、输出严格为任务给定的单个 JSON）。任务说明与输出 schema 由 Plane 在每条消息中给出。
 
+- 通知与升级：`plane-alert-judge`、`plane-topic-patrol` 与 `plane-experiment-watch` 都声明 `notification_defaults`（导师/主 PI 收件、24 小时升级主 PI、站内通知、每日 5 条、冷却 24 小时）。实例可用 `PATCH /api/bots/{instance_id}` 覆盖 `notification`；`PUT /bind` 请求带合并后的配置，供 Plane 解析收件人、升级与限额。v1 只投递站内通知，`email` 与 `webhook` 字段保留。
+- 实验进展：`plane-experiment-watch` 使用新工具档 `research.experiment_read`，定时巡检运行超时、结果缺失、数据未关联、失败原因缺失与预约未建记录；人设只依据 `plane_list_experiment_records` 返回的字段判定。
 - 目录：`GET /api/agent` 按既有可见性返回清单。预置判定智能体声明 `research_alert.action_match`，自建智能体目前只开放对话声明。清单不授予系统执行权限。每个条目带 `origin`：启动登记且未被改配的预置是 `preset`，其余记录是 `custom`。
 - 配置校验：声明后台任务的预置必须是 `ChatbotAgent` 主智能体。`tools`、`skills`、`preload_skills`、`subagents`、`mcps`、`knowledges` 只允许省略或为空数组。Synlora 在预置登记、保存配置、创建系统会话、提交和 worker 准备执行时检查。旧库中不合格的记录不发布后台清单，也不接受系统任务。
 - 预置不配置工具、MCP 和技能；这些运行清单字段保持为空，不代表运行时工具集。系统委托判定只装配会话 grant 授权的 Plane 读取工具，不加载文件系统或待办中间件。普通委托会话仍按通用聊天图装配。

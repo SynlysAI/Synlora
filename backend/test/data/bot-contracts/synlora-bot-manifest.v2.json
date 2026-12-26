@@ -1,0 +1,288 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://plane.synlys.ai/contracts/agent-integration/synlora-bot-manifest.v2.json",
+  "title": "Synlora Bot Manifest v2",
+  "description": "Bot declaration published by Synlora for one main agent. It describes identity and abilities; it grants nothing. The whole document is bounded to 16 KiB of compact UTF-8 JSON, which JSON Schema cannot express.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "purpose", "avatar", "category", "surfaces"],
+  "properties": {
+    "schema": { "const": "synlora-bot-manifest.v2" },
+    "purpose": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200,
+      "pattern": "\\S",
+      "description": "One sentence describing the job."
+    },
+    "purpose_pending": {
+      "type": "boolean",
+      "description": "True when legacy backfill used the agent name because no description existed."
+    },
+    "avatar": { "$ref": "#/$defs/avatar" },
+    "category": {
+      "enum": ["patrol", "review", "data", "research", "admin", "general"],
+      "description": "Template grouping and default avatar hint only."
+    },
+    "surfaces": {
+      "type": "array",
+      "items": { "enum": ["dispatch", "automation"] },
+      "uniqueItems": true,
+      "maxItems": 2,
+      "description": "dispatch: can be dispatched from the main session or directly. automation: can run unattended. [] publishes no entry."
+    },
+    "capabilities": { "$ref": "#/$defs/capabilities" },
+    "automation_defaults": { "$ref": "#/$defs/automationDefaults" },
+    "notification_defaults": { "$ref": "#/$defs/notification" },
+    "approval": {
+      "enum": ["default", "always_trust"],
+      "description": "Default permission mode for session-driven runs. Unattended runs always use always_allow with read-only tools."
+    },
+    "entry_hints": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/entryHint" },
+      "maxItems": 8
+    },
+    "unattended_approved": {
+      "type": "boolean",
+      "description": "Stored flag set by a platform administrator. Custom bots need it before any instance may enable unattended automations. Not published as-is; the directory publishes effective surfaces and automation_state."
+    },
+    "template": { "$ref": "#/$defs/template" },
+    "memory": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled"],
+      "properties": { "enabled": { "type": "boolean" } }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "surfaces": { "contains": { "const": "automation" } } },
+        "required": ["surfaces"]
+      },
+      "then": { "required": ["capabilities"] }
+    }
+  ],
+  "$defs": {
+    "identifier": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[a-z][a-z0-9_]*(\\.[a-z0-9_]+)*$"
+    },
+    "avatar": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "key"],
+          "properties": {
+            "kind": { "const": "builtin" },
+            "key": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^[a-z]+-[a-z0-9]+$",
+              "description": "Key of a published built-in avatar, for example patrol-owl."
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "url"],
+          "properties": {
+            "kind": { "const": "upload" },
+            "url": { "type": "string", "format": "uri", "maxLength": 2048 }
+          }
+        }
+      ]
+    },
+    "capabilities": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requires_tools"],
+      "properties": {
+        "roles": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/identifier" },
+          "uniqueItems": true,
+          "maxItems": 8,
+          "description": "Stable keys of Plane built-in automations. Only trusted presets may declare them."
+        },
+        "requires_tools": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/identifier" },
+          "uniqueItems": true,
+          "minItems": 1,
+          "maxItems": 8,
+          "description": "Tool tiers Plane registers and expands, for example research.read. Unknown tiers cannot bind."
+        },
+        "result_kind": { "enum": ["findings", "report", "json"] },
+        "output_schema": {
+          "type": "object",
+          "description": "Inline JSON Schema constraining result.data. No external references or scripts."
+        }
+      }
+    },
+    "schedule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["every", "at", "timezone"],
+      "properties": {
+        "every": { "enum": ["hourly", "daily", "workdays", "weekly"] },
+        "at": {
+          "type": "string",
+          "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$",
+          "description": "HH:MM. Only the minute is used when every is hourly."
+        },
+        "times": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$" },
+          "uniqueItems": true,
+          "minItems": 1,
+          "maxItems": 24,
+          "description": "Optional explicit trigger times for non-hourly schedules. at must equal the earliest time."
+        },
+        "weekdays": {
+          "type": "array",
+          "items": { "type": "integer", "minimum": 1, "maximum": 7 },
+          "uniqueItems": true,
+          "minItems": 1,
+          "maxItems": 7,
+          "description": "Only for weekly. Monday is 1."
+        },
+        "timezone": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "IANA timezone name."
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "every": { "const": "weekly" } }, "required": ["every"] },
+          "then": { "required": ["weekdays"] },
+          "else": { "not": { "required": ["weekdays"] } }
+        },
+        {
+          "if": { "properties": { "every": { "const": "hourly" } }, "required": ["every"] },
+          "then": { "not": { "required": ["times"] } }
+        }
+      ]
+    },
+    "automationDefaults": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schedule": { "$ref": "#/$defs/schedule" },
+        "params_schema": {
+          "type": "object",
+          "description": "One-level object schema with scalar properties only."
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "research_chain.stage_submitted",
+              "research_chain.material_uploaded",
+              "research_chain.task_updated",
+              "work_item.status_changed",
+              "reagent.alert_created"
+            ]
+          },
+          "uniqueItems": true,
+          "maxItems": 8
+        }
+      }
+    },
+    "entryHint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["page_kinds", "label"],
+      "properties": {
+        "page_kinds": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "workspace",
+              "research_project",
+              "research_chain",
+              "research_stage",
+              "research_node",
+              "research_task",
+              "administrative_project",
+              "administrative_task"
+            ]
+          },
+          "uniqueItems": true,
+          "minItems": 1
+        },
+        "label": { "type": "string", "minLength": 1, "maxLength": 80, "pattern": "\\S" }
+      }
+    },
+    "template": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["is_template", "version"],
+      "properties": {
+        "is_template": { "type": "boolean" },
+        "version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$" }
+      }
+    },
+    "notification": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Default notification and escalation policy for new instances. Instances may override each section.",
+      "properties": {
+        "recipients": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "mode": { "enum": ["owner", "ask_scope", "roles"] },
+            "roles": {
+              "type": "array",
+              "items": { "$ref": "#/$defs/identifier" },
+              "uniqueItems": true,
+              "maxItems": 20
+            },
+            "include_owner": { "type": "boolean" }
+          }
+        },
+        "escalation": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "after_hours": { "type": "integer", "minimum": 1, "maximum": 720 },
+            "mode": { "enum": ["owner", "roles"] },
+            "roles": {
+              "type": "array",
+              "items": { "$ref": "#/$defs/identifier" },
+              "uniqueItems": true,
+              "maxItems": 20
+            }
+          }
+        },
+        "channels": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "inbox": { "type": "boolean" },
+            "email": { "type": "boolean" },
+            "webhook": { "type": "boolean" }
+          }
+        },
+        "limits": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "daily_cap": { "type": "integer", "minimum": 0, "maximum": 100 },
+            "cooldown_hours": { "type": "integer", "minimum": 0, "maximum": 720 }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,654 @@
+"""Synlora 原生常驻 Bot 接口（``/api/bots``）。
+
+语义与 ``/api/v1/bots*`` 的同名端点一致，用 Synlora 会话鉴权；Plane 不调用这些端点。
+路由保持薄：用例流程在 ``yuxi.services.bot_service``，持久化查询在 ``yuxi.repositories.bot_repository``。
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, Body, Depends, File, Query, Request, UploadFile
+from sqlalchemy.ext.asyncio import AsyncSession
+from yuxi.repositories.agent_repository import AgentRepository, is_published_template, published_bot
+from yuxi.repositories.bot_repository import BotRepository
+from yuxi.services import (
+    bot_avatar_service,
+    bot_draft_service,
+    bot_memory_service,
+    bot_observability_service,
+    bot_service,
+)
+from yuxi.services.bot_config import bots_enabled
+from yuxi.services.bot_errors import BotError
+from yuxi.storage.postgres.models_business import User
+
+from server.utils.auth_middleware import get_db, get_required_user
+
+bot_router = APIRouter(prefix="/bots", tags=["bots"])
+
+_DELEGATED_BINDING_FIELDS = ("plane_workspace", "ask_scope", "ask_user_ids")
+
+
+def _require_enabled() -> None:
+    bot_service.require_enabled()
+
+
+def _reject_delegated_binding_fields(payload: dict, *, instance=None) -> None:
+    """工作区绑定与提问范围只能由 Plane 委托接口维护。"""
+    if any(key in payload for key in _DELEGATED_BINDING_FIELDS):
+        raise BotError("bot_forbidden", "工作区绑定与谁能问只能由 Plane 工作区设置管理")
+    if payload.get("visibility") == "workspace":
+        raise BotError("bot_forbidden", "工作区实例只能在 Plane 工作区设置中上架")
+    if instance is not None and instance.visibility == "workspace" and "visibility" in payload:
+        raise BotError("bot_forbidden", "工作区实例的可见性只能由 Plane 工作区设置调整")
+
+
+async def _instance_with_counts(db: AsyncSession, instance, *, user) -> dict[str, Any]:
+    counts = await BotRepository(db).counts_for_instances([str(instance.id)])
+    return await bot_service.serialize_instance_detail(
+        db,
+        instance,
+        counts=counts.get(str(instance.id)),
+        user=user,
+    )
+
+
+@bot_router.get("")
+async def list_bots(
+    plane_workspace_id: str | None = None,
+    limit: int = Query(50, ge=1, le=100),
+    cursor: str | None = None,
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """当前用户可见的实例与计数。"""
+    _require_enabled()
+    instances, next_cursor = await bot_service.list_visible_instances(
+        db,
+        user=user,
+        plane_workspace_id=plane_workspace_id,
+        limit=limit,
+        cursor=cursor,
+    )
+    return {"instances": instances, "next_cursor": next_cursor}
+
+
+@bot_router.post("", status_code=201)
+async def create_bot(
+    payload: dict = Body(...),
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """启用实例（个人、团队或工作区）。"""
+    _reject_delegated_binding_fields(payload)
+    instance = await bot_service.create_instance(db, user=user, payload=payload)
+    return await _instance_with_counts(db, instance, user=user)
+
+
+@bot_router.get("/templates")
+async def list_templates(
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """模板库：目录里发布 Bot 声明的主智能体（只描述、不授权）。"""
+    _require_enabled()
+    from yuxi.services.agent_capability_service import build_capability_summary
+
+    rows: list[dict[str, Any]] = []
+    for agent in await AgentRepository(db).list_visible(user=user):
+        published, state = published_bot(agent)
+        if published is None or not is_published_template(agent, published):
+            continue
+        rows.append(
+            {
+                "slug": agent.slug,
+                "name": agent.name,
+                "description": agent.description or "",
+                "origin": "preset" if agent.created_by is None else "custom",
+                "bot": published,
+                "automation_state": state,
+                "capability_summary": await build_capability_summary(db, agent, user=user),
+            }
+        )
+    return {"templates": rows}
+
+
+@bot_router.get("/avatars")
+async def list_avatars(user: User = Depends(get_required_user)) -> dict[str, Any]:
+    """内置头像目录与分类。"""
+    _require_enabled()
+    del user
+    return bot_avatar_service.list_avatars()
+
+
+@bot_router.get("/observability")
+async def get_observability(
+    window_hours: int = Query(24, ge=1, le=720),
+    pending_threshold_seconds: int | None = Query(None, ge=60, le=2592000),
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """平台管理员读取聚合指标与当前告警状态。"""
+    _require_enabled()
+    if str(user.role) not in {"admin", "superadmin"}:
+        raise BotError("bot_forbidden", "只有平台管理员可以读取 Bot 观测指标")
+    return await bot_observability_service.collect_metrics(
+        db,
+        window_hours=window_hours,
+        pending_threshold_seconds=pending_threshold_seconds,
+    )
+
+
+@bot_router.post("/observability/dispatch-samples", status_code=201)
+async def create_dispatch_sample(
+    payload: dict = Body(...),
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """记录人工派发准确率抽检；只保存标识、标签和稳定原因码。"""
+    _require_enabled()
+    return await bot_observability_service.record_dispatch_sample(
+        db,
+        user=user,
+        item_id=str(payload.get("item_id") or ""),
+        payload=payload,
+    )
+
+
+@bot_router.get("/team-options")
+async def list_team_options(
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """团队可见性的部门与成员候选项（只返回展示所需字段）。"""
+    _require_enabled()
+    del user
+    return await bot_service.list_team_options(db)
+
+
+@bot_router.post("/avatar", status_code=201)
+async def upload_avatar(
+    request: Request,
+    file: UploadFile = File(...),
+    user: User = Depends(get_required_user),
+) -> dict[str, Any]:
+    """上传自定义头像（PNG/SVG/JPG，≤1 MB）。"""
+    _require_enabled()
+    return await bot_avatar_service.upload_avatar(file, user=user, request=request)
+
+
+@bot_router.post("/drafts", status_code=201)
+async def create_draft(
+    payload: dict = Body(...),
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """对话式创建草稿：不落库，刷新即消失。"""
+    _require_enabled()
+    _reject_delegated_binding_fields(payload)
+    return await bot_draft_service.create_draft(user=user, payload=payload, db=db)
+
+
+@bot_router.post("/drafts/{draft_id}/apply", status_code=201)
+async def apply_draft(
+    draft_id: str,
+    payload: dict = Body(...),
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """确认草稿：创建自建 Bot 并启用实例。"""
+    _require_enabled()
+    _reject_delegated_binding_fields(payload)
+    return await bot_draft_service.apply_draft(db, user=user, draft_id=draft_id, payload=payload)
+
+
+@bot_router.get("/drafts/{draft_id}")
+async def get_draft(draft_id: str, user: User = Depends(get_required_user)) -> dict[str, Any]:
+    """读取草稿。"""
+    _require_enabled()
+    draft = await bot_draft_service.get_draft(draft_id)
+    if str(draft.get("created_by") or "") != str(user.uid):
+        raise BotError("bot_draft_not_found", "草稿不存在或已过期")
+    return draft
+
+
+@bot_router.get("/items/{item_id}")
+async def get_item(
+    item_id: str,
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """事项详情。"""
+    _require_enabled()
+    item = await bot_service.get_item_for_user(db, user=user, item_id=item_id)
+    await bot_service.project_item(db, item=item)
+    return bot_service.serialize_item(item)
+
+
+@bot_router.get("/items/{item_id}/events")
+async def get_item_events(
+    item_id: str,
+    after_seq: int = 0,
+    limit: int = Query(200, ge=1, le=500),
+    tail: bool = False,
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """事项已落库事件；运行结束后仍可追溯。"""
+    _require_enabled()
+    events = await bot_service.list_item_events(
+        db,
+        user=user,
+        item_id=item_id,
+        after_seq=after_seq,
+        limit=limit,
+        tail=tail,
+    )
+    return {"events": events}
+
+
+@bot_router.post("/items/{item_id}/answer")
+async def answer_item(
+    item_id: str,
+    payload: dict = Body(...),
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """回答决策。"""
+    item = await bot_service.get_item_for_user(db, user=user, item_id=item_id)
+    item = await bot_service.answer_item(
+        db,
+        user=user,
+        item=item,
+        request_id=str(payload.get("request_id") or ""),
+        payload=payload.get("payload") if isinstance(payload.get("payload"), dict) else {},
+    )
+    return bot_service.serialize_item(item)
+
+
+@bot_router.post("/items/{item_id}/close")
+async def close_item(
+    item_id: str,
+    payload: dict = Body(...),
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """关闭事项（取消运行或忽略建议）。"""
+    item = await bot_service.get_item_for_user(db, user=user, item_id=item_id)
+    item = await bot_service.close_item_action(
+        db,
+        user=user,
+        item=item,
+        request_id=str(payload.get("request_id") or ""),
+        reason=str(payload.get("reason") or "cancelled"),
+        close_note=payload.get("close_note"),
+    )
+    return bot_service.serialize_item(item)
+
+
+@bot_router.post("/items/{item_id}/rerun")
+async def rerun_item(
+    item_id: str,
+    payload: dict = Body(...),
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """重跑（新建事项）。"""
+    item = await bot_service.get_item_for_user(db, user=user, item_id=item_id)
+    new_item = await bot_service.rerun_item(
+        db,
+        user=user,
+        item=item,
+        request_id=str(payload.get("request_id") or ""),
+        intent=payload.get("intent"),
+    )
+    return bot_service.serialize_item(new_item)
+
+
+@bot_router.post("/items/{item_id}/accept")
+async def accept_item(
+    item_id: str,
+    payload: dict = Body(...),
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """接受建议并起跑。"""
+    item = await bot_service.get_item_for_user(db, user=user, item_id=item_id)
+    item = await bot_service.accept_suggestion(
+        db,
+        user=user,
+        item=item,
+        request_id=str(payload.get("request_id") or ""),
+    )
+    return bot_service.serialize_item(item)
+
+
+@bot_router.get("/runs")
+async def list_runs(
+    instance_id: str,
+    status: str | None = None,
+    limit: int = Query(50, ge=1, le=100),
+    cursor: str | None = None,
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """运行列表。"""
+    _require_enabled()
+    runs, next_cursor = await bot_service.list_runs(
+        db,
+        user=user,
+        instance_id=instance_id,
+        status=status,
+        limit=limit,
+        cursor=cursor,
+    )
+    return {"runs": runs, "next_cursor": next_cursor}
+
+
+@bot_router.get("/runs/{run_id}")
+async def get_run(
+    run_id: str,
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """运行详情。"""
+    _require_enabled()
+    return await bot_service.get_run(db, user=user, run_id=run_id)
+
+
+@bot_router.get("/runs/{run_id}/events")
+async def get_run_events(
+    run_id: str,
+    after_seq: str | None = None,
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """运行事件。"""
+    _require_enabled()
+    events = await bot_service.list_run_events(db, user=user, run_id=run_id, after_seq=after_seq)
+    return {"events": events}
+
+
+@bot_router.post("/runs/{run_id}/cancel")
+async def cancel_run(
+    run_id: str,
+    payload: dict = Body(...),
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """取消运行。"""
+    return await bot_service.cancel_run(
+        db,
+        user=user,
+        run_id=run_id,
+        request_id=str(payload.get("request_id") or ""),
+    )
+
+
+@bot_router.get("/{instance_id}")
+async def get_bot(
+    instance_id: str,
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """实例详情。"""
+    _require_enabled()
+    instance = await bot_service.get_instance(db, user=user, instance_id=instance_id)
+    return await _instance_with_counts(db, instance, user=user)
+
+
+@bot_router.patch("/{instance_id}")
+async def patch_bot(
+    instance_id: str,
+    payload: dict = Body(...),
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """设置、暂停与恢复。"""
+    instance = await bot_service.get_instance(db, user=user, instance_id=instance_id, for_manage=True)
+    _reject_delegated_binding_fields(payload, instance=instance)
+    instance = await bot_service.update_instance(db, user=user, instance=instance, payload=payload)
+    return await _instance_with_counts(db, instance, user=user)
+
+
+@bot_router.get("/{instance_id}/definition")
+async def get_definition(
+    instance_id: str,
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Bot 定义概要（owner 与管理员）。"""
+    _require_enabled()
+    instance = await bot_service.get_instance(db, user=user, instance_id=instance_id)
+    return await bot_service.get_bot_definition(db, user=user, instance=instance)
+
+
+@bot_router.patch("/{instance_id}/definition")
+async def patch_definition(
+    instance_id: str,
+    payload: dict = Body(...),
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """修改自建 Bot 的定义与高级运行参数。"""
+    _require_enabled()
+    instance = await bot_service.get_instance(db, user=user, instance_id=instance_id, for_manage=True)
+    instance = await bot_service.update_bot_definition(db, user=user, instance=instance, payload=payload)
+    return {
+        "instance": await _instance_with_counts(db, instance, user=user),
+        "definition": await bot_service.get_bot_definition(db, user=user, instance=instance),
+    }
+
+
+@bot_router.get("/{instance_id}/items")
+async def list_items(
+    instance_id: str,
+    status: str | None = None,
+    limit: int = Query(50, ge=1, le=100),
+    cursor: str | None = None,
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """事项列表。"""
+    _require_enabled()
+    items, next_cursor = await bot_service.list_items(
+        db,
+        user=user,
+        instance_id=instance_id,
+        status=status,
+        limit=limit,
+        cursor=cursor,
+    )
+    return {"items": items, "next_cursor": next_cursor}
+
+
+@bot_router.post("/{instance_id}/dispatch")
+async def dispatch(
+    instance_id: str,
+    payload: dict = Body(...),
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """直接派发一件事。"""
+    instance = await bot_service.get_instance(db, user=user, instance_id=instance_id)
+    item = await bot_service.dispatch(
+        db,
+        user=user,
+        instance=instance,
+        intent=str(payload.get("intent") or ""),
+        request_id=str(payload.get("request_id") or ""),
+        params=payload.get("params"),
+        done_means=payload.get("done_means"),
+    )
+    return bot_service.serialize_item(item)
+
+
+@bot_router.get("/{instance_id}/automations")
+async def list_automations(
+    instance_id: str,
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """自动化列表。"""
+    _require_enabled()
+    instance = await bot_service.get_instance(db, user=user, instance_id=instance_id)
+    return {"automations": await bot_service.list_automations(db, instance=instance)}
+
+
+@bot_router.post("/{instance_id}/automations", status_code=201)
+async def create_automation(
+    instance_id: str,
+    payload: dict = Body(...),
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """新建自动化。"""
+    instance = await bot_service.get_instance(db, user=user, instance_id=instance_id, for_manage=True)
+    automation = await bot_service.create_automation(db, user=user, instance=instance, payload=payload)
+    return bot_service.serialize_automation(automation)
+
+
+@bot_router.patch("/{instance_id}/automations/{automation_id}")
+async def patch_automation(
+    instance_id: str,
+    automation_id: str,
+    payload: dict = Body(...),
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """修改、暂停与恢复自动化。"""
+    instance = await bot_service.get_instance(db, user=user, instance_id=instance_id, for_manage=True)
+    automation = await BotRepository(db).get_automation(automation_id)
+    if automation is None or str(automation.instance_id) != str(instance.id):
+        raise BotError("bot_automation_invalid", "自动化不存在")
+    automation = await bot_service.update_automation(
+        db, user=user, instance=instance, automation=automation, payload=payload
+    )
+    return bot_service.serialize_automation(automation)
+
+
+@bot_router.delete("/{instance_id}/automations/{automation_id}")
+async def delete_automation(
+    instance_id: str,
+    automation_id: str,
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """删除自动化。"""
+    instance = await bot_service.get_instance(db, user=user, instance_id=instance_id, for_manage=True)
+    automation = await BotRepository(db).get_automation(automation_id)
+    if automation is None or str(automation.instance_id) != str(instance.id):
+        raise BotError("bot_automation_invalid", "自动化不存在")
+    await bot_service.delete_automation(db, user=user, instance=instance, automation=automation)
+    return {"deleted": True}
+
+
+@bot_router.post("/{instance_id}/automations/{automation_id}/run-now")
+async def run_automation_now(
+    instance_id: str,
+    automation_id: str,
+    payload: dict = Body(...),
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """立即运行一次自动化。"""
+    instance = await bot_service.get_instance(db, user=user, instance_id=instance_id, for_manage=True)
+    automation = await BotRepository(db).get_automation(automation_id)
+    if automation is None or str(automation.instance_id) != str(instance.id):
+        raise BotError("bot_automation_invalid", "自动化不存在")
+    item = await bot_service.run_automation_now(
+        db,
+        user=user,
+        instance=instance,
+        automation=automation,
+        request_id=str(payload.get("request_id") or ""),
+    )
+    return bot_service.serialize_item(item)
+
+
+@bot_router.get("/{instance_id}/memory")
+async def get_memory(
+    instance_id: str,
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """记忆正文与修订列表。"""
+    _require_enabled()
+    instance = await bot_service.get_instance(db, user=user, instance_id=instance_id)
+    return await bot_memory_service.read_memory(db, instance=instance, user=user)
+
+
+@bot_router.get("/{instance_id}/memory/revisions/{revision}")
+async def get_memory_revision(
+    instance_id: str,
+    revision: int,
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """读取指定版本的记忆正文（owner 与管理员）。"""
+    _require_enabled()
+    instance = await bot_service.get_instance(db, user=user, instance_id=instance_id)
+    return await bot_memory_service.read_memory_revision(db, instance=instance, user=user, revision=revision)
+
+
+@bot_router.put("/{instance_id}/memory")
+async def put_memory(
+    instance_id: str,
+    payload: dict = Body(...),
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """写入记忆新修订（owner 与管理员）。"""
+    _require_enabled()
+    instance = await bot_service.get_instance(db, user=user, instance_id=instance_id, for_manage=True)
+    return await bot_memory_service.write_memory(
+        db,
+        instance=instance,
+        user=user,
+        content=str(payload.get("content") or ""),
+        request_id=str(payload.get("request_id") or ""),
+    )
+
+
+@bot_router.post("/{instance_id}/memory/restore")
+async def restore_memory(
+    instance_id: str,
+    payload: dict = Body(...),
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """撤销到指定修订。"""
+    _require_enabled()
+    instance = await bot_service.get_instance(db, user=user, instance_id=instance_id, for_manage=True)
+    return await bot_memory_service.restore_memory(
+        db,
+        instance=instance,
+        user=user,
+        revision=int(payload.get("revision") or 0),
+        request_id=str(payload.get("request_id") or ""),
+    )
+
+
+@bot_router.post("/{instance_id}/memory/review")
+async def review_memory(
+    instance_id: str,
+    payload: dict = Body(...),
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """确认审阅一次夜间整理修订。"""
+    _require_enabled()
+    instance = await bot_service.get_instance(db, user=user, instance_id=instance_id, for_manage=True)
+    return await bot_memory_service.acknowledge_memory_review(
+        db,
+        instance=instance,
+        user=user,
+        revision=int(payload.get("revision") or 0),
+        request_id=str(payload.get("request_id") or ""),
+    )
+
+
+def bots_feature_enabled() -> bool:
+    """供路由注册与健康检查读取总开关。"""
+    return bots_enabled()

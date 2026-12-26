@@ -45,7 +45,10 @@ import AskUserQuestionTool from './tools/AskUserQuestionTool.vue'
 import ExecuteTool from './tools/ExecuteTool.vue'
 import OcrParseFileTool from './tools/OcrParseFileTool.vue'
 import RememberMemoryTool from './tools/RememberMemoryTool.vue'
+import BotDraftTool from './tools/BotDraftTool.vue'
+import BotStartTool from './tools/BotStartTool.vue'
 import { getToolCallId, isHiddenToolCall } from './toolRegistry'
+import { isHistoricalBotDraftToolCall } from '@/utils/botDraftHistory'
 
 const props = defineProps({
   toolCall: {
@@ -66,6 +69,8 @@ const toolId = computed(() => getToolCallId(props.toolCall))
 
 const TOOL_RENDERERS = {
   ask_user_question: AskUserQuestionTool,
+  bot_draft: BotDraftTool,
+  bot_start: BotStartTool,
   bash: ExecuteTool,
   calculator: CalculatorTool,
   cmd: ExecuteTool,
@@ -104,8 +109,11 @@ const TOOL_RENDERERS = {
   write_todos: TodoListTool
 }
 
-const currentRenderer = computed(() => TOOL_RENDERERS[toolId.value] || null)
-const isHidden = computed(() => isHiddenToolCall(props.toolCall))
+const historicalDraft = computed(
+  () => toolId.value === 'bot_draft' && isHistoricalBotDraftToolCall(props.toolCall)
+)
+const currentRenderer = computed(() => (historicalDraft.value ? null : TOOL_RENDERERS[toolId.value] || null))
+const isHidden = computed(() => historicalDraft.value || isHiddenToolCall(props.toolCall))
 
 const toolRendererRef = ref(null)
 const refreshGraph = () => {

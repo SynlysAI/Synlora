@@ -1,0 +1,184 @@
+import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from './base'
+
+const requestId = (prefix) => {
+  const suffix =
+    globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(16).slice(2)}`
+  return `${prefix}-${suffix}`
+}
+
+const queryString = (params = {}) => {
+  const query = new URLSearchParams()
+  Object.entries(params).forEach(([key, value]) => {
+    if (value !== undefined && value !== null && value !== '') query.set(key, String(value))
+  })
+  const text = query.toString()
+  return text ? `?${text}` : ''
+}
+
+export const botApi = {
+  /** 列出当前用户可问的常驻 Bot 实例。 */
+  listInstances: (params = {}) =>
+    apiGet(`/api/bots${queryString({ limit: 100, plane_workspace_id: params.plane_workspace_id, cursor: params.cursor })}`),
+
+  createInstance: (payload) =>
+    apiPost('/api/bots', { request_id: requestId('bot-create'), ...payload }),
+
+  getInstance: (instanceId) => apiGet(`/api/bots/${encodeURIComponent(instanceId)}`),
+
+  updateInstance: (instanceId, payload) =>
+    apiPatch(`/api/bots/${encodeURIComponent(instanceId)}`, {
+      request_id: requestId('bot-update'),
+      ...payload
+    }),
+
+  /** 模板库：目录里发布 Bot 声明的主智能体。 */
+  listTemplates: () => apiGet('/api/bots/templates'),
+
+  /** 内置头像目录与分类。 */
+  listAvatars: () => apiGet('/api/bots/avatars'),
+
+  uploadAvatar: (file) => {
+    const formData = new FormData()
+    formData.append('file', file)
+    return apiPost('/api/bots/avatar', formData)
+  },
+
+  listTeamOptions: () => apiGet('/api/bots/team-options'),
+
+  createDraft: (payload) => apiPost('/api/bots/drafts', payload),
+
+  getDraft: (draftId) => apiGet(`/api/bots/drafts/${encodeURIComponent(draftId)}`),
+
+  applyDraft: (draftId, payload) =>
+    apiPost(`/api/bots/drafts/${encodeURIComponent(draftId)}/apply`, {
+      request_id: requestId('bot-apply'),
+      ...payload
+    }),
+
+  getDefinition: (instanceId) => apiGet(`/api/bots/${encodeURIComponent(instanceId)}/definition`),
+
+  updateDefinition: (instanceId, payload) =>
+    apiPatch(`/api/bots/${encodeURIComponent(instanceId)}/definition`, {
+      request_id: requestId('bot-definition'),
+      ...payload
+    }),
+
+  /** 读取一个实例的事项。 */
+  listItems: (instanceId, params = {}) =>
+    apiGet(
+      `/api/bots/${encodeURIComponent(instanceId)}/items${queryString({
+        limit: params.limit || 100,
+        status: params.status,
+        cursor: params.cursor
+      })}`
+    ),
+
+  getItem: (itemId) => apiGet(`/api/bots/items/${encodeURIComponent(itemId)}`),
+
+  itemEvents: (itemId, params = {}) =>
+    apiGet(
+      `/api/bots/items/${encodeURIComponent(itemId)}/events${queryString({
+        limit: params.limit || 200,
+        tail: params.tail === false ? 'false' : 'true',
+        after_seq: params.after_seq
+      })}`
+    ),
+
+  dispatch: (instanceId, intent, params = null) =>
+    apiPost(`/api/bots/${encodeURIComponent(instanceId)}/dispatch`, {
+      request_id: requestId('bot'),
+      intent,
+      ...(params ? { params } : {})
+    }),
+
+  answer: (itemId, payload) =>
+    apiPost(`/api/bots/items/${encodeURIComponent(itemId)}/answer`, {
+      request_id: requestId('bot-answer'),
+      payload
+    }),
+
+  acceptItem: (itemId) =>
+    apiPost(`/api/bots/items/${encodeURIComponent(itemId)}/accept`, {
+      request_id: requestId('bot-accept')
+    }),
+
+  closeItem: (itemId, reason = 'cancelled') =>
+    apiPost(`/api/bots/items/${encodeURIComponent(itemId)}/close`, {
+      request_id: requestId('bot-close'),
+      reason
+    }),
+
+  rerun: (itemId, intent) =>
+    apiPost(`/api/bots/items/${encodeURIComponent(itemId)}/rerun`, {
+      request_id: requestId('bot-rerun'),
+      ...(intent ? { intent } : {})
+    }),
+
+  listAutomations: (instanceId) =>
+    apiGet(`/api/bots/${encodeURIComponent(instanceId)}/automations`),
+
+  createAutomation: (instanceId, payload) =>
+    apiPost(`/api/bots/${encodeURIComponent(instanceId)}/automations`, {
+      request_id: requestId('bot-automation'),
+      ...payload
+    }),
+
+  updateAutomation: (instanceId, automationId, payload) =>
+    apiPatch(
+      `/api/bots/${encodeURIComponent(instanceId)}/automations/${encodeURIComponent(automationId)}`,
+      { request_id: requestId('bot-automation-update'), ...payload }
+    ),
+
+  deleteAutomation: (instanceId, automationId) =>
+    apiDelete(
+      `/api/bots/${encodeURIComponent(instanceId)}/automations/${encodeURIComponent(automationId)}`
+    ),
+
+  runAutomationNow: (instanceId, automationId) =>
+    apiPost(
+      `/api/bots/${encodeURIComponent(instanceId)}/automations/${encodeURIComponent(automationId)}/run-now`,
+      { request_id: requestId('bot-automation-run') }
+    ),
+
+  getMemory: (instanceId) => apiGet(`/api/bots/${encodeURIComponent(instanceId)}/memory`),
+
+  getMemoryRevision: (instanceId, revision) =>
+    apiGet(`/api/bots/${encodeURIComponent(instanceId)}/memory/revisions/${revision}`),
+
+  saveMemory: (instanceId, content) =>
+    apiPut(`/api/bots/${encodeURIComponent(instanceId)}/memory`, {
+      request_id: requestId('bot-memory'),
+      content
+    }),
+
+  restoreMemory: (instanceId, revision) =>
+    apiPost(`/api/bots/${encodeURIComponent(instanceId)}/memory/restore`, {
+      request_id: requestId('bot-memory-restore'),
+      revision
+    }),
+
+  reviewMemory: (instanceId, revision) =>
+    apiPost(`/api/bots/${encodeURIComponent(instanceId)}/memory/review`, {
+      request_id: requestId('bot-memory-review'),
+      revision
+    }),
+
+  listRuns: (instanceId, params = {}) =>
+    apiGet(
+      `/api/bots/runs${queryString({
+        instance_id: instanceId,
+        status: params.status,
+        limit: params.limit || 50,
+        cursor: params.cursor
+      })}`
+    ),
+
+  getRun: (runId) => apiGet(`/api/bots/runs/${encodeURIComponent(runId)}`),
+
+  runEvents: (runId) => apiGet(`/api/bots/runs/${encodeURIComponent(runId)}/events`),
+
+  cancelRun: (runId) =>
+    apiPost(`/api/bots/runs/${encodeURIComponent(runId)}/cancel`, {
+      request_id: requestId('bot-run-cancel')
+    })
+}

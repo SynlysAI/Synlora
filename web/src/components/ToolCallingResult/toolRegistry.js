@@ -23,6 +23,11 @@ import {
 
 export const TOOL_ICON_MAP = {
   ask_user_question: HelpCircle,
+  bot_await: Bot,
+  bot_cancel: Bot,
+  bot_draft: Bot,
+  bot_start: Bot,
+  bot_status: Bot,
   bash: SquareTerminal,
   calculator: Calculator,
   cmd: SquareTerminal,
@@ -130,7 +135,12 @@ export const TOOL_NAME_MAP = {
   mysql_list_tables: '列出数据库表',
   mysql_describe_table: '查看表结构',
   mysql_query: '执行SQL查询',
-  ask_user_question: '向用户提问'
+  ask_user_question: '向用户提问',
+  bot_await: '等待 Bot 运行',
+  bot_cancel: '取消 Bot 运行',
+  bot_draft: '生成 Bot 草稿',
+  bot_start: '派发常驻 Bot',
+  bot_status: '查询 Bot 状态'
 }
 
 // Keep intentionally hidden tool calls centralized so group summaries and renderers stay consistent.

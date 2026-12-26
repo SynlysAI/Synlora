@@ -124,6 +124,10 @@ async def test_missing_binding_returns_404(monkeypatch):
         await service.get_research_space_tree(object(), user=SimpleNamespace(id=1, uid="u1"))
     assert exc.value.status_code == 404
     assert exc.value.code == "plane_binding_missing"
+    # 引导指向真正能解决绑定的操作，而不是误导性的「使用 OpenEVA 账号登录」。
+    assert "个人设置" in exc.value.message
+    assert "访问令牌" in exc.value.message
+    assert "OpenEVA 账号登录" not in exc.value.message
 
 
 @pytest.mark.asyncio

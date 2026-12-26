@@ -375,6 +375,9 @@ async def confirm_tmp_thread_attachments_view(
 
     conv_repo = ConversationRepository(db)
     conversation = await _require_user_conversation(conv_repo, thread_id, str(current_uid))
+    from yuxi.services.conversation_service import ensure_conversation_writable
+
+    ensure_conversation_writable(conversation)
     from yuxi.services.workdir_service import resolve_authorized_conversation_workdir
 
     binding = await resolve_authorized_conversation_workdir(

@@ -6,7 +6,7 @@ Synlora is a self-hostable agent workbench for research teams. It brings the res
 
 [SynlysAI](https://synlysai.xmuzc.com/) · [AI4MS Portal](https://ai4ms.xmuzc.com/) · [Quick start](docs/intro/quick-start.md) · [Docs](docs/intro/project-overview.md) · [GitHub](https://github.com/SynlysAI/Synlora) · [中文](README.md)
 
-[![Version](https://img.shields.io/badge/version-0.21.0.dev6-1f6feb.svg)](backend/package/pyproject.toml)
+[![Version](https://img.shields.io/badge/version-0.24.0.dev2-1f6feb.svg)](backend/package/pyproject.toml)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Docker](https://img.shields.io/badge/Docker-2496ED?style=flat&logo=docker&logoColor=ffffff)](docker-compose.yml)
 
@@ -158,7 +158,8 @@ Plane never hardcodes an agent. Synlora's `GET /api/agent` returns a manifest an
 - **Chat entry `chat`**: Type `@` in the Agent Dock input to search and switch agents. Each agent owns one conversation and one input draft. Synlora creates and runs the conversation; Plane only records the selected agent and re-verifies it before creating the session and sending each message.
 - **Schedule entry `schedule`**: Plane workspace administrators can set a cadence and parameters in Agent Dock for agents that publish a schedule entry, and Plane schedules them under the creator's own permissions. Synlora checks that the agent still publishes the entry at three points (session creation, run submission, worker execution) and refuses otherwise.
 - **Scheduled runs load read-only tools only**: Sessions Plane creates with `surface=schedule` register no local tools (command execution, file read/write, delivery, memory, todos, questions) and only load Plane's unified MCP read-only tools. The same agent in a chat entry still runs with the interactive assembly.
-- **Built-in automation presets**: `plane-alert-judge` (research chain alert judgment) and `plane-topic-patrol` (topic patrol) are code-owned presets that declare the `research_alert.action_match` and `research.topic_patrol` roles. Custom agents cannot claim built-in roles. Judgment output is a `plane-agent-result.v1` envelope and task input is a `plane-agent-task.v1` envelope.
+- **Built-in automation presets**: `plane-alert-judge` (research chain alert judgment), `plane-topic-patrol` (topic patrol), and `plane-experiment-watch` (experiment progress) are code-owned presets that declare the `research_alert.action_match`, `research.topic_patrol`, and `research.experiment_watch` roles. Custom agents cannot claim built-in roles. Judgment output is a `plane-agent-result.v1` envelope and task input is a `plane-agent-task.v1` envelope.
+- **Notification and escalation**: every Bot instance can carry a `notification` block (recipients, escalation, channels, limits) with defaults from the Bot declaration and per-instance overrides. v1 delivers inbox notifications only; email and webhook fields are reserved.
 - **Custom schedule manifests**: Synlora platform administrators (`superadmin`) can publish `schedule` for a custom agent that satisfies the unattended constraint (a `ChatbotAgent` main agent with tools, skills, preloaded skills, sub-agents, MCP, and knowledge bases empty); other managers get 422 on save. The directory hides the schedule entry when the configuration no longer satisfies the constraint, and submission and execution re-check it.
 - **Background authorization by role**: Plane's system automation sessions require the actual agent to be a trusted preset that declares the matching role and still satisfies the unattended constraint. Cross-workspace grants, same-name custom records, and reconfigured presets are rejected.
 

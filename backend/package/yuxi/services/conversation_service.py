@@ -6,9 +6,13 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from yuxi.models.utils import parse_assistant_message_body
-from yuxi.repositories.agent_repository import AgentRepository
+from yuxi.repositories.agent_repository import DEFAULT_AGENT_SLUG, AgentRepository
 from yuxi.repositories.agent_run_repository import AgentRunRepository
-from yuxi.repositories.conversation_repository import INVOCATION_CONVERSATION_SOURCES, ConversationRepository
+from yuxi.repositories.conversation_repository import (
+    AGENT_CHAT_ACTIVE_METADATA_KEY,
+    INVOCATION_CONVERSATION_SOURCES,
+    ConversationRepository,
+)
 from yuxi.repositories.project_repository import ProjectRepository
 from yuxi.services.attachment_service import serialize_attachment
 from yuxi.services.input_message_service import extract_image_contents
@@ -40,6 +44,31 @@ async def require_user_conversation(conv_repo: ConversationRepository, thread_id
     conversation = await conv_repo.get_conversation_by_thread_id(thread_id)
     if not conversation or conversation.uid != str(uid) or conversation.status == "deleted":
         raise HTTPException(status_code=404, detail="对话线程不存在")
+    return conversation
+
+
+def is_conversation_archived(conversation) -> bool:
+    """判断线程是否属于 M3 前创建、缺少活跃标记的旧智能体会话。"""
+    if str(conversation.agent_id) == DEFAULT_AGENT_SLUG:
+        return False
+    metadata = getattr(conversation, "extra_metadata", None)
+    return not (isinstance(metadata, dict) and metadata.get(AGENT_CHAT_ACTIVE_METADATA_KEY) is True)
+
+
+def ensure_conversation_writable(conversation) -> None:
+    """旧智能体会话只允许回放，任何继续运行或修改都返回 409。"""
+    if is_conversation_archived(conversation):
+        raise HTTPException(status_code=409, detail="旧智能体会话已归档，只读")
+
+
+async def require_writable_conversation(
+    conv_repo: ConversationRepository,
+    thread_id: str,
+    uid: str,
+):
+    """读取当前用户线程；M3 前创建的旧智能体线程一律按只读归档拒绝。"""
+    conversation = await require_user_conversation(conv_repo, thread_id, uid)
+    ensure_conversation_writable(conversation)
     return conversation
 
 
@@ -291,6 +320,8 @@ async def search_threads_view(
                 "thread_id": conv.thread_id,
                 "uid": conv.uid,
                 "agent_id": conv.agent_id,
+                "read_only": is_conversation_archived(conv),
+                "archived": is_conversation_archived(conv),
                 "title": conv.title,
                 "is_pinned": bool(conv.is_pinned),
                 "created_at": format_utc_datetime(conv.created_at),
@@ -331,7 +362,9 @@ async def update_thread_view(
     current_uid: str,
 ) -> dict:
     conv_repo = ConversationRepository(db)
-    await require_user_conversation(conv_repo, thread_id, str(current_uid))
+    conversation = await require_user_conversation(conv_repo, thread_id, str(current_uid))
+    if tool_approval_mode is not None:
+        ensure_conversation_writable(conversation)
     metadata = {"tool_approval_mode": tool_approval_mode} if tool_approval_mode is not None else None
     updated_conv = await conv_repo.update_conversation(
         thread_id,
@@ -529,6 +562,8 @@ async def _serialize_thread(
         "id": conversation.thread_id,
         "uid": conversation.uid,
         "agent_id": conversation.agent_id,
+        "read_only": is_conversation_archived(conversation),
+        "archived": is_conversation_archived(conversation),
         "title": conversation.title,
         "is_pinned": bool(conversation.is_pinned),
         "project_id": conversation.project_id,

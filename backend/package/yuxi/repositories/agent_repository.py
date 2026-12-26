@@ -9,6 +9,14 @@ from typing import Any, Literal
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from yuxi.agents.bot_manifest import (
+    BUILTIN_ROLE_PREFIXES,
+    BotDeclaration,
+    BotDeclarationError,
+    derive_v1_manifest,
+    parse_bot_declaration,
+    publish_declaration,
+)
 from yuxi.agents.context import BaseContext, validate_resource_selection
 from yuxi.agents.manifest import AgentManifest, AgentManifestError, parse_agent_manifest, validate_headless_agent
 from yuxi.agents.presets import AgentPreset, get_agent_preset
@@ -31,20 +39,6 @@ DEFAULT_SHARE_CONFIG = {
 
 ADMIN_ROLES = {"admin", "superadmin"}
 
-# 智能体市场状态随 config_json.market 持久化；只有 approve 能进入 published。
-MARKET_STATUSES = ("private", "pending", "published", "rejected")
-MARKET_CATEGORIES = ("research", "writing", "data", "experiment", "general")
-MARKET_PRIVATE = "private"
-MARKET_PENDING = "pending"
-MARKET_PUBLISHED = "published"
-MARKET_REJECTED = "rejected"
-MARKET_CATEGORY_LABELS = {
-    "research": "研究",
-    "writing": "写作",
-    "data": "数据",
-    "experiment": "实验",
-    "general": "通用",
-}
 READONLY_BASE_TOOLS = ("ls", "read_file", "glob", "grep")
 SENSITIVE_BASE_TOOLS = ("write_file", "edit_file", "execute")
 
@@ -98,6 +92,106 @@ def trusted_preset_manifest(agent: Agent) -> AgentManifest | None:
     return preset.manifest
 
 
+def trusted_preset_bot(agent: Agent) -> BotDeclaration | None:
+    """返回由代码拥有、且记录仍未被改配的预置 Bot 声明。"""
+    preset = get_agent_preset(agent.slug)
+    if (
+        preset is None
+        or preset.bot is None
+        or agent.created_by is not None
+        or agent.backend_id != preset.backend_id
+        or agent.is_subagent
+    ):
+        return None
+    return preset.bot
+
+
+def declared_bot(agent: Agent) -> BotDeclaration | None:
+    """返回当前记录声明的 Bot：预置取代码，自建取 ``config_json.bot``。
+
+    Args:
+        agent: 目录中的一条智能体记录。
+
+    Returns:
+        已解析的声明；没有声明、子智能体或声明不合法时为 None。
+    """
+    from yuxi.services.bot_config import bots_enabled
+
+    if not bots_enabled():
+        # 总开关关闭：不下发 bot，也不由 bot 派生 v1 清单，旧行为保持不变。
+        return None
+    preset_bot = trusted_preset_bot(agent)
+    if preset_bot is not None:
+        return preset_bot
+    if agent.is_subagent:
+        return None
+    raw = (agent.config_json or {}).get("bot")
+    if raw is None:
+        return None
+    try:
+        return parse_bot_declaration(raw)
+    except BotDeclarationError:
+        _warn_once(agent.slug, f"已忽略无法解析的 Bot 声明：{agent.slug}")
+        return None
+
+
+def bot_headless_compliant(agent: Agent) -> bool:
+    """当前配置是否满足无人值守约束（主智能体后端与零自带能力）。"""
+    try:
+        validate_headless_agent(backend_id=agent.backend_id, context=(agent.config_json or {}).get("context") or {})
+    except AgentManifestError:
+        return False
+    return True
+
+
+def published_bot(agent: Agent) -> tuple[dict[str, Any] | None, str | None]:
+    """目录发布的 Bot 声明与 ``automation_state``。
+
+    Args:
+        agent: 目录中的一条智能体记录。
+
+    Returns:
+        ``(声明, automation_state)``；不作为 Bot 发布时为 ``(None, None)``。
+    """
+    declaration = declared_bot(agent)
+    if declaration is None:
+        return None, None
+    is_preset = trusted_preset_bot(agent) is not None
+    published, state = publish_declaration(
+        declaration,
+        is_preset=is_preset,
+        compliant=bot_headless_compliant(agent),
+    )
+    if not published.get("surfaces"):
+        return None, None
+    return published, state
+
+
+def is_published_template(agent: Agent, published: dict[str, Any] | None = None) -> bool:
+    """模板库只发布显式模板，不把已安装副本再次当成基座。"""
+    if agent.is_subagent:
+        return False
+    config = agent.config_json if isinstance(agent.config_json, dict) else {}
+    if config.get("installed_from"):
+        return False
+    published = published if published is not None else published_bot(agent)[0]
+    return bool(published and (published.get("template") or {}).get("is_template") is True)
+
+
+def validate_bot_unattended(agent: Agent) -> None:
+    """Bot 无值守运行前复查：声明仍提供自动化入口、已获批准且配置满足无人值守约束。
+
+    Raises:
+        BotDeclarationError: 声明缺失、入口已撤、尚未批准或配置不再合规。
+    """
+    declaration = declared_bot(agent)
+    if declaration is None or "automation" not in declaration.surfaces:
+        raise BotDeclarationError("该智能体当前不提供无值守入口")
+    if not (trusted_preset_bot(agent) is not None or declaration.unattended_approved):
+        raise BotDeclarationError("自建 Bot 的无值守运行尚未获平台管理员批准")
+    validate_headless_agent(backend_id=agent.backend_id, context=(agent.config_json or {}).get("context") or {})
+
+
 def validate_unattended_agent(agent: Agent) -> None:
     """发布了后台任务的智能体在每次提交和执行前仍须满足无人值守约束。
 
@@ -144,34 +238,9 @@ def agent_origin(agent: Agent) -> Literal["preset", "custom"]:
     return "custom"
 
 
-def market_state(agent: Agent) -> dict:
-    """读取智能体的市场状态；缺省或不可解析时视为未上架。
-
-    Args:
-        agent: 目录中的一条智能体记录。
-
-    Returns:
-        只含 ``status`` 与 ``category`` 两个经过校验的键。
-    """
-    config = (getattr(agent, "config_json", None) or {}).get("market")
-    if not isinstance(config, dict):
-        return {"status": MARKET_PRIVATE, "category": "general"}
-    status = config.get("status") if config.get("status") in MARKET_STATUSES else MARKET_PRIVATE
-    category = config.get("category") if config.get("category") in MARKET_CATEGORIES else "general"
-    return {"status": status, "category": category}
-
-
-def market_is_published(agent: Agent) -> bool:
-    """上架必须同时满足市场状态为 published 且共享范围为全局。"""
-    if market_state(agent)["status"] != MARKET_PUBLISHED:
-        return False
-    share = normalize_permission_config(getattr(agent, "share_config", None))
-    return (share.get("read_scope") or {}).get("access_level") == "global"
-
-
 # config_json 顶层允许的键：Context 配置、清单、市场状态、安装来源。其余顶层键一律拒绝，
 # 否则 ``installed_from`` 这类内部标记可以被普通用户通过 PUT 伪造。
-CONFIG_JSON_TOP_LEVEL_KEYS = frozenset({"context", "manifest", "market", "installed_from"})
+CONFIG_JSON_TOP_LEVEL_KEYS = frozenset({"context", "manifest", "bot", "market", "installed_from"})
 
 
 def _reject_unknown_top_level_keys(config: dict, *, existing: dict | None) -> None:
@@ -185,52 +254,16 @@ def _reject_unknown_top_level_keys(config: dict, *, existing: dict | None) -> No
             raise ValueError("installed_from 只能由安装写入")
 
 
-def _save_market(
-    config: dict,
-    *,
-    existing: dict | None,
-    actor_role: str | None,
-    share_config: dict | None = None,
-) -> None:
-    """在持久化前收口 ``config_json.market``：状态只能由审核接口推进，键不能被删，上架后共享范围不能收回。
-
-    Args:
-        config: 合并后的 ``config_json``，就地修改。
-        existing: 修改前的 ``config_json``；新建时为 None。
-        actor_role: 保存者角色；管理员可以改状态（审核接口之外的兜底）。
-        share_config: 本次请求同时提交的共享范围；用于校验上架与共享范围的一致性。
-    """
-    patch = config.get("market")
-    previous = (existing or {}).get("market") if isinstance(existing, dict) else None
-    previous = previous if isinstance(previous, dict) else {}
-    if patch is None:
-        # 不许通过删键绕过状态机：已有的市场状态原样保留，没有就什么都不写。
-        if previous:
-            config["market"] = previous
-        else:
-            config.pop("market", None)
-        return
-    if not isinstance(patch, dict):
-        raise ValueError("market 必须是对象")
-    allowed_status = previous.get("status") if previous.get("status") in MARKET_STATUSES else MARKET_PRIVATE
-    status = patch.get("status", allowed_status)
-    if actor_role not in ADMIN_ROLES and status != allowed_status:
-        raise ValueError("普通用户不能直接修改上架状态，请使用申请上架")
-    if status not in MARKET_STATUSES:
-        raise ValueError("未知的上架状态")
-    category = patch.get("category", previous.get("category", "general"))
-    if category not in MARKET_CATEGORIES:
-        raise ValueError("未知的分类")
-    saved = {key: value for key, value in previous.items() if key in ("submitted_at", "reviewed_by", "reviewed_at")}
-    if "rejection_reason" in previous and status == MARKET_REJECTED:
-        saved["rejection_reason"] = previous["rejection_reason"]
-    saved.update({"status": status, "category": category})
-    config["market"] = saved
-    # 已上架的智能体必须保持全局可见：owner 把共享范围收回会让市场条目凭空消失。
-    if status == MARKET_PUBLISHED and share_config is not None:
-        scope = normalize_permission_config(share_config).get("read_scope") or {}
-        if scope.get("access_level") != "global":
-            raise ValueError("已上架的智能体必须保持全局共享；下架请让管理员退回")
+def _preserve_retired_market(config: dict, *, existing: dict | None) -> None:
+    """市场退场后不再写入或解释该键；已有历史原样保留，禁止通过普通保存改写。"""
+    existing_market = (existing or {}).get("market") if isinstance(existing, dict) else None
+    requested_market = config.get("market")
+    if "market" in config and requested_market != existing_market:
+        raise ValueError("智能体市场已下线，config_json.market 不再接受修改")
+    if existing_market is not None:
+        config["market"] = copy.deepcopy(existing_market)
+    else:
+        config.pop("market", None)
 
 
 def _shipped_manifest(slug: str) -> AgentManifest | None:
@@ -368,6 +401,16 @@ class AgentRepository:
             return agents
         return [agent for agent in agents if user_can_access_agent(user, agent)]
 
+    async def list_main_for_bot_backfill(self, *, limit: int | None = None, lock: bool = False) -> list[Agent]:
+        """列出待回填 Bot 声明的主智能体；apply 模式逐行加锁避免覆盖并发编辑。"""
+        statement = select(Agent).where(Agent.is_subagent.is_(False)).order_by(Agent.id.asc())
+        if lock:
+            statement = statement.with_for_update()
+        if limit is not None:
+            statement = statement.limit(max(1, int(limit)))
+        result = await self.db.execute(statement)
+        return list(result.scalars().all())
+
     async def get_by_slug(self, slug: str) -> Agent | None:
         result = await self.db.execute(select(Agent).where(Agent.slug == slug))
         return result.scalar_one_or_none()
@@ -448,6 +491,7 @@ class AgentRepository:
         created_by: str | None = None,
         creator: User | None = None,
         installed_from: str | None = None,
+        commit: bool = True,
     ) -> Agent:
         resolved_is_subagent = resolve_agent_is_subagent(backend_id, is_subagent)
         if resolved_is_subagent and is_default:
@@ -488,10 +532,17 @@ class AgentRepository:
                 actor_role=getattr(creator, "role", None),
                 backend_id=backend_id,
             )
+        if "bot" in patch:
+            _save_bot_declaration(
+                config,
+                slug=agent_slug,
+                is_subagent=resolved_is_subagent,
+                actor_role=getattr(creator, "role", None),
+                backend_id=backend_id,
+                existing=None,
+            )
         _reject_unknown_top_level_keys(config, existing=None)
-        _save_market(
-            config, existing=None, actor_role=getattr(creator, "role", None), share_config=normalized_share_config
-        )
+        _preserve_retired_market(config, existing=None)
         if installed_from:
             # 只有安装路径能写入来源；普通创建请求里带了会被上面的白名单拒绝。
             config["installed_from"] = installed_from
@@ -512,6 +563,9 @@ class AgentRepository:
             updated_at=utc_now_naive(),
         )
         self.db.add(agent)
+        if not commit:
+            await self.db.flush()
+            return agent
         await self.db.commit()
         await self.db.refresh(agent)
         if is_default:
@@ -532,6 +586,7 @@ class AgentRepository:
         is_subagent: bool | None = None,
         updated_by: str | None = None,
         updater: User | None = None,
+        commit: bool = True,
     ) -> Agent:
         if is_subagent is not None:
             agent.is_subagent = resolve_agent_is_subagent(agent.backend_id, is_subagent)
@@ -564,8 +619,17 @@ class AgentRepository:
                     actor_role=getattr(updater, "role", None),
                     backend_id=agent.backend_id,
                 )
+            if "bot" in config_json:
+                _save_bot_declaration(
+                    config,
+                    slug=agent.slug,
+                    is_subagent=agent.is_subagent,
+                    actor_role=getattr(updater, "role", None),
+                    backend_id=agent.backend_id,
+                    existing=row[0],
+                )
             _reject_unknown_top_level_keys(config, existing=row[0])
-            _save_market(config, existing=row[0], actor_role=getattr(updater, "role", None), share_config=share_config)
+            _preserve_retired_market(config, existing=row[0])
             preset_manifest = trusted_preset_manifest(agent)
             if preset_manifest and "schedule" in preset_manifest.surfaces and "context" in config_json:
                 validate_headless_agent(backend_id=agent.backend_id, context=config["context"])
@@ -582,8 +646,11 @@ class AgentRepository:
 
         agent.updated_by = updated_by
         agent.updated_at = utc_now_naive()
-        await self.db.commit()
-        await self.db.refresh(agent)
+        if commit:
+            await self.db.commit()
+            await self.db.refresh(agent)
+        else:
+            await self.db.flush()
         return agent
 
     async def delete(self, *, agent: Agent) -> None:
@@ -601,7 +668,26 @@ class AgentRepository:
         data = agent.to_dict()
         manifest = _public_manifest(agent)
         data["manifest"] = manifest.model_dump(mode="json", by_alias=True, exclude_none=True)
-        data["config_json"] = {key: value for key, value in data["config_json"].items() if key != "manifest"}
+        bot, automation_state = published_bot(agent)
+        if bot is not None:
+            data["bot"] = bot
+            data["automation_state"] = automation_state
+        raw_bot = (agent.config_json or {}).get("bot")
+        data["config_json"] = {
+            key: value for key, value in data["config_json"].items() if key not in {"manifest", "bot", "market"}
+        }
+        installed_from = (agent.config_json or {}).get("installed_from")
+        if isinstance(installed_from, str) and installed_from:
+            data["installed_from"] = installed_from
+        data["bot_editable"] = (
+            not agent.is_subagent
+            and agent_origin(agent) == "custom"
+            and _shipped_manifest(agent.slug) is None
+            and user_can_manage_agent(user, agent)
+        )
+        if data["bot_editable"] and isinstance(raw_bot, dict):
+            # 原始声明（含批准标记）只给管理者；目录里的 bot 是发布后的形态。
+            data["bot_declaration"] = raw_bot
         # 预置（含没有清单的预置）的入口由代码拥有；只有自建主智能体的清单对管理者可编辑。
         data["manifest_editable"] = (
             not agent.is_subagent
@@ -619,7 +705,6 @@ class AgentRepository:
         data["is_builtin"] = is_builtin
         data["permission_locked"] = is_builtin
         data["origin"] = agent_origin(agent)
-        data["market"] = market_state(agent)
         from yuxi.services.agent_capability_service import build_capability_summary
 
         data["capability_summary"] = await build_capability_summary(self.db, agent, user=user)
@@ -645,13 +730,10 @@ class AgentRepository:
         return data
 
 
-_BUILTIN_ROLE_PREFIXES = ("research_alert.", "reagent.", "research.topic_patrol")
-
-
 def _parse_custom_manifest(raw: dict, *, actor_role: str | None, backend_id: str, context: dict) -> AgentManifest:
     """自建清单：对话入口对管理者开放；后台任务只对平台管理员开放，且必须满足无人值守约束。"""
     manifest = parse_agent_manifest(raw)
-    if manifest.task is not None and any(role.startswith(_BUILTIN_ROLE_PREFIXES) for role in manifest.task.roles):
+    if manifest.task is not None and any(role.startswith(BUILTIN_ROLE_PREFIXES) for role in manifest.task.roles):
         raise AgentManifestError("自建智能体不能占用内置自动化角色")
     if "schedule" in manifest.surfaces:
         if actor_role != "superadmin":
@@ -681,8 +763,59 @@ def _save_custom_manifest(
     config["manifest"] = persisted
 
 
+def _save_bot_declaration(
+    config: dict,
+    *,
+    slug: str,
+    is_subagent: bool,
+    actor_role: str | None,
+    backend_id: str,
+    existing: dict | None,
+) -> None:
+    """在持久化前收口 ``config_json.bot``。
+
+    预置与子智能体的声明由代码拥有；自建声明不得占用内置角色，``unattended_approved``
+    只能由平台管理员变更，声明自动化入口时保存即核对无人值守约束。
+
+    Raises:
+        BotDeclarationError: 声明不合法或越权。
+    """
+    if get_agent_preset(slug) is not None or is_subagent:
+        raise BotDeclarationError("预置与子智能体的 Bot 声明不可修改")
+    if config.get("bot") is None:
+        config.pop("bot", None)
+        return
+    declaration = parse_bot_declaration(config["bot"])
+    capabilities = declaration.capabilities
+    if capabilities is not None and any(role.startswith(BUILTIN_ROLE_PREFIXES) for role in capabilities.roles):
+        raise BotDeclarationError("自建智能体不能占用内置自动化角色")
+    previous = (existing or {}).get("bot") if isinstance(existing, dict) else None
+    previous_approved = bool(previous.get("unattended_approved")) if isinstance(previous, dict) else False
+    if declaration.unattended_approved != previous_approved and actor_role != "superadmin":
+        raise BotDeclarationError("只有平台管理员可以变更无值守批准标记")
+    if "automation" in declaration.surfaces:
+        validate_headless_agent(backend_id=backend_id, context=config.get("context") or {})
+    config["bot"] = declaration.persisted()
+
+
 def _public_manifest(agent: Agent) -> AgentManifest:
     """给兼容客户端提供缺省对话声明，只公开当前有效的显式清单。"""
+    declaration = declared_bot(agent)
+    if declaration is not None:
+        # bot 优先：v1 字段由 bot 派生，冲突时不各自解释。
+        # 与 v1 清单一致的保守规则：声明自动化却不满足无人值守约束时整条不发布；
+        # 自建未批准时只发布对话入口。
+        if "automation" in declaration.surfaces and not bot_headless_compliant(agent):
+            _warn_once(agent.slug, f"已隐藏不符合无人值守约束的 Bot 声明：{agent.slug}")
+            return AgentManifest(schema="synlora-agent-manifest.v1", surfaces=[])
+        approved = trusted_preset_bot(agent) is not None or declaration.unattended_approved
+        if "automation" in declaration.surfaces and not approved:
+            _warn_once(agent.slug, f"已忽略未经平台管理员批准的 Bot 自动化入口：{agent.slug}")
+        try:
+            return parse_agent_manifest(derive_v1_manifest(declaration, automation_allowed=approved))
+        except AgentManifestError:
+            _warn_once(agent.slug, f"已忽略无法派生 v1 清单的 Bot 声明：{agent.slug}")
+            return AgentManifest(schema="synlora-agent-manifest.v1", surfaces=[])
     explicit = _shipped_manifest(agent.slug)
     if agent.is_subagent or (explicit is not None and trusted_preset_manifest(agent) is None):
         return AgentManifest(schema="synlora-agent-manifest.v1", surfaces=[])

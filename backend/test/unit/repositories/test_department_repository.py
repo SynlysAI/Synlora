@@ -70,3 +70,15 @@ async def test_delete_department_migrates_users_and_revokes_department_keys(depa
     assert persisted_key.is_enabled is False
     assert persisted_key.revoked_at is not None
     assert persisted_key.department_id is None
+
+
+async def test_department_name_options_are_sorted_and_bounded(department_session):
+    session, default_department, deleted_department, _user, _api_key = department_session
+
+    rows = await DepartmentRepository(session).list_name_options(limit=1)
+
+    expected_first = min(
+        [(default_department.id, default_department.name), (deleted_department.id, deleted_department.name)],
+        key=lambda item: (item[1], item[0]),
+    )
+    assert rows == [expected_first]

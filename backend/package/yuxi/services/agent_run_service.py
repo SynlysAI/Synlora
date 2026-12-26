@@ -35,6 +35,7 @@ from yuxi.repositories.agent_repository import AgentRepository
 from yuxi.repositories.agent_run_output_repository import AgentRunOutputRepository
 from yuxi.repositories.agent_run_repository import TERMINAL_RUN_STATUSES, AgentRunRepository
 from yuxi.repositories.conversation_repository import ConversationRepository
+from yuxi.services.conversation_service import ensure_conversation_writable
 from yuxi.services.input_message_service import (
     AgentRunInputMessage,
     build_resume_input_message,
@@ -904,6 +905,13 @@ async def request_cancel_agent_run(
 
 async def cancel_agent_run_view(*, run_id: str, current_uid: str, db: AsyncSession) -> dict:
     """HTTP 取消入口：取消父 run 时默认级联取消活跃子 run。"""
+    run_repo = AgentRunRepository(db)
+    preview = await run_repo.get_run_for_user(run_id, str(current_uid))
+    if preview is None:
+        raise HTTPException(status_code=404, detail="运行任务不存在")
+    conversation = await ConversationRepository(db).get_conversation_by_thread_id(preview.conversation_thread_id)
+    if conversation is not None:
+        ensure_conversation_writable(conversation)
     run = await request_cancel_agent_run(run_id=run_id, current_uid=current_uid, db=db, cascade_children=True)
     return {"run": run.to_dict() if run else None}
 

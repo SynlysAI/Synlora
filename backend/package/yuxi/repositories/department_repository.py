@@ -72,6 +72,14 @@ class DepartmentRepository:
             result = await session.execute(select(Department).order_by(Department.created_at.desc()))
             return list(result.scalars().all())
 
+    async def list_name_options(self, *, limit: int = 200) -> list[tuple[int, str]]:
+        """按名称返回部门候选项，只取展示所需字段。"""
+        async with self._session() as session:
+            result = await session.execute(
+                select(Department.id, Department.name).order_by(Department.name, Department.id).limit(limit)
+            )
+            return [(int(row.id), row.name or str(row.id)) for row in result.all()]
+
     async def list_with_user_count(self) -> list[dict[str, Any]]:
         """获取所有部门列表，包含用户数量"""
         async with self._session() as session:

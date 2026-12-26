@@ -15,6 +15,7 @@
       @dblclick.stop="renameChat"
       @click.middle="$emit('delete-chat', chat.id)"
     >
+      <span v-if="chat.archived || chat.read_only" class="archived-badge">已归档</span>
       <span class="conversation-title">{{ chat.title || '新的对话' }}</span>
       <span class="actions-mask"></span>
       <span
@@ -270,6 +271,16 @@ const renameChat = () => {
     outline: 2px solid var(--main-300);
     outline-offset: -2px;
   }
+}
+
+.archived-badge {
+  flex: 0 0 auto;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--gray-100);
+  color: var(--color-text-tertiary);
+  font-size: 9px;
+  line-height: 15px;
 }
 
 .conversation-title {

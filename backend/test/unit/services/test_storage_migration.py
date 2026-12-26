@@ -45,9 +45,13 @@ async def test_storage_migration_reads_legacy_schema_before_cutover(monkeypatch)
         upgrade_plane_compat_schema=lambda: _record(
             calls, f"version:business:{storage_migration.BUSINESS_SCHEMA_VERSION}"
         ),
-        upgrade_model_provider_owner_schema=lambda: _record(
-            calls, "upgrade_model_provider_owner_schema"
+        upgrade_model_provider_owner_schema=lambda: _record(calls, "upgrade_model_provider_owner_schema"),
+        upgrade_bot_ledger_schema=lambda: _record(
+            calls, f"version:business:{storage_migration.BUSINESS_SCHEMA_VERSION}"
         ),
+        upgrade_bot_notification_schema=lambda: _record(calls, "upgrade_bot_notification_schema"),
+        upgrade_bot_m5_schema=lambda: _record(calls, "upgrade_bot_m5_schema"),
+        upgrade_bot_item_outcome_schema=lambda: _record(calls, "upgrade_bot_item_outcome_schema"),
         record_schema_version=lambda domain, version: _record(calls, f"version:{domain}:{version}"),
         create_business_tables=lambda: _record(calls, "create_business_tables"),
         create_knowledge_tables=lambda: _record(calls, "create_knowledge_tables"),
@@ -269,9 +273,13 @@ async def test_supported_legacy_business_schema_is_converged_and_versioned_as_cu
         upgrade_plane_compat_schema=lambda: _record(
             calls, f"version:business:{storage_migration.BUSINESS_SCHEMA_VERSION}"
         ),
-        upgrade_model_provider_owner_schema=lambda: _record(
-            calls, "upgrade_model_provider_owner_schema"
+        upgrade_model_provider_owner_schema=lambda: _record(calls, "upgrade_model_provider_owner_schema"),
+        upgrade_bot_ledger_schema=lambda: _record(
+            calls, f"version:business:{storage_migration.BUSINESS_SCHEMA_VERSION}"
         ),
+        upgrade_bot_notification_schema=lambda: _record(calls, "upgrade_bot_notification_schema"),
+        upgrade_bot_m5_schema=lambda: _record(calls, "upgrade_bot_m5_schema"),
+        upgrade_bot_item_outcome_schema=lambda: _record(calls, "upgrade_bot_item_outcome_schema"),
         record_schema_version=lambda domain, version: _record(calls, f"version:{domain}:{version}"),
         create_business_tables=lambda: _record(calls, "create_business"),
         create_knowledge_tables=lambda: _record(calls, "create_knowledge"),
@@ -374,9 +382,13 @@ async def test_current_schema_does_not_rewrite_workdir_data(monkeypatch):
         upgrade_plane_compat_schema=lambda: _record(
             calls, f"version:business:{storage_migration.BUSINESS_SCHEMA_VERSION}"
         ),
-        upgrade_model_provider_owner_schema=lambda: _record(
-            calls, "upgrade_model_provider_owner_schema"
+        upgrade_model_provider_owner_schema=lambda: _record(calls, "upgrade_model_provider_owner_schema"),
+        upgrade_bot_ledger_schema=lambda: _record(
+            calls, f"version:business:{storage_migration.BUSINESS_SCHEMA_VERSION}"
         ),
+        upgrade_bot_notification_schema=lambda: _record(calls, "upgrade_bot_notification_schema"),
+        upgrade_bot_m5_schema=lambda: _record(calls, "upgrade_bot_m5_schema"),
+        upgrade_bot_item_outcome_schema=lambda: _record(calls, "upgrade_bot_item_outcome_schema"),
         record_schema_version=lambda domain, version: _record(calls, f"version:{domain}:{version}"),
         create_business_tables=lambda: _record(calls, "create"),
         create_knowledge_tables=lambda: _record(calls, "create_knowledge"),

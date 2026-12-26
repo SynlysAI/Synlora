@@ -24,6 +24,7 @@ from yuxi.repositories.agent_run_request_repository import AgentRunRequestReposi
 from yuxi.repositories.agent_state_repository import AgentStateRepository
 from yuxi.repositories.conversation_repository import ConversationRepository
 from yuxi.services.agent_run_service import resolve_agent_run_model_spec
+from yuxi.services.conversation_service import ensure_conversation_writable
 from yuxi.services.skills.projection import get_user_skills_root_dir
 from yuxi.services.workdir_service import ensure_conversation_workdir_available
 from yuxi.storage.postgres.models_business import User
@@ -41,6 +42,7 @@ async def compress_thread_context(
     conversation = await ConversationRepository(db).lock_conversation_by_thread_id(thread_id)
     if conversation is None or conversation.uid != uid or conversation.status == "deleted":
         raise HTTPException(status_code=404, detail="对话线程不存在")
+    ensure_conversation_writable(conversation)
 
     agent_slug = conversation.agent_id
     await _ensure_thread_idle(db=db, uid=uid, agent_slug=agent_slug, thread_id=thread_id)

@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload, load_only, selectinload
 from sqlalchemy.orm.attributes import flag_modified
 
+from yuxi.repositories.agent_repository import DEFAULT_AGENT_SLUG
 from yuxi.storage.postgres.models_business import (
     AGENT_RUN_TERMINAL_STATUSES,
     AUDIT_MESSAGE_TYPES,
@@ -39,6 +40,7 @@ MESSAGE_SEARCH_EXCLUDED_TYPES = (
     TOOL_AUDIT_MESSAGE_TYPE,
 )
 INVOCATION_CONVERSATION_SOURCES = ("agent_call", "agent_evaluation")
+AGENT_CHAT_ACTIVE_METADATA_KEY = "agent_chat_active"
 
 # ==== 历史对话检索参数 ====
 MEMORY_HISTORY_SEARCH_MAX_LIMIT = 10  # 单次历史搜索最多返回的消息条数。
@@ -143,6 +145,9 @@ class ConversationRepository:
 
         metadata = (metadata or {}).copy()
         metadata["attachments"] = []
+        if str(agent_id) != DEFAULT_AGENT_SLUG:
+            # M3 前创建的非主助手线程没有这个服务端标记，继续按旧会话只读归档。
+            metadata[AGENT_CHAT_ACTIVE_METADATA_KEY] = True
 
         normalized_title = self._normalize_title(title)
 

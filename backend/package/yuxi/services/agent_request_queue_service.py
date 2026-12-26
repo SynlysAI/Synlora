@@ -21,6 +21,7 @@ from yuxi.repositories.agent_run_repository import AgentRunRepository
 from yuxi.repositories.agent_run_request_repository import AgentRunRequestRepository
 from yuxi.repositories.conversation_repository import ConversationRepository
 from yuxi.services.agent_run_service import enqueue_agent_run
+from yuxi.services.conversation_service import ensure_conversation_writable
 from yuxi.services.workdir_service import (
     WorkdirBinding,
     resolve_conversation_workdir_binding,
@@ -88,13 +89,14 @@ async def steer_queued_request(
     if existing is None or existing.uid != str(current_uid):
         raise HTTPException(status_code=404, detail={"code": "request_not_found", "message": "请求不存在"})
 
-    await get_thread_conversation(
+    conversation = await get_thread_conversation(
         db=db,
         uid=existing.uid,
         agent_slug=existing.agent_slug,
         thread_id=existing.conversation_thread_id,
         lock=True,
     )
+    ensure_conversation_writable(conversation)
     request = await repo.lock_by_request_id(request_id)
     if request is None or request.uid != str(current_uid):
         raise HTTPException(status_code=404, detail={"code": "request_not_found", "message": "请求不存在"})
@@ -255,13 +257,14 @@ async def cancel_queued_request(
     if existing is None or existing.uid != str(current_uid):
         raise HTTPException(status_code=404, detail="请求不存在")
 
-    await get_thread_conversation(
+    conversation = await get_thread_conversation(
         db=db,
         uid=existing.uid,
         agent_slug=existing.agent_slug,
         thread_id=existing.conversation_thread_id,
         lock=True,
     )
+    ensure_conversation_writable(conversation)
 
     request = await repo.lock_by_request_id(request_id)
     if request is None or request.uid != str(current_uid):
@@ -344,6 +347,7 @@ async def continue_thread_queue(
         thread_id=thread_id,
         lock=True,
     )
+    ensure_conversation_writable(conversation)
     repo = AgentRunRequestRepository(db)
     head = await repo.get_queue_head(
         uid=str(uid),

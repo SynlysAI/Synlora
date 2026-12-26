@@ -128,6 +128,16 @@ def _mapping(v1="v1-run", thread="t1", current="run-internal"):
     )
 
 
+def _conversation(thread="t1", *, agent_id="default-chatbot", extra_metadata=None):
+    return SimpleNamespace(
+        thread_id=thread,
+        uid=USER.uid,
+        agent_id=agent_id,
+        status="active",
+        extra_metadata=extra_metadata if extra_metadata is not None else {},
+    )
+
+
 def _completed_run(output_message_id=11):
     """completed 内部 run 的最小投影形状（含 ORM 行上的时间与 manifest 字段）。"""
     return SimpleNamespace(
@@ -351,6 +361,7 @@ async def test_answer_allows_and_rejects_approval(monkeypatch):
     for text, expected in (("允许", "approve"), ("拒绝", "reject"), ("随便", "reject")):
         db = FakeDb(
             results=[
+                _conversation(),
                 "run-internal",
                 SimpleNamespace(
                     status="interrupted", error_type="human_approval_required", agent_slug="default-chatbot"
@@ -374,7 +385,11 @@ async def test_answer_allows_and_rejects_approval(monkeypatch):
 @pytest.mark.asyncio
 async def test_answer_rejects_when_not_interrupted():
     db = FakeDb(
-        results=["run-internal", SimpleNamespace(status="completed", error_type=None, agent_slug="default-chatbot")]
+        results=[
+            _conversation(),
+            "run-internal",
+            SimpleNamespace(status="completed", error_type=None, agent_slug="default-chatbot"),
+        ]
     )
     svc = _make_service(db, [_mapping()])
     with pytest.raises(HTTPException) as exc:
@@ -388,6 +403,7 @@ async def test_answer_passes_structured_question_answers(monkeypatch):
     for answers in ({"q-1": "current_chain", "q-2": ["a", "b"]}, {}):
         db = FakeDb(
             results=[
+                _conversation(),
                 "run-internal",
                 SimpleNamespace(
                     status="interrupted", error_type="ask_user_question_required", agent_slug="default-chatbot"
@@ -413,7 +429,7 @@ async def test_answer_keeps_legacy_text_shape_without_structured_answers(monkeyp
     interrupted = SimpleNamespace(
         status="interrupted", error_type="ask_user_question_required", agent_slug="default-chatbot"
     )
-    svc = _make_service(FakeDb(results=["run-internal", interrupted]), [_mapping()])
+    svc = _make_service(FakeDb(results=[_conversation(), "run-internal", interrupted]), [_mapping()])
     calls = {}
 
     async def fake_resume(**kwargs):
@@ -429,6 +445,7 @@ async def test_answer_keeps_legacy_text_shape_without_structured_answers(monkeyp
 async def test_cancel_on_running_requests_cancel(monkeypatch):
     db = FakeDb(
         results=[
+            _conversation(),
             "run-internal",
             SimpleNamespace(status="running", error_type=None, agent_slug="default-chatbot"),
         ]
@@ -451,6 +468,7 @@ async def test_cancel_follows_resume_committed_while_waiting_for_parent_lock(mon
     """恢复先提交时，取消操作同一恢复链的新 Run，而不是已被恢复的父 Run。"""
     db = FakeDb(
         results=[
+            _conversation(),
             "parent-run",
             SimpleNamespace(status="interrupted"),
             "resume-run",
@@ -470,6 +488,7 @@ async def test_cancel_follows_resume_committed_while_waiting_for_parent_lock(mon
 async def test_cancel_on_terminal_returns_not_ok():
     db = FakeDb(
         results=[
+            _conversation(),
             "run-internal",
             SimpleNamespace(status="completed", error_type=None, agent_slug="default-chatbot"),
         ]
@@ -484,6 +503,7 @@ async def test_cancel_on_interrupted_run_transitions_to_cancelled(monkeypatch, e
     """提问与审批中断统一收敛为 cancelled：不创建拒绝 resume run，发布后代停止信号与 end 信标。"""
     db = FakeDb(
         results=[
+            _conversation(),
             "run-internal",
             SimpleNamespace(status="interrupted", error_type=error_type, agent_slug="default-chatbot"),
             "run-internal",
@@ -530,6 +550,7 @@ async def test_cancel_on_interrupted_run_lost_race_returns_not_ok(monkeypatch):
     """取消与回答竞争时未转换：不提交、不发信号、不发终态事件。"""
     db = FakeDb(
         results=[
+            _conversation(),
             "run-internal",
             SimpleNamespace(status="interrupted", error_type="ask_user_question_required", agent_slug="a"),
             "run-internal",
@@ -860,7 +881,7 @@ async def test_submit_run_carries_surface_and_rechecks_schedule_agent(monkeypatc
         title="",
         status="active",
         project_id=None,
-        extra_metadata={"source": "plane", "plane": {"surface": "schedule"}},
+        extra_metadata={"source": "plane", "plane": {"surface": "schedule"}, "agent_chat_active": True},
         created_at=None,
         updated_at=None,
     )
@@ -914,6 +935,22 @@ async def test_submit_run_carries_surface_and_rechecks_schedule_agent(monkeypatc
         await compat.submit_run(thread_id="thread-1", user=USER, text="信封")
     assert rejected.value.status_code == 403
     assert surfaces_seen == ["schedule", "chat"]  # 拒绝的提交没有入队
+
+
+@pytest.mark.asyncio
+async def test_archived_session_rejects_submit_answer_cancel_and_approval_change():
+    """旧智能体会话只读：继续提交、回答、取消与改审批模式均返回 409。"""
+    archived = _conversation(agent_id="legacy-agent", extra_metadata={})
+    for call in (
+        lambda svc: svc.submit_run(thread_id="t1", user=USER, text="继续"),
+        lambda svc: svc.answer_run("v1-run", USER, "允许"),
+        lambda svc: svc.cancel_run("v1-run", USER),
+        lambda svc: svc.patch_session("t1", USER, {"approval_mode": "always_allow"}),
+    ):
+        svc = _make_service(FakeDb(results=[archived]), [_mapping()])
+        with pytest.raises(HTTPException) as failure:
+            await call(svc)
+        assert failure.value.status_code == 409
 
 
 # ---------------------------------------------------------------------------

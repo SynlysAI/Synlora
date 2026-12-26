@@ -1,8 +1,7 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { message, Modal } from 'ant-design-vue'
-import { Plus, RefreshCw, Trash2, SquarePen, Bot, ChevronRight, Upload } from '@lucide/vue'
-import { useRouter } from 'vue-router'
+import { Plus, RefreshCw, Trash2, SquarePen, Bot } from '@lucide/vue'
 
 import { agentApi } from '@/apis/agent_api'
 import AgentEditModal from '@/components/model-management/AgentEditModal.vue'
@@ -15,10 +14,8 @@ import AgentCardCapabilitySummary from '@/components/agent-market/AgentCardCapab
 import { normalizeAgent, normalizeAgentBackendOption } from '@/utils/agentConfigUtils'
 import { generatePixelAvatar } from '@/utils/pixelAvatar'
 import { getShareConfigLabel } from '@/utils/shareConfig'
-import { MARKET_STATUS_LABELS } from '@/utils/agentMarket'
 
 const agentStore = useAgentStore()
-const router = useRouter()
 const agentLoading = ref(false)
 const searchQuery = ref('')
 
@@ -120,36 +117,8 @@ const openEditAgentModal = (agent) => {
   agentEditModalRef.value?.openEdit(agent)
 }
 
-const openAgentChat = (agent) => {
-  if (!agent?.id || agent.is_subagent) return
-  router.push({ name: 'AgentComp', query: { agent_id: agent.id } })
-}
-
 const refreshAgentLists = async () => {
   await Promise.all([loadAgents(), agentStore.fetchAgents()])
-}
-
-/** 卡片上的市场状态徽标；未上架或预置时不显示。 */
-const marketBadge = (agent) => {
-  const status = agent.market?.status || 'private'
-  if (status === 'private' || isBuiltinAgent(agent)) return null
-  return MARKET_STATUS_LABELS[status] || null
-}
-/** 只有自己创建、未上架或已退回的主智能体可以申请上架。 */
-const canSubmitMarket = (agent) =>
-  canManageAgent(agent) &&
-  !isBuiltinAgent(agent) &&
-  !agent.is_subagent &&
-  ['private', 'rejected'].includes(agent.market?.status || 'private')
-
-const submitMarket = async (agent) => {
-  try {
-    await agentApi.submitMarketReview(agent.id)
-    message.success(`已提交「${agent.name}」的上架申请`)
-    await refreshAgentLists()
-  } catch (error) {
-    message.error(error.message || '申请上架失败')
-  }
 }
 
 const deleteAgent = async (agent) => {
@@ -249,12 +218,6 @@ defineExpose({
 
             <template v-if="canManageAgent(agent)" #card-more-action-corner>
               <a-menu>
-                <a-menu-item v-if="canSubmitMarket(agent)" key="market" @click.stop="submitMarket(agent)">
-                  <span class="lucide-menu-item">
-                    <Upload :size="14" />
-                    <span>申请上架</span>
-                  </span>
-                </a-menu-item>
                 <a-menu-item key="edit" @click.stop="openEditAgentModal(agent)">
                   <span class="lucide-menu-item">
                     <SquarePen :size="14" />
@@ -278,22 +241,8 @@ defineExpose({
             <template #tags>
               <AgentCardCapabilitySummary v-if="!agent.is_subagent" :summary="agent.capability_summary" />
               <span class="card-tag tag-gray">{{ getAgentShareLabel(agent) }}</span>
-              <span v-if="marketBadge(agent)" class="card-tag" :class="`tag-${marketBadge(agent).color}`">
-                {{ marketBadge(agent).label }}
-              </span>
             </template>
 
-            <template v-if="group.key === 'agents'" #tag-actions>
-              <a-button
-                type="text"
-                size="small"
-                class="agent-chat-entry"
-                @click.stop="openAgentChat(agent)"
-              >
-                去对话
-                <ChevronRight :size="14" />
-              </a-button>
-            </template>
           </InfoCard>
         </ExtensionCardGrid>
       </section>
@@ -347,37 +296,6 @@ defineExpose({
 .agent-card :deep(.info-card-tags) {
   justify-content: flex-start;
   margin-top: auto;
-}
-
-.agent-chat-entry {
-  display: inline-flex;
-  align-items: center;
-  min-width: auto;
-  height: 24px;
-  padding: 0 2px;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
-  box-shadow: none;
-  color: var(--gray-600);
-  font-size: 12px;
-  gap: 1px;
-
-  &:hover {
-    border: 0;
-    background: transparent;
-    box-shadow: none;
-    color: var(--main-700);
-  }
-
-  &:focus:not(:focus-visible) {
-    outline: none;
-  }
-
-  &:focus-visible {
-    outline: 2px solid var(--main-200);
-    outline-offset: 2px;
-  }
 }
 
 .spinning {

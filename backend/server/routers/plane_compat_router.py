@@ -78,6 +78,7 @@ class DelegatedTokenBody(BaseModel):
     external_subject: str
     subject_username: str = ""
     system_automation: bool = False
+    workspace_admin: bool = False
 
     @field_validator("schema_version")
     @classmethod
@@ -201,6 +202,7 @@ async def plane_delegated_token(
         plane_user_id=body.plane_user_id,
         plane_workspace_id=body.workspace_id,
         account_link_id=body.account_link_id,
+        workspace_admin=body.workspace_admin,
     )
     return {
         "schema_version": DELEGATED_AUTH_SCHEMA,

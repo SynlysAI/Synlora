@@ -284,6 +284,32 @@
           </div>
         </div>
 
+        <div v-if="mentionItems.bots.length > 0" class="mention-group">
+          <div class="mention-group-title">常驻 Bot</div>
+          <div
+            v-for="(item, index) in mentionItems.bots"
+            :key="'bot-' + item.value"
+            :class="[
+              'mention-item',
+              'resource-item',
+              { active: isItemSelected('bot', index) }
+            ]"
+            @click="insertMention(item)"
+          >
+            <div class="resource-name">
+              <span
+                v-for="(part, pIdx) in splitTextByQuery(item.label, mentionQuery)"
+                :key="pIdx"
+                :class="{ 'query-match': part.isMatch }"
+                >{{ part.text }}</span
+              >
+            </div>
+            <div v-if="item.description" class="resource-description">
+              {{ item.description }}
+            </div>
+          </div>
+        </div>
+
         <!-- 无结果 -->
         <div v-if="!hasAnyItems" class="mention-empty">暂无可引用的项</div>
       </div>
@@ -814,7 +840,7 @@ const updateMentionItems = (query = '') => {
   }
 
   if (!props.mention) {
-    mentionItems.value = { files: [], planeNodes: [], knowledgeBases: [], mcps: [], skills: [], subagents: [] }
+    mentionItems.value = { files: [], planeNodes: [], knowledgeBases: [], mcps: [], skills: [], subagents: [], bots: [] }
     return
   }
 
@@ -860,6 +886,13 @@ const updateMentionItems = (query = '') => {
     skills: skillItems,
     subagents: subagentItems
   } = mentionResourceItems.value
+  const botItems = (Array.isArray(props.mention.bots) ? props.mention.bots : []).map((bot) => ({
+    type: 'bot',
+    value: bot.instance_id,
+    label: bot.name,
+    description: bot.description,
+    rawInsert: `@${bot.name}`
+  }))
 
   // 初始化设置 mentionItems 状态（使用前端已有的本地过滤结果，瞬间更新，达到零卡顿）
   mentionItems.value = {
@@ -868,7 +901,8 @@ const updateMentionItems = (query = '') => {
     knowledgeBases: filterItems(knowledgeItems),
     mcps: filterItems(mcpItems),
     skills: filterItems(skillItems),
-    subagents: filterItems(subagentItems)
+    subagents: filterItems(subagentItems),
+    bots: filterItems(botItems)
   }
   const totalItems = Object.values(mentionItems.value).reduce(
     (total, list) => total + (Array.isArray(list) ? list.length : 0),
@@ -960,8 +994,11 @@ const isItemSelected = (type, index) => {
     return mentionSelectedIndex.value === filesLen + planeLen + kbLen + index
   } else if (type === 'skill') {
     return mentionSelectedIndex.value === filesLen + planeLen + kbLen + mcpLen + index
-  } else {
+  } else if (type === 'subagent') {
     return mentionSelectedIndex.value === filesLen + planeLen + kbLen + mcpLen + skillsLen + index
+  } else {
+    const subagentLen = mentionItems.value.subagents.length
+    return mentionSelectedIndex.value === filesLen + planeLen + kbLen + mcpLen + skillsLen + subagentLen + index
   }
 }
 
@@ -979,7 +1016,8 @@ const hasAnyItems = computed(() => {
     items.knowledgeBases.length > 0 ||
     items.mcps.length > 0 ||
     items.skills.length > 0 ||
-    items.subagents.length > 0
+    items.subagents.length > 0 ||
+    items.bots.length > 0
   )
 })
 
@@ -1046,7 +1084,8 @@ const handleMentionNavigation = (e) => {
     ...mentionItems.value.knowledgeBases,
     ...mentionItems.value.mcps,
     ...mentionItems.value.skills,
-    ...mentionItems.value.subagents
+    ...mentionItems.value.subagents,
+    ...mentionItems.value.bots
   ]
 
   const total = allItems.length
@@ -1279,7 +1318,15 @@ const handleSendOrStop = () => {
 // @ 提及功能状态
 const mentionPopupVisible = ref(false)
 const mentionQuery = ref('')
-const mentionItems = ref({ files: [], planeNodes: [], knowledgeBases: [], mcps: [], skills: [], subagents: [] })
+const mentionItems = ref({
+  files: [],
+  planeNodes: [],
+  knowledgeBases: [],
+  mcps: [],
+  skills: [],
+  subagents: [],
+  bots: []
+})
 const mentionSelectedIndex = ref(0)
 const searchRequestId = ref(0)
 const isComposing = ref(false)
@@ -1307,6 +1354,13 @@ const planeGroupVisible = computed(() => {
 
 watch(
   () => props.mention?.planeNodes,
+  () => {
+    if (mentionPopupVisible.value) updateMentionItems(mentionQuery.value)
+  }
+)
+
+watch(
+  () => props.mention?.bots,
   () => {
     if (mentionPopupVisible.value) updateMentionItems(mentionQuery.value)
   }

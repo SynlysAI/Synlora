@@ -38,6 +38,7 @@ def test_preset_discovery_includes_shipping_roles():
         "academic-research",
         "plane-alert-judge",
         "plane-topic-patrol",
+        "plane-experiment-watch",
         "plane-data-analyst",
     }
     assert found["deep-research"].context["subagents"] == ["research-explorer", "fact-verifier"]
@@ -47,7 +48,11 @@ def test_preset_discovery_includes_shipping_roles():
     patrol = found["plane-topic-patrol"]
     assert patrol.manifest is not None and patrol.manifest.schedule is not None
     assert patrol.manifest.task.roles == ["research.topic_patrol"]
-    assert set(patrol.manifest.schedule.params_schema["properties"]) == {"lookback_days", "max_stages_per_chain"}
+    assert set(patrol.manifest.schedule.params_schema["properties"]) == {
+        "lookback_days",
+        "max_stages_per_chain",
+        "grace_hours",
+    }
     assert patrol.context["tools"] == []
     assert found["plane-alert-judge"].context["skills"] == []
     assert found["plane-alert-judge"].context["subagents"] == []
@@ -59,15 +64,44 @@ def test_preset_discovery_includes_shipping_roles():
     assert "plane-agent-result.v1" in judge.context["system_prompt"]
     assert "findings 恰好一条" in judge.context["system_prompt"]
     assert "顶层字段恰好是 schema、task、run_id、summary、findings 五个" in judge.context["system_prompt"]
-    assert len(judge.superseded_system_prompts) == 5
+    assert "规则硬命中" in judge.context["system_prompt"]
+    assert len(judge.superseded_system_prompts) == 6
     assert all(prompt != judge.context["system_prompt"] for prompt in judge.superseded_system_prompts)
-    assert len(set(judge.superseded_system_prompts)) == 5
-    # 第 1 条是 v3（实例验收时被模型加顶层字段的那版），最后两条是更早的版本。
-    assert "结果种类为 findings" in judge.superseded_system_prompts[0]
-    assert "顶层字段恰好是" not in judge.superseded_system_prompts[0]
-    assert "输出 JSON 契约由调用方在每条消息中给出" in judge.superseded_system_prompts[1]
-    assert "判定语言使用中文，标识保留原文。" in judge.superseded_system_prompts[1]
-    assert "判定语言使用中文，引用保留原始标识。" in judge.superseded_system_prompts[4]
+    assert len(set(judge.superseded_system_prompts)) == 6
+    # 第 1 条是 v4（只做动作不匹配），第 2 条是 v3（实例验收时被模型加顶层字段的那版），最后一条最早。
+    assert "顶层字段恰好是" in judge.superseded_system_prompts[0]
+    assert "结果种类为 findings" in judge.superseded_system_prompts[1]
+    assert "顶层字段恰好是" not in judge.superseded_system_prompts[1]
+    assert "输出 JSON 契约由调用方在每条消息中给出" in judge.superseded_system_prompts[2]
+    assert "判定语言使用中文，标识保留原文。" in judge.superseded_system_prompts[2]
+    assert "判定语言使用中文，引用保留原始标识。" in judge.superseded_system_prompts[5]
+    assert judge.bot is not None
+    assert judge.bot.automation_defaults is not None
+    assert set(judge.bot.automation_defaults.events or []) == {
+        "research_chain.stage_submitted",
+        "research_chain.material_uploaded",
+        "research_chain.task_updated",
+    }
+    assert judge.bot.notification_defaults is not None
+    assert judge.bot.notification_defaults.recipients.roles == ["mentor", "main_pi"]
+    assert judge.bot.notification_defaults.escalation.after_hours == 24
+    patrol_bot = patrol.bot
+    assert patrol_bot is not None and patrol_bot.notification_defaults is not None
+    assert patrol_bot.notification_defaults.limits.daily_cap == 5
+    assert set(patrol_bot.automation_defaults.params_schema["properties"]) == {
+        "lookback_days",
+        "max_stages_per_chain",
+        "grace_hours",
+    }
+    experiment = found["plane-experiment-watch"]
+    assert experiment.manifest is not None
+    assert experiment.manifest.task.roles == ["research.experiment_watch"]
+    assert experiment.manifest.task.requires_tools == ["research.experiment_read"]
+    assert experiment.bot is not None
+    assert experiment.bot.capabilities is not None
+    assert experiment.bot.capabilities.roles == ["research.experiment_watch"]
+    assert experiment.bot.notification_defaults is not None
+    assert experiment.bot.notification_defaults.recipients.roles == ["mentor", "main_pi"]
     assert all(not preset.superseded_system_prompts for slug, preset in found.items() if slug != "plane-alert-judge")
     analyst = found["plane-data-analyst"]
     assert analyst.backend_id == "ChatbotAgent"

@@ -6,14 +6,23 @@ import asyncio
 import json
 import os
 import uuid
+from datetime import timedelta
 
 import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from yuxi.storage.postgres.manager import BUSINESS_SCHEMA_VERSION, KNOWLEDGE_SCHEMA_VERSION, PostgresManager
+from yuxi.storage.postgres.models_business import Agent, BotInstance, User
+from yuxi.storage.postgres.manager import (
+    BOT_LEDGER_TABLES,
+    BOT_M5_TABLES,
+    BUSINESS_SCHEMA_VERSION,
+    KNOWLEDGE_SCHEMA_VERSION,
+    PostgresManager,
+)
 from yuxi.storage.postgres.models_knowledge import KnowledgeBase
+from yuxi.utils.datetime_utils import utc_now_naive
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
 
@@ -618,9 +627,7 @@ async def test_plane_compat_schema_upgrade_is_idempotent(initial_version: int | 
             assert await connection.scalar(text("SELECT to_regclass('plane_rws_runs') IS NOT NULL"))
             assert await connection.scalar(text("SELECT to_regclass('plane_artifact_deliveries') IS NOT NULL"))
             assert (
-                await connection.scalar(
-                    text("SELECT version FROM yuxi_schema_migrations WHERE domain = 'business'")
-                )
+                await connection.scalar(text("SELECT version FROM yuxi_schema_migrations WHERE domain = 'business'"))
                 == 14
             )
         async with scoped_engine.begin() as connection:
@@ -647,9 +654,7 @@ async def test_model_provider_owner_schema_upgrade_from_v14() -> None:
         await manager.create_schema_version_table()
         async with scoped_engine.begin() as connection:
             await connection.execute(
-                text(
-                    "CREATE TABLE users (id SERIAL PRIMARY KEY, uid VARCHAR(64) NOT NULL UNIQUE)"
-                )
+                text("CREATE TABLE users (id SERIAL PRIMARY KEY, uid VARCHAR(64) NOT NULL UNIQUE)")
             )
             await connection.execute(text("INSERT INTO users (uid) VALUES ('owner-a')"))
             await connection.execute(
@@ -677,21 +682,20 @@ async def test_model_provider_owner_schema_upgrade_from_v14() -> None:
         await manager.upgrade_model_provider_owner_schema()
 
         async with scoped_engine.connect() as connection:
-            assert await connection.scalar(
-                text(
-                    "SELECT count(*) FROM information_schema.columns "
-                    "WHERE table_schema = current_schema() "
-                    "AND table_name = 'model_providers' AND column_name = 'owner_uid'"
-                )
-            ) == 1
-            assert await connection.scalar(
-                text("SELECT to_regclass('ix_model_providers_owner_uid') IS NOT NULL")
-            )
             assert (
                 await connection.scalar(
-                    text("SELECT version FROM yuxi_schema_migrations WHERE domain = 'business'")
+                    text(
+                        "SELECT count(*) FROM information_schema.columns "
+                        "WHERE table_schema = current_schema() "
+                        "AND table_name = 'model_providers' AND column_name = 'owner_uid'"
+                    )
                 )
-                == BUSINESS_SCHEMA_VERSION
+                == 1
+            )
+            assert await connection.scalar(text("SELECT to_regclass('ix_model_providers_owner_uid') IS NOT NULL"))
+            assert (
+                await connection.scalar(text("SELECT version FROM yuxi_schema_migrations WHERE domain = 'business'"))
+                == 15
             )
             assert (
                 await connection.scalar(
@@ -718,6 +722,209 @@ async def test_model_provider_owner_schema_upgrade_from_v14() -> None:
             await connection.rollback()
 
         await manager.upgrade_model_provider_owner_schema()
-        assert await manager.get_schema_versions() == {"business": BUSINESS_SCHEMA_VERSION}
+        assert await manager.get_schema_versions() == {"business": 15}
+    finally:
+        await _drop_isolated_schema(schema, admin_engine, scoped_engine)
+
+
+async def test_bot_notification_schema_upgrade_from_v16() -> None:
+    """v16 存量库补 notification_config 列并收敛到 v17，重复执行幂等。"""
+    schema, admin_engine, scoped_engine, manager = await _create_isolated_manager("bot_notification")
+
+    try:
+        await manager.create_schema_version_table()
+        async with scoped_engine.begin() as connection:
+            await connection.execute(text("CREATE TABLE bot_instances (id VARCHAR(64) PRIMARY KEY)"))
+        await manager.record_schema_version("business", 16)
+
+        await manager.upgrade_bot_notification_schema()
+
+        async with scoped_engine.connect() as connection:
+            assert (
+                await connection.scalar(
+                    text(
+                        "SELECT count(*) FROM information_schema.columns "
+                        "WHERE table_schema = current_schema() "
+                        "AND table_name = 'bot_instances' AND column_name = 'notification_config'"
+                    )
+                )
+                == 1
+            )
+            assert (
+                await connection.scalar(text("SELECT version FROM yuxi_schema_migrations WHERE domain = 'business'"))
+                == 17
+            )
+
+        await manager.upgrade_bot_notification_schema()
+        assert await manager.get_schema_versions() == {"business": 17}
+    finally:
+        await _drop_isolated_schema(schema, admin_engine, scoped_engine)
+
+
+async def test_bot_m5_schema_upgrade_from_v17_is_idempotent() -> None:
+    """v17 存量库创建迁移与观测表并记录 v18，重复执行不重建或丢数据。"""
+    schema, admin_engine, scoped_engine, manager = await _create_isolated_manager("bot_m5")
+    tables = (
+        "bot_plan_import_requests",
+        "bot_plan_imports",
+        "bot_dispatch_samples",
+        "bot_alert_states",
+    )
+
+    try:
+        await manager.create_schema_version_table()
+        await manager.create_business_tables()
+        instance_id = "11111111-1111-4111-8111-111111111111"
+        uid = "migration-pending-user"
+        pending_since = utc_now_naive() - timedelta(hours=2)
+        session_factory = async_sessionmaker(scoped_engine, expire_on_commit=False)
+        async with session_factory() as session:
+            session.add(
+                User(
+                    username=uid,
+                    uid=uid,
+                    password_hash="unused",
+                    role="user",
+                    created_at=pending_since,
+                )
+            )
+            await session.flush()
+            session.add(
+                BotInstance(
+                    id=instance_id,
+                    bot_slug="migration-bot",
+                    manifest_revision="a" * 64,
+                    manifest_snapshot={},
+                    visibility="personal",
+                    scope_key=f"user:{uid}",
+                    owner_uid=uid,
+                    team_department_ids=[],
+                    team_user_uids=[],
+                    plane_workspace_id=None,
+                    plane_workspace_key="",
+                    plane_workspace_slug="",
+                    plane_ask_scope="",
+                    plane_ask_user_ids=[],
+                    status="PENDING_BINDING",
+                    invalid_reason="",
+                    memory_enabled=False,
+                    look_around_enabled=False,
+                    memory_upkeep_enabled=False,
+                    concurrency_limit=2,
+                    daily_unattended_limit=20,
+                    display_name="migration",
+                    display_avatar={},
+                    notification_config={},
+                    revision=1,
+                    creation_request_id="migration-pending-request",
+                    creation_intent_hash="hash",
+                    created_at=pending_since,
+                    updated_at=pending_since,
+                )
+            )
+            await session.commit()
+        async with scoped_engine.begin() as connection:
+            await connection.execute(text("ALTER TABLE bot_instances DROP COLUMN IF EXISTS pending_binding_since"))
+            for table in tables:
+                await connection.execute(text(f"DROP TABLE {table}"))
+        await manager.record_schema_version("business", 17)
+
+        await manager.upgrade_bot_m5_schema()
+        await manager.upgrade_bot_m5_schema()
+
+        async with scoped_engine.connect() as connection:
+            existing = {
+                row[0]
+                for row in (
+                    await connection.execute(
+                        text("SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema()")
+                    )
+                ).all()
+                if row[0] in tables
+            }
+            assert existing == set(tables)
+            assert (
+                await connection.scalar(
+                    text(
+                        "SELECT count(*) FROM information_schema.columns "
+                        "WHERE table_schema = current_schema() "
+                        "AND table_name = 'bot_instances' "
+                        "AND column_name = 'pending_binding_since'"
+                    )
+                )
+                == 1
+            )
+            assert await connection.scalar(
+                text("SELECT pending_binding_since FROM bot_instances WHERE id = :instance_id"),
+                {"instance_id": instance_id},
+            ) == pending_since.replace(tzinfo=None)
+        assert await manager.get_schema_versions() == {"business": 18}
+    finally:
+        await _drop_isolated_schema(schema, admin_engine, scoped_engine)
+
+
+async def test_business_v15_upgrades_to_v19_with_bot_tables() -> None:
+    """93 等价 v15 基线：无 bot 表，逐级升到 v19 且重复执行幂等。"""
+    schema, admin_engine, scoped_engine, manager = await _create_isolated_manager("bot_v15_upgrade")
+    try:
+        await manager.create_schema_version_table()
+        await manager.create_business_tables()
+        session_factory = async_sessionmaker(scoped_engine, expire_on_commit=False)
+        async with session_factory() as session:
+            session.add(
+                Agent(
+                    slug="p0-baseline-agent",
+                    backend_id="ChatbotAgent",
+                    name="P0 基线智能体",
+                    description="用于 v15 升级演练",
+                    icon=None,
+                    pics=[],
+                    config_json={"context": {}},
+                    share_config={
+                        "version": 2,
+                        "read_scope": {"access_level": "user", "department_ids": [], "user_uids": []},
+                    },
+                    is_default=False,
+                    is_subagent=False,
+                    created_by=None,
+                )
+            )
+            await session.commit()
+        async with scoped_engine.begin() as connection:
+            for table in (*BOT_LEDGER_TABLES, *BOT_M5_TABLES):
+                await connection.execute(text(f"DROP TABLE IF EXISTS {table} CASCADE"))
+        await manager.record_schema_version("business", 15)
+
+        await manager.upgrade_bot_ledger_schema()
+        await manager.upgrade_bot_notification_schema()
+        await manager.upgrade_bot_m5_schema()
+        await manager.upgrade_bot_item_outcome_schema()
+        await manager.upgrade_bot_item_outcome_schema()
+
+        async with scoped_engine.connect() as connection:
+            tables = {
+                row[0]
+                for row in (
+                    await connection.execute(
+                        text("SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema()")
+                    )
+                ).all()
+            }
+            assert {*BOT_LEDGER_TABLES, *BOT_M5_TABLES} <= tables
+            assert (
+                await connection.scalar(
+                    text(
+                        "SELECT count(*) FROM information_schema.columns "
+                        "WHERE table_schema = current_schema() "
+                        "AND table_name = 'bot_items' AND column_name IN ('done_means', 'close_note')"
+                    )
+                )
+                == 2
+            )
+            assert (
+                await connection.scalar(text("SELECT version FROM yuxi_schema_migrations WHERE domain = 'business'"))
+                == 19
+            )
+            assert await connection.scalar(text("SELECT count(*) FROM agents")) == 1
     finally:
         await _drop_isolated_schema(schema, admin_engine, scoped_engine)

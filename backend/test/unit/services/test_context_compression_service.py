@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi import HTTPException
 from yuxi.agents.context import BaseContext
+from yuxi.repositories.agent_repository import DEFAULT_AGENT_SLUG
 from yuxi.services import context_compression_service as service
 
 _Context = BaseContext
@@ -39,7 +40,7 @@ async def test_compress_thread_context_uses_locked_idle_thread(monkeypatch: pyte
     conversation = SimpleNamespace(
         uid="user-1",
         status="active",
-        agent_id="assistant",
+        agent_id=DEFAULT_AGENT_SLUG,
         extra_metadata={"model_spec": "provider:model"},
     )
     agent = SimpleNamespace(capabilities=["context_compression"], context_schema=_Context)
@@ -315,7 +316,7 @@ async def test_rejects_non_idle_thread(active_run, latest_run, queued_requests, 
         await service._ensure_thread_idle(
             db=object(),
             uid="user-1",
-            agent_slug="main",
+            agent_slug=DEFAULT_AGENT_SLUG,
             thread_id="thread-1",
         )
 

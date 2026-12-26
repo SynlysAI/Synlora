@@ -50,6 +50,10 @@ OR (
      AND runtime_scope_id = conversation_thread_id
      AND created_by_run_id IS NOT NULL
      AND subagent_thread_relation_id IS NULL)
+ OR (run_type = 'bot'
+     AND runtime_scope_id = conversation_thread_id
+     AND created_by_run_id IS NULL
+     AND subagent_thread_relation_id IS NULL)
  OR (run_type = 'subagent'
      AND created_by_run_id IS NOT NULL
      AND subagent_thread_relation_id IS NOT NULL))
@@ -1322,7 +1326,7 @@ class AgentRun(Base):
         String(32),
         nullable=False,
         default="chat",
-        comment="Run type: chat/resume/subagent",
+        comment="Run type: chat/resume/subagent/bot",
     )
     input_message_id = Column(Integer, nullable=True, comment="Input message ID")
     output_message_id = Column(Integer, nullable=True, comment="Output message ID")
@@ -1549,3 +1553,297 @@ Index(
     AgentRunRequest.created_at,
     AgentRunRequest.id,
 )
+
+
+class BotInstance(Base):
+    """一次「启用」：可见性、谁能问、开关与配额；事项、自动化与记忆都归实例所有。"""
+
+    __tablename__ = "bot_instances"
+    __table_args__ = (
+        UniqueConstraint("bot_slug", "scope_key", "plane_workspace_key", name="uq_bot_instances_scope"),
+        UniqueConstraint("creation_request_id", name="uq_bot_instances_creation_request"),
+        Index("ix_bot_instances_owner_status", "owner_uid", "status"),
+        Index("ix_bot_instances_workspace_status", "plane_workspace_id", "status"),
+    )
+
+    id = Column(String(64), primary_key=True, comment="实例 UUID")
+    bot_slug = Column(String(64), nullable=False, index=True)
+    manifest_revision = Column(String(64), nullable=False, default="")
+    manifest_snapshot = Column(JSON_VALUE, nullable=False, default=dict)
+    visibility = Column(String(16), nullable=False, comment="personal/team/workspace")
+    # 唯一性作用域键：个人 user:<uid>、团队 team:<名单摘要>、工作区 workspace
+    scope_key = Column(String(160), nullable=False)
+    owner_uid = Column(String(64), ForeignKey("users.uid", ondelete="CASCADE"), nullable=False, index=True)
+    team_department_ids = Column(JSON_VALUE, nullable=False, default=list)
+    team_user_uids = Column(JSON_VALUE, nullable=False, default=list)
+    plane_workspace_id = Column(String(64), nullable=True, index=True)
+    plane_workspace_key = Column(String(64), nullable=False, default="")
+    plane_workspace_slug = Column(String(128), nullable=False, default="")
+    plane_ask_scope = Column(String(16), nullable=False, default="")
+    plane_ask_user_ids = Column(JSON_VALUE, nullable=False, default=list)
+    status = Column(String(24), nullable=False, default="PENDING_BINDING")
+    pending_binding_since = Column(DateTime, nullable=True, comment="最近一次进入 PENDING_BINDING 的时间")
+    invalid_reason = Column(String(32), nullable=False, default="")
+    approval_mode = Column(String(24), nullable=True)
+    memory_enabled = Column(Boolean, nullable=False, default=False)
+    look_around_enabled = Column(Boolean, nullable=False, default=False)
+    memory_upkeep_enabled = Column(Boolean, nullable=False, default=False)
+    concurrency_limit = Column(Integer, nullable=False, default=2)
+    daily_unattended_limit = Column(Integer, nullable=False, default=20)
+    display_name = Column(String(255), nullable=False, default="")
+    display_avatar = Column(JSON_VALUE, nullable=False, default=dict)
+    # 实例级通知与升级覆盖值；声明默认值在序列化时合并。
+    notification_config = Column(JSON_VALUE, nullable=False, default=dict)
+    revision = Column(Integer, nullable=False, default=1)
+    creation_request_id = Column(String(64), nullable=False)
+    creation_intent_hash = Column(String(64), nullable=False, default="")
+    # 最近一次设置变更的幂等键与载荷摘要：重放返回同一结果，复用键改载荷返回 409。
+    last_request_id = Column(String(64), nullable=True)
+    last_intent_hash = Column(String(64), nullable=False, default="")
+    last_activity_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=utc_now_naive, nullable=False)
+    updated_at = Column(DateTime, default=utc_now_naive, onupdate=utc_now_naive, nullable=False)
+
+
+class BotItem(Base):
+    """实例的一本账：一次运行对应一条事项。"""
+
+    __tablename__ = "bot_items"
+    __table_args__ = (
+        UniqueConstraint("creation_request_id", name="uq_bot_items_creation_request"),
+        Index("ix_bot_items_instance_status_updated", "instance_id", "status", "updated_at"),
+        Index("ix_bot_items_instance_dedup", "instance_id", "dedup_key", "created_at"),
+        Index("ix_bot_items_run", "run_id"),
+    )
+
+    id = Column(String(64), primary_key=True, comment="事项 UUID")
+    instance_id = Column(
+        String(64),
+        ForeignKey("bot_instances.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    status = Column(String(16), nullable=False, default="PLANNED")
+    source = Column(String(16), nullable=False, comment="DISPATCH/SCHEDULE/EVENT/LOOK_AROUND/MEMORY_UPKEEP")
+    title = Column(String(255), nullable=False, default="")
+    summary = Column(Text, nullable=True)
+    intent = Column(Text, nullable=True)
+    done_means = Column(Text, nullable=True, comment="完成标准：事项怎样才算做完")
+    close_note = Column(Text, nullable=True, comment="关闭说明：取消、忽略或收尾时的人工备注")
+    requester = Column(JSON_VALUE, nullable=False, default=dict)
+    run_id = Column(String(64), nullable=True)
+    thread_id = Column(String(64), nullable=True)
+    run_status = Column(String(32), nullable=True)
+    decision = Column(JSON_VALUE, nullable=True)
+    answer = Column(JSON_VALUE, nullable=True)
+    result = Column(JSON_VALUE, nullable=True)
+    evidence_refs = Column(JSON_VALUE, nullable=False, default=list)
+    dedup_key = Column(String(190), nullable=True)
+    creation_request_id = Column(String(64), nullable=False)
+    closed_reason = Column(String(24), nullable=True)
+    closed_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=utc_now_naive, nullable=False)
+    updated_at = Column(DateTime, default=utc_now_naive, onupdate=utc_now_naive, nullable=False)
+
+
+class BotItemEvent(Base):
+    """事项事件流：全局单调 seq，追加只记；Plane 按 seq 消费。"""
+
+    __tablename__ = "bot_item_events"
+    __table_args__ = (
+        Index("ix_bot_item_events_instance_seq", "instance_id", "seq"),
+        Index("ix_bot_item_events_item_seq", "item_id", "seq"),
+        UniqueConstraint("source_key", name="uq_bot_item_events_source_key"),
+    )
+
+    seq = Column(BigInteger, primary_key=True, autoincrement=True, comment="全局单调序号")
+    item_id = Column(
+        String(64),
+        ForeignKey("bot_items.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    instance_id = Column(
+        String(64),
+        ForeignKey("bot_instances.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    type = Column(String(32), nullable=False)
+    payload = Column(JSON_VALUE, nullable=False, default=dict)
+    # 投影幂等源键；为空表示非投影写入（业务动作直接追加）。
+    source_key = Column(String(190), nullable=True)
+    created_at = Column(DateTime, default=utc_now_naive, nullable=False)
+
+
+class BotAutomation(Base):
+    """实例的自动化：定时、事件、四处看看与夜间记忆整理。"""
+
+    __tablename__ = "bot_automations"
+    __table_args__ = (
+        UniqueConstraint("creation_request_id", name="uq_bot_automations_creation_request"),
+        Index("ix_bot_automations_due", "enabled", "next_run_at"),
+        Index("ix_bot_automations_instance_kind", "instance_id", "kind"),
+    )
+
+    id = Column(String(64), primary_key=True, comment="自动化 UUID")
+    instance_id = Column(
+        String(64),
+        ForeignKey("bot_instances.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    kind = Column(String(16), nullable=False, comment="SCHEDULE/EVENT/LOOK_AROUND/MEMORY_UPKEEP")
+    schedule = Column(JSON_VALUE, nullable=True)
+    params = Column(JSON_VALUE, nullable=False, default=dict)
+    events = Column(JSON_VALUE, nullable=False, default=list)
+    enabled = Column(Boolean, nullable=False, default=True)
+    next_run_at = Column(DateTime, nullable=True)
+    last_item_id = Column(String(64), nullable=True)
+    last_status = Column(String(32), nullable=True)
+    last_run_at = Column(DateTime, nullable=True)
+    revision = Column(Integer, nullable=False, default=1)
+    creation_request_id = Column(String(64), nullable=False)
+    last_request_id = Column(String(64), nullable=True)
+    last_intent_hash = Column(String(64), nullable=False, default="")
+    created_at = Column(DateTime, default=utc_now_naive, nullable=False)
+    updated_at = Column(DateTime, default=utc_now_naive, onupdate=utc_now_naive, nullable=False)
+
+
+class BotMemory(Base):
+    """实例级记忆正文：每实例一行，每次写入产生新修订。"""
+
+    __tablename__ = "bot_memories"
+
+    instance_id = Column(
+        String(64),
+        ForeignKey("bot_instances.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    content = Column(Text, nullable=False, default="")
+    revision = Column(Integer, nullable=False, default=0)
+    updated_at = Column(DateTime, default=utc_now_naive, onupdate=utc_now_naive, nullable=False)
+
+
+class BotMemoryRevision(Base):
+    """记忆修订历史：追加只记，可撤销到任一修订。"""
+
+    __tablename__ = "bot_memory_revisions"
+    __table_args__ = (
+        UniqueConstraint("instance_id", "revision", name="uq_bot_memory_revisions_instance_revision"),
+        Index("ix_bot_memory_revisions_instance_revision", "instance_id", "revision"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    instance_id = Column(
+        String(64),
+        ForeignKey("bot_instances.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    revision = Column(Integer, nullable=False)
+    content = Column(Text, nullable=False, default="")
+    author_kind = Column(String(16), nullable=False, default="owner", comment="owner/upkeep/bot")
+    author_uid = Column(String(64), nullable=True)
+    # 写入幂等键：同一 request_id 重放返回同一修订。
+    request_id = Column(String(64), nullable=True)
+    created_at = Column(DateTime, default=utc_now_naive, nullable=False)
+
+
+class BotOutboxCall(Base):
+    """Bot 对 Plane 的异步调用重试队列（bind / settle / subscriptions）。"""
+
+    __tablename__ = "bot_outbox_calls"
+    __table_args__ = (Index("ix_bot_outbox_calls_due", "next_attempt_at"),)
+
+    id = Column(String(96), primary_key=True, comment="稳定调用键")
+    kind = Column(String(24), nullable=False)
+    payload = Column(JSON_VALUE, nullable=False, default=dict)
+    attempts = Column(Integer, nullable=False, default=0)
+    next_attempt_at = Column(DateTime, nullable=False)
+    last_error = Column(String(255), nullable=False, default="")
+    created_at = Column(DateTime, default=utc_now_naive, nullable=False)
+    updated_at = Column(DateTime, default=utc_now_naive, onupdate=utc_now_naive, nullable=False)
+
+
+class BotPlanImportRequest(Base):
+    """旧计划导入/回滚请求的幂等结果；重放相同载荷返回原结果。"""
+
+    __tablename__ = "bot_plan_import_requests"
+
+    request_id = Column(String(64), primary_key=True)
+    operation = Column(String(16), nullable=False, comment="import/rollback")
+    request_hash = Column(String(64), nullable=False)
+    result = Column(JSON_VALUE, nullable=False, default=dict)
+    created_at = Column(DateTime, default=utc_now_naive, nullable=False)
+
+
+class BotPlanImport(Base):
+    """旧定时计划到个人实例与 SCHEDULE 自动化的稳定映射。"""
+
+    __tablename__ = "bot_plan_imports"
+    __table_args__ = (
+        UniqueConstraint("plan_id", name="uq_bot_plan_imports_plan"),
+        UniqueConstraint("idempotency_key", name="uq_bot_plan_imports_idempotency"),
+        Index("ix_bot_plan_imports_workspace", "plane_workspace_id"),
+    )
+
+    id = Column(String(64), primary_key=True, comment="导入映射 UUID")
+    plan_id = Column(String(64), nullable=False, comment="Plane 旧计划稳定 UUID")
+    idempotency_key = Column(String(96), nullable=False)
+    source_digest = Column(String(64), nullable=False, comment="规范化旧计划载荷 SHA-256")
+    plane_workspace_id = Column(String(64), nullable=False)
+    creator_plane_user_id = Column(String(64), nullable=False)
+    synlora_user_uid = Column(String(64), nullable=False)
+    instance_id = Column(
+        String(64),
+        ForeignKey("bot_instances.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
+    automation_id = Column(
+        String(64),
+        ForeignKey("bot_automations.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
+    status = Column(String(16), nullable=False, default="IMPORTED", comment="IMPORTED/ROLLED_BACK")
+    rolled_back_at = Column(DateTime, nullable=True)
+    restored_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=utc_now_naive, nullable=False)
+    updated_at = Column(DateTime, default=utc_now_naive, onupdate=utc_now_naive, nullable=False)
+
+
+class BotDispatchSample(Base):
+    """派发准确率的人工抽检样本；只存标识、标签和稳定原因码。"""
+
+    __tablename__ = "bot_dispatch_samples"
+    __table_args__ = (Index("ix_bot_dispatch_samples_created", "created_at"),)
+
+    id = Column(String(64), primary_key=True, comment="样本 UUID")
+    item_id = Column(
+        String(64),
+        ForeignKey("bot_items.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
+    instance_id = Column(String(64), nullable=False, index=True)
+    reviewer_uid = Column(String(64), nullable=False)
+    label = Column(String(16), nullable=False, comment="accurate/inaccurate")
+    reason_code = Column(String(32), nullable=False)
+    request_id = Column(String(64), nullable=False, unique=True)
+    created_at = Column(DateTime, default=utc_now_naive, nullable=False)
+
+
+class BotAlertState(Base):
+    """告警的当前状态与最近一次聚合值，用于只在触发和恢复时切换。"""
+
+    __tablename__ = "bot_alert_states"
+
+    code = Column(String(64), primary_key=True)
+    status = Column(String(16), nullable=False, default="OK", comment="OK/FIRING")
+    observed_value = Column(JSON_VALUE, nullable=False, default=dict)
+    threshold = Column(JSON_VALUE, nullable=False, default=dict)
+    firing_since = Column(DateTime, nullable=True)
+    resolved_at = Column(DateTime, nullable=True)
+    observed_at = Column(DateTime, default=utc_now_naive, nullable=False)
+    changed_at = Column(DateTime, default=utc_now_naive, nullable=False)

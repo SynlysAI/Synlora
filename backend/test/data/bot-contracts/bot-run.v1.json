@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://plane.synlys.ai/contracts/agent-integration/bot-run.v1.json",
+  "title": "Bot Run v1",
+  "description": "One first-class bot run. It has its own conversation, workdir and runtime scope, and can ask questions, request approvals and be resumed independently.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["run_id", "thread_id", "instance_id", "item_id", "kind", "status", "requester", "started_at"],
+  "properties": {
+    "run_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "thread_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "instance_id": { "type": "string", "format": "uuid" },
+    "item_id": { "type": "string", "format": "uuid" },
+    "kind": { "enum": ["dispatch", "automation", "event", "look_around", "memory_upkeep"] },
+    "status": { "enum": ["pending", "running", "interrupted", "completed", "failed", "cancelled"] },
+    "requester": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "label"],
+      "properties": {
+        "kind": { "enum": ["user", "automation", "event", "bot"] },
+        "uid": { "type": ["string", "null"], "maxLength": 64 },
+        "plane_user_id": { "type": ["string", "null"], "format": "uuid" },
+        "label": { "type": "string", "maxLength": 120 }
+      }
+    },
+    "started_at": { "type": "string", "format": "date-time" },
+    "finished_at": { "type": "string", "format": "date-time" },
+    "error": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "message"],
+      "properties": {
+        "code": { "type": "string", "maxLength": 64 },
+        "message": { "type": "string", "maxLength": 500 }
+      }
+    },
+    "result": {
+      "type": ["object", "null"],
+      "required": ["schema"],
+      "properties": { "schema": { "const": "plane-agent-result.v1" } },
+      "description": "A plane-agent-result.v1 envelope on successful terminal state."
+    },
+    "plane_workspace_id": { "type": "string", "format": "uuid" },
+    "grant": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["run_grant_id", "expires_at"],
+      "properties": {
+        "run_grant_id": { "type": "string", "format": "uuid" },
+        "expires_at": { "type": "string", "format": "date-time" }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "status": { "enum": ["completed", "failed", "cancelled"] } },
+        "required": ["status"]
+      },
+      "then": { "required": ["finished_at"] }
+    },
+    {
+      "if": { "properties": { "status": { "const": "failed" } }, "required": ["status"] },
+      "then": { "required": ["error"] }
+    }
+  ]
+}

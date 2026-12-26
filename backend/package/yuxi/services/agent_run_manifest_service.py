@@ -18,7 +18,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from yuxi.agents.backends.paths import runtime_workdir_path
 from yuxi.agents.buildin import get_agent_backend
 from yuxi.agents.context import BaseContext, prepare_agent_runtime_context
-from yuxi.repositories.agent_repository import AgentRepository, published_manifest, validate_unattended_agent
+from yuxi.repositories.agent_repository import (
+    AgentRepository,
+    published_manifest,
+    validate_bot_unattended,
+    validate_unattended_agent,
+)
+from yuxi.services.bot_config import UNATTENDED_RUN_KINDS
 from yuxi.services.plane_context_service import (
     ResearchContextMetadata,
     is_schedule_surface,
@@ -152,6 +158,10 @@ async def prepare_run_execution(
     if agent_item is None:
         raise ValueError("智能体不存在或无权限访问")
     plane_runtime = (getattr(run, "origin_metadata", None) or {}).get("plane") or None
+    bot_runtime = (getattr(run, "origin_metadata", None) or {}).get("bot") or None
+    if bot_runtime and str(bot_runtime.get("kind") or "") in UNATTENDED_RUN_KINDS:
+        # 入队后配置可能变化：无值守运行执行前再查一次声明与无人值守约束。
+        validate_bot_unattended(agent_item)
     if (system_context := system_automation_context(plane_runtime)) is not None:
         # 入队后配置仍可能变化，以真正执行的记录为准。
         validate_system_agent(ResearchContextMetadata.model_validate(system_context), uid=user.uid, agent=agent_item)
@@ -194,7 +204,10 @@ async def prepare_run_execution(
     # 非 schema 可配置字段，仅本次执行可见，不进入 manifest
     if plane_runtime:
         context.plane_runtime = plane_runtime
-    elif run.run_type != "subagent":
+    if bot_runtime:
+        # Bot 运行元数据（实例、事项、种类）：装配与提示词按它分流，不进入 manifest。
+        context.bot_runtime = bot_runtime
+    elif run.run_type not in {"subagent", "bot"}:
         from yuxi.services.plane_data_reference_service import resolve_plane_reference_access
 
         # 原生对话的科研空间引用工具：开关与 Plane 绑定在每次运行时重新判定。

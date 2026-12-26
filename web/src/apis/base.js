@@ -63,10 +63,12 @@ function safeErrorData(errorData, status, publicMessage) {
  * 数组形态（FastAPI schema 校验，可能回显敏感输入）与字符串 detail 不适用此契约。
  */
 function extractBusinessErrorDetail(errorData) {
-  const detail = errorData?.detail
-  if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return null
-  if (typeof detail.code !== 'string' || typeof detail.message !== 'string') return null
-  return { code: detail.code, message: detail.message }
+  for (const detail of [errorData?.detail, errorData]) {
+    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) continue
+    if (typeof detail.code !== 'string' || typeof detail.message !== 'string') continue
+    return { code: detail.code, message: detail.message }
+  }
+  return null
 }
 
 function publicErrorMessage(url, status, headers, requiresAuth) {
@@ -253,6 +255,20 @@ export function apiPost(url, data = {}, options = {}, requiresAuth = true, respo
     url,
     {
       method: 'POST',
+      body: data instanceof FormData ? data : JSON.stringify(data),
+      ...options
+    },
+    requiresAuth,
+    responseType
+  )
+}
+
+/** 发送 PATCH 请求。 */
+export function apiPatch(url, data = {}, options = {}, requiresAuth = true, responseType = 'json') {
+  return apiRequest(
+    url,
+    {
+      method: 'PATCH',
       body: data instanceof FormData ? data : JSON.stringify(data),
       ...options
     },

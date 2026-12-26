@@ -1,9 +1,10 @@
 <template>
-  <ActionDropdown :upward="upward" v-model:open="open">
+  <ActionDropdown :upward="upward" :disabled="disabled" v-model:open="open">
     <template #trigger>
       <ActionTrigger
         :label="currentOption.label"
         :open="open"
+        :disabled="disabled"
         :class="{ 'is-trusted': modelValue === 'always_trust' }"
         collapse-label
       >
@@ -42,6 +43,7 @@ import ActionTrigger from '@/components/common/ActionTrigger.vue'
 
 const props = defineProps({
   upward: { type: Boolean, default: false },
+  disabled: { type: Boolean, default: false },
   modelValue: { type: String, default: 'default' }
 })
 
@@ -65,6 +67,7 @@ const currentOption = computed(
 )
 
 const selectMode = (mode) => {
+  if (props.disabled) return
   emit('update:modelValue', mode)
   open.value = false
 }

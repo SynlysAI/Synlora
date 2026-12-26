@@ -1,0 +1,198 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://plane.synlys.ai/contracts/agent-integration/bot-item.v1.json",
+  "title": "Bot Item v1",
+  "description": "One tracked piece of bot work. One run corresponds to exactly one item. Titles and summaries are model suggestions; recipients, severity and business actions are decided by Plane after verifying evidence.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["item_id", "instance_id", "status", "source", "title", "intent", "requester", "evidence_refs", "created_at", "updated_at"],
+  "properties": {
+    "item_id": { "type": "string", "format": "uuid" },
+    "instance_id": { "type": "string", "format": "uuid" },
+    "status": { "enum": ["NEEDS_YOU", "IN_PROGRESS", "SUGGESTED", "PLANNED", "CLOSED"] },
+    "source": { "enum": ["DISPATCH", "SCHEDULE", "EVENT", "LOOK_AROUND", "MEMORY_UPKEEP"] },
+    "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+    "summary": { "type": ["string", "null"], "maxLength": 2000 },
+    "done_means": {
+      "type": ["string", "null"],
+      "maxLength": 2000,
+      "description": "Completion criteria for this item; optional and set at creation."
+    },
+    "intent": { "type": "string", "maxLength": 4000 },
+    "requester": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "label"],
+      "properties": {
+        "kind": { "enum": ["user", "automation", "event", "bot"] },
+        "uid": { "type": ["string", "null"], "maxLength": 64 },
+        "plane_user_id": { "type": ["string", "null"], "format": "uuid" },
+        "label": { "type": "string", "maxLength": 120 }
+      }
+    },
+    "run": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["run_id", "thread_id", "status"],
+      "properties": {
+        "run_id": { "type": "string", "maxLength": 128 },
+        "thread_id": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "maxLength": 32 }
+      }
+    },
+    "decision": { "$ref": "#/$defs/decision" },
+    "answer": { "$ref": "#/$defs/answer" },
+    "result": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["envelope"],
+      "properties": {
+        "envelope": {
+          "type": "object",
+          "required": ["schema"],
+          "properties": { "schema": { "const": "plane-agent-result.v1" } },
+          "description": "The plane-agent-result.v1 envelope itself, validated by plane-agent-result.v1.json."
+        },
+        "landed_refs": {
+          "type": "array",
+          "items": { "type": "string", "maxLength": 500 },
+          "maxItems": 50,
+          "description": "References Plane created when landing the result, for example alert:<uuid>."
+        }
+      }
+    },
+    "evidence_refs": { "type": "array", "items": { "type": "string", "maxLength": 500 }, "maxItems": 50 },
+    "dedup_key": { "type": ["string", "null"], "maxLength": 190 },
+    "created_at": { "type": "string", "format": "date-time" },
+    "updated_at": { "type": "string", "format": "date-time" },
+    "closed_at": { "type": "string", "format": "date-time" },
+    "closed_reason": { "enum": ["completed", "failed", "cancelled", "dismissed", "superseded", "expired"] },
+    "close_note": {
+      "type": ["string", "null"],
+      "maxLength": 2000,
+      "description": "Human-readable closure note; optional and only meaningful when CLOSED."
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "status": { "const": "CLOSED" } }, "required": ["status"] },
+      "then": { "required": ["closed_at", "closed_reason"] }
+    },
+    {
+      "if": { "properties": { "status": { "const": "NEEDS_YOU" } }, "required": ["status"] },
+      "then": { "required": ["decision"] }
+    }
+  ],
+  "$defs": {
+    "question": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["question_id", "question", "options", "multi_select", "allow_other"],
+      "properties": {
+        "question_id": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "question": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "options": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["key", "label"],
+            "properties": {
+              "key": { "type": "string", "minLength": 1, "maxLength": 32 },
+              "label": { "type": "string", "minLength": 1, "maxLength": 200 }
+            }
+          },
+          "maxItems": 8
+        },
+        "multi_select": { "type": "boolean" },
+        "allow_other": { "type": "boolean" }
+      }
+    },
+    "decision": {
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "run_id", "created_at", "expires_at", "questions"],
+          "properties": {
+            "kind": { "const": "question" },
+            "run_id": { "type": "string", "maxLength": 128 },
+            "created_at": { "type": "string", "format": "date-time" },
+            "expires_at": { "type": "string", "format": "date-time" },
+            "questions": { "type": "array", "items": { "$ref": "#/$defs/question" }, "minItems": 1, "maxItems": 8 }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "run_id", "created_at", "expires_at", "tool"],
+          "properties": {
+            "kind": { "const": "approval" },
+            "run_id": { "type": "string", "maxLength": 128 },
+            "created_at": { "type": "string", "format": "date-time" },
+            "expires_at": { "type": "string", "format": "date-time" },
+            "tool": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["name", "args_preview"],
+              "properties": {
+                "name": { "type": "string", "maxLength": 120 },
+                "args_preview": { "type": "string", "maxLength": 1000 },
+                "resource": { "type": ["string", "null"], "maxLength": 500 }
+              }
+            },
+            "action_request_count": {
+              "type": "integer",
+              "minimum": 1,
+              "description": "Number of parallel tool calls covered by one approve/reject answer."
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "run_id", "created_at", "expires_at", "proposal"],
+          "properties": {
+            "kind": { "const": "proposal" },
+            "run_id": { "type": "string", "maxLength": 128 },
+            "created_at": { "type": "string", "format": "date-time" },
+            "expires_at": { "type": "string", "format": "date-time" },
+            "proposal": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["operation_id", "action", "summary", "href"],
+              "properties": {
+                "operation_id": { "type": "string", "format": "uuid" },
+                "action": { "type": "string", "maxLength": 40 },
+                "summary": { "type": "string", "maxLength": 1000 },
+                "href": { "type": "string", "maxLength": 2048 }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "answer": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["answered_by", "answered_at", "payload"],
+      "properties": {
+        "answered_by": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["uid"],
+          "properties": {
+            "uid": { "type": "string", "maxLength": 64 },
+            "plane_user_id": { "type": ["string", "null"], "format": "uuid" }
+          }
+        },
+        "answered_at": { "type": "string", "format": "date-time" },
+        "payload": {
+          "type": "object",
+          "description": "question: { answers: { <question_id>: <answer> } } with skipped questions absent. approval: { approved: bool }."
+        }
+      }
+    }
+  }
+}

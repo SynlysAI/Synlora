@@ -29,7 +29,7 @@ from yuxi.repositories.plane_session_compat_repository import (
 )
 from yuxi.services.agent_request_service import AgentRequestInput, RunOrigin, submit_agent_request
 from yuxi.services.agent_run_service import create_resume_run_view, request_cancel_agent_run
-from yuxi.services.conversation_service import create_thread_view
+from yuxi.services.conversation_service import create_thread_view, ensure_conversation_writable
 from yuxi.services.input_message_service import build_chat_input_message
 from yuxi.services.plane_artifact_delivery import (
     HTTP_PUT_MIN_BYTES,
@@ -342,6 +342,7 @@ class PlaneSessionCompatService:
         if body.get("archived") is not None:
             updates["status"] = "archived" if body["archived"] else "active"
         if body.get("approval_mode") is not None:
+            ensure_conversation_writable(conversation)
             mode = body["approval_mode"]
             if mode not in ("always_allow", "ask_for_dangerous"):
                 raise HTTPException(422, "approval_mode 非法")
@@ -380,6 +381,7 @@ class PlaneSessionCompatService:
     ) -> dict:
         """提交 v1 run：上下文校验、幂等映射、FIFO 提交与 user/message 事件。"""
         conversation = await self.get_own_session(thread_id, user)
+        ensure_conversation_writable(conversation)
         plane_meta_store = dict((conversation.extra_metadata or {}).get("plane") or {})
         stored_context = plane_meta_store.get("research_context")
         bound_context = ResearchContextMetadata.model_validate(stored_context) if stored_context else None
@@ -544,6 +546,10 @@ class PlaneSessionCompatService:
         提交的 resume 值同形，跳过的题不出现；未提供时沿用纯文本形状。
         """
         mapping = await self._own_mapping(v1_run_id, user)
+        conversation = await ConversationRepository(self.db).get_conversation_by_thread_id(mapping.thread_id)
+        if conversation is None or conversation.uid != str(user.uid):
+            raise HTTPException(404, "对话线程不存在")
+        ensure_conversation_writable(conversation)
         current_run_id = await self._current_run_id(mapping)
         repo = AgentRunRepository(self.db)
         run = await repo.get_run_for_user(current_run_id, str(user.uid)) if current_run_id else None
@@ -574,6 +580,10 @@ class PlaneSessionCompatService:
     async def cancel_run(self, v1_run_id: str, user) -> dict:
         """取消 run；等待回答或审批的 run 直接收敛为 cancelled，释放线程。"""
         mapping = await self._own_mapping(v1_run_id, user)
+        conversation = await ConversationRepository(self.db).get_conversation_by_thread_id(mapping.thread_id)
+        if conversation is None or conversation.uid != str(user.uid):
+            raise HTTPException(404, "对话线程不存在")
+        ensure_conversation_writable(conversation)
         current_run_id = await self._current_run_id(mapping)
         repo = AgentRunRepository(self.db)
         while current_run_id:

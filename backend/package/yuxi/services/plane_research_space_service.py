@@ -153,7 +153,7 @@ async def get_research_space_tree(
         raise PlaneWorkspaceTreeError(
             404,
             "plane_binding_missing",
-            "当前账号未绑定 Plane 科研空间，请使用 OpenEVA 账号登录或联系管理员绑定。",
+            "当前账号未绑定 Plane 科研空间。请在 Plane 个人设置中配置 Synlora 访问令牌后重新进入，或联系管理员。",
         )
     if not (plane_config.plane_base_url or "").strip() or not (plane_config.plane_service_token or "").strip():
         raise PlaneWorkspaceTreeError(503, "plane_not_configured", "Plane 科研空间服务未配置。")

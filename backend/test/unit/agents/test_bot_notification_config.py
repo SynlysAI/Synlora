@@ -1,0 +1,125 @@
+"""Bot 通知配置的解析、合并与协议序列化。"""
+
+from __future__ import annotations
+
+import pytest
+from yuxi.agents.bot_manifest import BotDeclarationError, parse_notification_config
+from yuxi.services import bot_service
+from yuxi.services.bot_errors import BotError
+from yuxi.storage.postgres.models_business import BotInstance
+from yuxi.utils.datetime_utils import utc_now_naive
+
+pytestmark = pytest.mark.unit
+
+
+def _instance(**changes) -> BotInstance:
+    values = {
+        "id": "11111111-1111-1111-1111-111111111111",
+        "bot_slug": "plane-alert-judge",
+        "manifest_revision": "rev",
+        "manifest_snapshot": {},
+        "visibility": "personal",
+        "scope_key": "user:u1",
+        "owner_uid": "u1",
+        "team_department_ids": [],
+        "team_user_uids": [],
+        "plane_workspace_id": None,
+        "plane_workspace_key": "",
+        "plane_workspace_slug": "",
+        "plane_ask_scope": "",
+        "plane_ask_user_ids": [],
+        "status": "ACTIVE",
+        "invalid_reason": "",
+        "approval_mode": None,
+        "memory_enabled": False,
+        "look_around_enabled": False,
+        "memory_upkeep_enabled": False,
+        "concurrency_limit": 2,
+        "daily_unattended_limit": 20,
+        "display_name": "科研链预警判定",
+        "display_avatar": {},
+        "notification_config": {},
+        "revision": 1,
+        "creation_request_id": "req-1",
+        "creation_intent_hash": "hash",
+        "last_activity_at": None,
+        "created_at": utc_now_naive(),
+        "updated_at": utc_now_naive(),
+    }
+    values.update(changes)
+    return BotInstance(**values)
+
+
+def test_parse_notification_config_keeps_explicit_fields_only():
+    """部分覆盖只回传显式设置的字段，不把默认值写成覆盖。"""
+    parsed = parse_notification_config({"channels": {"email": True}, "limits": {"daily_cap": 3}})
+
+    assert parsed == {"channels": {"email": True}, "limits": {"daily_cap": 3}}
+
+
+def test_parse_notification_config_accepts_empty_and_rejects_bad_shapes():
+    """空对象表示沿用默认值；非对象与不合法组合被拒绝。"""
+    assert parse_notification_config({}) == {}
+    assert parse_notification_config(None) == {}
+    with pytest.raises(BotDeclarationError):
+        parse_notification_config("nope")
+    with pytest.raises(BotDeclarationError):
+        parse_notification_config({"recipients": {"mode": "roles"}})
+    with pytest.raises(BotDeclarationError):
+        parse_notification_config({"recipients": {"mode": "owner", "roles": ["mentor"]}})
+    with pytest.raises(BotDeclarationError):
+        parse_notification_config({"escalation": {"mode": "roles"}})
+    with pytest.raises(BotDeclarationError):
+        parse_notification_config({"escalation": {"mode": "owner", "roles": ["main_pi"]}})
+    with pytest.raises(BotDeclarationError):
+        parse_notification_config({"limits": {"daily_cap": 101}})
+
+
+def test_validate_notification_wraps_declaration_error_as_bot_error():
+    """用例层把声明错误收敛为 ``bot_invalid_request``，合法覆盖原样返回。"""
+    with pytest.raises(BotError) as excinfo:
+        bot_service._validate_notification({"recipients": {"mode": "roles"}})
+
+    assert excinfo.value.code == "bot_invalid_request"
+    assert bot_service._validate_notification({"channels": {"email": True}}) == {"channels": {"email": True}}
+
+
+def test_notification_config_merges_declaration_defaults_and_instance_overrides():
+    """实例覆盖逐节合并声明默认值；未覆盖的节保留默认值。"""
+    instance = _instance(
+        manifest_snapshot={
+            "notification_defaults": {
+                "recipients": {"mode": "roles", "roles": ["mentor", "main_pi"], "include_owner": True},
+                "escalation": {"enabled": True, "after_hours": 24, "mode": "roles", "roles": ["main_pi"]},
+                "channels": {"inbox": True, "email": False, "webhook": False},
+                "limits": {"daily_cap": 5, "cooldown_hours": 24},
+            }
+        },
+        notification_config={"limits": {"daily_cap": 2}, "channels": {"email": True}},
+    )
+
+    merged = bot_service._notification_config(instance)
+
+    assert merged["recipients"] == {"mode": "roles", "roles": ["mentor", "main_pi"], "include_owner": True}
+    assert merged["escalation"]["after_hours"] == 24
+    assert merged["channels"] == {"inbox": True, "email": True, "webhook": False}
+    assert merged["limits"] == {"daily_cap": 2, "cooldown_hours": 24}
+
+
+def test_serialize_instance_and_bind_payload_include_notification():
+    """有配置时实例序列化与绑定请求都带 notification；无配置时省略。"""
+    instance = _instance(
+        manifest_snapshot={"notification_defaults": {"channels": {"inbox": True}}},
+        notification_config={"recipients": {"mode": "owner"}},
+    )
+
+    payload = bot_service.serialize_instance(instance)
+    bind_payload = bot_service.bind_payload(instance)
+
+    assert payload["notification"]["channels"] == {"inbox": True}
+    assert payload["notification"]["recipients"] == {"mode": "owner"}
+    assert bind_payload["notification"] == payload["notification"]
+
+    empty = _instance()
+    assert "notification" not in bot_service.serialize_instance(empty)
+    assert "notification" not in bot_service.bind_payload(empty)

@@ -64,6 +64,32 @@ const router = createRouter({
       ]
     },
     {
+      path: '/bots/:instance_id?',
+      name: 'Bots',
+      component: AppLayout,
+      children: [
+        {
+          path: '',
+          name: 'BotsComp',
+          component: () => import('@/views/BotsView.vue'),
+          meta: { keepAlive: false, requiresAuth: true }
+        }
+      ]
+    },
+    {
+      path: '/bot-templates',
+      name: 'BotTemplates',
+      component: AppLayout,
+      children: [
+        {
+          path: '',
+          name: 'BotTemplatesComp',
+          component: () => import('@/views/BotTemplatesView.vue'),
+          meta: { keepAlive: false, requiresAuth: true }
+        }
+      ]
+    },
+    {
       path: '/dashboard',
       name: 'dashboard',
       component: AppLayout,

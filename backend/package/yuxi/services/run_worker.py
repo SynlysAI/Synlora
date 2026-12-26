@@ -73,7 +73,7 @@ RUN_CANCEL_POLL_SECONDS = 0.2
 RUN_DURABLE_CANCEL_POLL_SECONDS = 1.0
 RUN_LEASE_SECONDS = 120
 RUN_HEARTBEAT_SECONDS = 30
-SUPPORTED_RUN_TYPES = {"chat", "resume", "subagent"}
+SUPPORTED_RUN_TYPES = {"chat", "resume", "subagent", "bot"}
 WORKER_ID = f"worker-{uuid.uuid4().hex}"
 _RECONCILIATION_TASK_KEY = "agent_run_reconciliation_task"
 _TASK_RECONCILIATION_TASK_KEY = "durable_task_reconciliation_task"
@@ -110,7 +110,7 @@ async def _validate_run_workdir_binding(run: AgentRun) -> AuthorizedWorkdir:
         persisted_scope = str(run.runtime_scope_id or "").strip()
         if not persisted_scope:
             raise NonRetryableRunError("AgentRun 缺少 runtime scope")
-        if run.run_type in {"chat", "resume"} and persisted_scope != str(run.conversation_thread_id):
+        if run.run_type in {"chat", "resume", "bot"} and persisted_scope != str(run.conversation_thread_id):
             raise NonRetryableRunError(f"{str(run.run_type).capitalize()} AgentRun 的 runtime scope 非法")
 
         if run.run_type == "subagent":
@@ -1091,7 +1091,7 @@ async def process_agent_run(ctx, run_id: str):
                     on_prepared=record_prepared,
                     model_request_recorder=model_request_recorder,
                 )
-            elif run_type in {"chat", "subagent"}:
+            elif run_type in {"chat", "subagent", "bot"}:
                 stream = stream_agent_chat(
                     agent_slug=agent_slug,
                     thread_id=thread_id,
@@ -1274,6 +1274,11 @@ async def process_agent_run(ctx, run_id: str):
                     payload={"chunk": interrupt_chunk},
                 )
             terminal_set = transition.status in TERMINAL_RUN_STATUSES
+            if run_type == "bot":
+                # Bot 运行被决策中断：把决策写进事项并置为待你处理（尽力而为）。
+                from yuxi.services.bot_run_service import notify_bot_run_interrupt
+
+                await notify_bot_run_interrupt(run_id=run_id, chunk=interrupt_chunk)
 
         if not terminal_set:
             if await run_ctx.is_cancelled():
@@ -1476,6 +1481,11 @@ async def process_agent_run(ctx, run_id: str):
             final_run = None
         if final_run and final_run.status in TERMINAL_RUN_STATUSES:
             await _finish_execution_tree_children(final_run)
+        if final_run and run_type == "bot" and final_run.status in {"completed", "failed", "cancelled"}:
+            # Bot 运行终态：投影结果、关闭事项并排队结算 grant（尽力而为）。
+            from yuxi.services.bot_run_service import notify_bot_run_terminal
+
+            await notify_bot_run_terminal(run_id=run_id)
         if final_run and final_run.status == "cancelled":
             await clear_cancel_signal(run_id)
         # completed 后尝试派发线程的下一个排队请求
@@ -1496,6 +1506,19 @@ async def _load_input_message(message_id: int | None) -> Message | None:
         return result.scalar_one_or_none()
 
 
+async def _reconcile_bots() -> None:
+    """周期收敛常驻 Bot：事项投影、决策过期、Plane 调用重试与到期自动化。"""
+    from yuxi.services.bot_scheduler import reconcile_bots
+
+    try:
+        summary = await reconcile_bots()
+    except Exception:
+        logger.error("Failed to reconcile resident bots", exc_info=True)
+        return
+    if summary.get("due", {}).get("started") or summary.get("outbox", {}).get("failed"):
+        logger.info("bot reconcile summary: %s", summary)
+
+
 async def _reconcile_agent_run_leases_forever() -> None:
     """周期收敛失去 heartbeat 的 Run；多个 worker 并发执行仍由行锁保证单赢家。"""
     while True:
@@ -1510,6 +1533,7 @@ async def _reconcile_agent_run_leases_forever() -> None:
             await recover_pending_dispatches()
             await recover_scheduled_dispatches()
             await claim_and_dispatch_due_jobs()
+            await _reconcile_bots()
             await _publish_reconciliation_health()
         except asyncio.CancelledError:
             raise
@@ -1590,6 +1614,7 @@ async def _worker_startup(ctx):
     await _publish_task_reconciliation_health()
     await recover_scheduled_dispatches()
     await claim_and_dispatch_due_jobs()
+    await _reconcile_bots()
     await _publish_reconciliation_health()
     ctx[_RECONCILIATION_TASK_KEY] = asyncio.create_task(_reconcile_agent_run_leases_forever())
     ctx[_TASK_RECONCILIATION_TASK_KEY] = asyncio.create_task(_reconcile_durable_tasks_forever())

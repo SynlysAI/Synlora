@@ -4,6 +4,59 @@
 
 同一版本的多次更新按功能归并。后续修复某项功能引入的问题时，直接更新原条目，避免同一问题在多个位置重复出现。当前版本的条目优先说明用户影响、操作变化和验证边界；实现细节只保留对升级、排障或贡献有帮助的部分。
 
+## v0.24.0.dev2
+
+### 常驻 Bot M5 收尾
+
+- 事项：`bot-item.v1` 新增可选 `done_means` 与 `close_note`。派发时写完成标准，关闭时写关闭说明；`item.created` 与 `item.closed` 事件携带同名字段，Plane 镜像与两端界面同步展示。
+- 观测：Plane 可通过服务端 `/api/v1/bots/observability` 读取本端全局指标，形成与 Plane 本地授权/投递/grant 的统一只读视图；模型用量窗口改为 `finished_at`，与运行失败率口径一致。
+- 升级：business schema v18 → v19，为 `bot_items` 补 `done_means`、`close_note`；真实 PostgreSQL 测试覆盖 v15 → v19 全链路，重复执行幂等。
+- 边界：M4 一周观察窗口仍在进行；本版本不宣称观察通过，93 生产未触碰。
+- 决策见 [常驻 Bot M5 收尾](./decisions/implemented/2026-12-26-resident-bots-m5-followup.md)。
+
+## v0.24.0.dev1
+
+### 常驻 Bot M5
+
+- 声明回填：新增 `python -m yuxi.services.bot_backfill`，默认 dry-run，`--apply` 只补缺失字段并输出报告。`purpose` 取描述或名称，空描述/截断写 `purpose_pending`；头像、入口和能力从存量图标与 v1 清单确定性派生。预置转带版本模板，`installed_from` 副本保持独立；已有字段和原始配置不删除。
+- 旧计划迁移：`import-plans` 按稳定 `plan_id`、幂等键和摘要创建个人实例与 `SCHEDULE` 自动化，单项保存点保证失败无半成品，重复或部分失败重试不重复创建。导入只登记绑定 outbox，不启动运行、不取 Plane grant；新增 rollback 端点，只暂停实例并停用自动化。
+- 市场退场：旧市场接口固定返回 `410 agent_market_retired` 与 `Deprecation: true`；`config_json.market` 不再参与目录、保存、模板与授权，原值保留供回滚。模板库只发布显式模板，已安装副本继续独立管理。
+- 观测与告警：新增管理员观测接口、v1 服务端只读聚合、人工派发抽检、长期 `PENDING_BINDING` 状态与阈值切换日志；模型用量按实例、来源和是否无值守拆分。新增 `SYNLORA_BOT_OBSERVATION_WINDOW_HOURS` 与 `SYNLORA_BOT_PENDING_BINDING_ALERT_SECONDS`。
+- 升级：business schema v17 → v18，创建计划导入请求/映射、人工抽检与告警状态表；重复执行幂等，不删除旧表、旧计划或历史。旧市场和新的不兼容边界要求按 `0.24` 升级，回滚使用前一发布与备份。
+- 边界：M4 一周观察窗口仍在进行，本版本不宣称其通过；93 生产未触碰。92 迁移演练与本机验证见 Plane 仓库 M5 验收记录。
+
+## v0.23.0.dev1
+
+### 常驻 Bot M4
+
+- 周期：工作日、多星期与 IANA 时区继续可用；新增 `times` 表达一天多个明确时点，四处看看默认工作日 `08:00/12:00/16:00/20:00`，夜间记忆整理默认每天 03:00 后等实例空闲。开启对应开关且没有同类自动化时自动生成默认项。
+- 事件：`chain_ids/project_ids/statuses/severity` 两侧统一校验与匹配；Plane 订阅整体替换、HMAC 投递、退避重试与对账继续生效；24 小时内并发重复事件用数据库锁和事项去重收敛，事件风暴受每日配额、实例并发与单用户 5 并发约束。
+- 自动化：四处看看保持只读并在无发现时直接完成，24 小时内重复建议转为 `CLOSED(superseded)`；夜间整理无工具、不取 Plane grant，只装配空工具面。
+- 记忆：`memory.updated` 事件补充 `author_kind`（修订列自 M1 已存在），新增 `memory.reviewed` 事件与 `/memory/review` 端点；确认审阅、后续新修订（人工或 Bot 写入）或撤销都会清除待审状态。
+- 通知：Plane 按收件人应用每日上限与冷却，无发现不提醒，失败与超时按规则通知或升级；记忆待审只通知 owner，收件箱只对 owner 与管理员可见。
+- 兼容：新增字段与事件在同一 v1 文档内扩展，两端契约快照同步更新；严格按旧 schema 校验的消费端需同步升级；v1 无法表达的周期仍不发布定时入口。本版本无数据库迁移。
+
+## v0.22.0.dev1
+
+### 功能
+
+- 常驻 Bot M1：契约与底座，不含界面。`agents` 记录的 `config_json.bot` 即 Bot 声明；目录（`GET /api/agent`）同时发布 `bot` 与 `automation_state`。声明自动化但不满足无人值守约束的整条不发布，自建未批准只发布对话入口；工作日与多星期周期在 v1 清单无法表达时省略 `schedule` 与 `task`，旧 Plane 继续按 v1 清单工作。
+- 常驻 Bot M2：课题巡检消费 Plane 预计算的变更链与窗口；Bot 首页按待你处理、进行中、建议、计划、已关闭展示事项与决策卡，支持回答、忽略、重跑和查看运行过程；运行、审批与重跑继续绑定真实事项账本。
+- 常驻 Bot M3：侧栏与 Bot 首页补齐自动化、记忆修订、运行和精简设置；模板库替换市场，支持 24 个内置头像与 PNG/SVG/JPG 上传；主助手可用 `bot_draft` 生成不落库草稿卡，确认后原子创建 Agent 与实例；实例可见性、团队、谁能问、定义与高级参数、记忆和自动化进入统一管理面。
+- 主会话与派发：主对话固定主助手，不再按智能体切换；`@Bot` 只插入派发标记，由主助手调用 `bot_start`；M3 前创建的旧智能体会话只读回放，M3 后新建的程序化直连线程仍可供既有 run API 使用。
+- 账本：实例、事项、事项事件、自动化、记忆、记忆修订、对外调用队列七张表，业务 schema 升到 v16；`agent_runs.run_type` 增加 `bot`。启用实例时向 Plane `bind`，运行前向 Plane `authorize-run` 取只读 grant，终态回调 `settle`；对 Plane 的失败调用进 `bot_outbox_calls` 按 60 秒重试，`bind` 10 次失败后实例转 `INVALID(binding_revoked)`。
+- 一等运行：主会话用 `bot_start`、`bot_await`、`bot_status`、`bot_cancel` 派发，不切换智能体；Bot 运行有独立会话、Workdir 与 runtime scope，可提问（`needs_you`）与续跑。无值守运行只装配 Plane 注入的只读工具、以启用者身份授权，不提问不审批；运行创建失败一律把事项收敛为 `CLOSED(failed)`。
+- 调度与事件：定时自动化按到期领取；`POST /api/v1/bot-triggers` 接收 Plane 的事件推送（HMAC 签名，密钥 `PLANE_BOT_TRIGGER_SECRET` 缺省复用 `PLANE_SERVICE_TOKEN`），按订阅匹配并去重后起事件运行。「四处看看」在 M1 落地为 `SUGGESTED` 事项。
+- 记忆与草稿：实例级 Markdown 记忆只追加修订，可撤销到指定修订；`POST /api/bots/drafts` 生成 30 分钟 Redis 草稿。
+- 接口：原生 `/api/bots`（实例、模板库、草稿、事项与决策、运行、自动化、记忆）与 v1 兼容 `/api/v1/bots*`、`/api/v1/bot-items*`、`/api/v1/bot-runs*`、`/api/v1/bot-triggers`。总开关 `SYNLORA_BOTS_ENABLED`（默认开）关闭时不下发 `bot`、不收触发、Bot 端点返回 404。
+- 预置 `plane-topic-patrol` 与 `plane-alert-judge` 带 Bot 声明。
+
+### 边界
+
+- 升级含 schema 迁移（business v15 → v17）：M1 创建 Bot 账本并升到 v16，M2 为实例补通知配置列并升到 v17；M3 不再改 schema。开发环境先停 `api` 与 `worker` 再更新代码，`docker compose up -d api worker` 会先跑 `storage-migrator`；`scripts/deploy.sh test` 会拒绝 schema 不一致的日常更新。
+- 目录可见性与 `authorize-ask` 的 30 秒缓存按进程生效，多 worker 之间可能各自缓存；只影响可见性延迟，不影响授权。
+- 决策见 [常驻 Bot M1](./decisions/implemented/2026-12-25-resident-bots-m1.md) 与 [常驻 Bot M3](./decisions/implemented/2026-12-25-resident-bots-m3.md)；92 实例验收与真实模型下的运行见验收记录。
+
 ## v0.21.0.dev6
 
 ### 优化

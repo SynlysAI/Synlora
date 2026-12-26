@@ -481,25 +481,26 @@ def issue_plane_delegated_token(
     plane_user_id: str,
     plane_workspace_id: str,
     account_link_id: str,
+    workspace_admin: bool = False,
 ) -> str:
     """签发 Plane 委托令牌（24 小时）。
 
     供 Plane BFF 调用接口与门户免登跳转（`#token=`）共用；门户会话直接持有该令牌，
     有效期即门户页面免重新登录的时长。
     """
-    return AuthUtils.create_access_token(
-        {
-            "sub": str(user.id),
-            "username": user.username,
-            "role": "user",
-            "auth": "plane",
-            "plane_delegated": True,
-            "plane_user_id": plane_user_id,
-            "plane_workspace_id": plane_workspace_id,
-            "account_link_id": account_link_id,
-        },
-        timedelta(hours=PLANE_DELEGATED_TTL_HOURS),
-    )
+    payload = {
+        "sub": str(user.id),
+        "username": user.username,
+        "role": "user",
+        "auth": "plane",
+        "plane_delegated": True,
+        "plane_user_id": plane_user_id,
+        "plane_workspace_id": plane_workspace_id,
+        "account_link_id": account_link_id,
+    }
+    if workspace_admin:
+        payload["plane_workspace_admin"] = True
+    return AuthUtils.create_access_token(payload, timedelta(hours=PLANE_DELEGATED_TTL_HOURS))
 
 
 def plane_claims_from_payload(payload: dict[str, Any]) -> dict[str, Any]:
@@ -513,4 +514,6 @@ def plane_claims_from_payload(payload: dict[str, Any]) -> dict[str, Any]:
             claims[key] = value
     if payload.get("plane_delegated"):
         claims["plane_delegated"] = True
+    if payload.get("plane_workspace_admin") is True:
+        claims["plane_workspace_admin"] = True
     return claims

@@ -2,11 +2,11 @@
 
 | 项目     | 内容                                                                                                                   |
 | -------- | ---------------------------------------------------------------------------------------------------------------------- |
-| 文档状态 | 已确认并实现（2026-12-21）                                                                                              |
+| 文档状态 | 历史原型（2026-12-26 市场接口已退场，仅保留作回滚与设计记录）                                                            |
 | 日期     | 2026-12-21                                                                                                             |
 | 对应决策 | [智能体市场与能力摘要](../develop-guides/decisions/implemented/2026-12-21-agent-market-and-capability-summary.md)         |
 | 上游规范 | [产品体验与界面设计规范](../develop-guides/design.md)                                                                    |
-| 原型     | [`prototypes/agent-market.html`](prototypes/agent-market.html)，自包含静态页面，示例数据，不连接后端                    |
+| 原型     | `prototypes/agent-market.html`，自包含静态页面，示例数据，不连接后端；不进入 VitePress 站点                         |
 
 ## 1. 目的与范围
 

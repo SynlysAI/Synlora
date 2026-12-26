@@ -21,11 +21,14 @@ from yuxi.agents.middlewares import (
     create_memory_middleware,
     create_summary_middleware_from_context,
 )
+from yuxi.agents.middlewares.bot_memory import create_bot_memory_middleware
+from yuxi.agents.middlewares.bot_task import create_bot_task_middleware
 from yuxi.agents.middlewares.skills import SkillsMiddleware
 from yuxi.agents.middlewares.subagent_task import create_subagent_task_middleware
 from yuxi.agents.tool_approval import create_tool_approval_middleware, normalize_tool_approval_mode
 from yuxi.agents.toolkits.service import resolve_configured_runtime_tools
 from yuxi.models.chat import load_chat_model, resolve_chat_model_spec
+from yuxi.services.bot_config import UNATTENDED_RUN_KINDS
 from yuxi.services.plane_context_service import is_schedule_surface, system_automation_context
 
 from .context import ChatBotContext
@@ -33,7 +36,7 @@ from .prompt import TODO_MID_PROMPT, build_prompt_with_context
 from .state import ChatBotState
 
 
-async def _build_middlewares(context, backend):
+async def _build_middlewares(context, backend, *, bot_run: bool = False):
     """构建中间件列表"""
     middlewares = [
         # 最外层隔离普通工具异常，保留取消与 interrupt 的传播。
@@ -45,9 +48,18 @@ async def _build_middlewares(context, backend):
         ),
         SkillsMiddleware(),
     ]
-    memory_middleware = await create_memory_middleware(context)
-    if memory_middleware:
-        middlewares.append(memory_middleware)
+    if bot_run:
+        # Bot 运行注入实例记忆（作为数据），不注入用户级 Memory，也不挂派发工具。
+        bot_memory = await create_bot_memory_middleware(context)
+        if bot_memory:
+            middlewares.append(bot_memory)
+    else:
+        memory_middleware = await create_memory_middleware(context)
+        if memory_middleware:
+            middlewares.append(memory_middleware)
+        bot_task_middleware = await create_bot_task_middleware(context)
+        if bot_task_middleware:
+            middlewares.append(bot_task_middleware)
     subagent_middleware = await create_subagent_task_middleware(context)
     if subagent_middleware:
         middlewares.append(subagent_middleware)
@@ -88,6 +100,8 @@ class ChatbotAgent(BaseAgent):
             raise ValueError("构图需要已准备的 Context")
         model_spec = resolve_chat_model_spec(context.model)
         plane_runtime = getattr(context, "plane_runtime", None)
+        bot_runtime = getattr(context, "bot_runtime", None)
+        bot_kind = str((bot_runtime or {}).get("kind") or "")
         if (system_context := system_automation_context(plane_runtime)) is not None:
             from yuxi.services.plane_mcp_client import build_plane_runtime_tools
 
@@ -103,6 +117,23 @@ class ChatbotAgent(BaseAgent):
             # 工具面按会话 grant 的 allowed_tools 过滤。
             tools = await resolve_configured_runtime_tools(context, unattended=True)
             middlewares = [PatchToolCallsMiddleware(), NetworkRetryMiddleware(), TokenUsageMiddleware()]
+        elif bot_runtime and bot_kind in UNATTENDED_RUN_KINDS:
+            # Bot 无值守运行：只装配 Plane 注入的只读工具；记忆整理不装配任何工具。
+            tools = (
+                [] if bot_kind == "memory_upkeep" else await resolve_configured_runtime_tools(context, unattended=True)
+            )
+            middlewares = [PatchToolCallsMiddleware(), NetworkRetryMiddleware(), TokenUsageMiddleware()]
+            if bot_kind != "memory_upkeep":
+                # 记忆整理的输入正文已带当前记忆；其余无值守运行按数据注入实例记忆。
+                bot_memory = await create_bot_memory_middleware(context)
+                if bot_memory:
+                    middlewares.append(bot_memory)
+        elif bot_runtime:
+            # Bot 派发类运行：可提问、可审批、可交付；不挂 bot_task，避免递归派发。
+            await sync_agent_context_skills(context)
+            backend = create_agent_composite_backend(context)
+            tools = await resolve_configured_runtime_tools(context)
+            middlewares = await _build_middlewares(context, backend, bot_run=True)
         else:
             await sync_agent_context_skills(context)
             backend = create_agent_composite_backend(context)

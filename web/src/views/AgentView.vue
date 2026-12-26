@@ -1,7 +1,6 @@
 <template>
   <div class="agent-view">
     <div class="agent-view-body">
-      <!-- 中间内容区域 -->
       <div class="content">
         <AgentChatComponent
           ref="chatComponentRef"
@@ -9,151 +8,28 @@
           :initial-project-id="routeDraftProjectId"
           :is-new-conversation="!getRouteThreadId()"
           @thread-change="handleThreadChange"
-        >
-          <template #input-actions-left="{ hasActiveThread, isCreatingThread }">
-            <ActionDropdown
-              upward
-              v-if="selectedAgentId"
-              v-model:open="agentDropdownOpen"
-              v-model:search="agentSearchKeyword"
-              search-placeholder="搜索智能体"
-              :disabled="isCreatingThread"
-            >
-              <template #trigger>
-                <ActionTrigger
-                  :label="currentAgentLabel"
-                  :open="agentDropdownOpen"
-                  :disabled="isCreatingThread"
-                  collapse-label
-                >
-                  <template #icon>
-                    <FallbackAvatar
-                      v-if="currentAgentOption"
-                      :src="currentAgentOption.icon"
-                      :default-src="currentAgentOption.defaultIcon"
-                      :name="currentAgentOption.label"
-                      :seed="currentAgentOption.value || currentAgentOption.label"
-                      kind="agent"
-                      :size="20"
-                      shape="rounded"
-                      alt=""
-                    />
-                  </template>
-                </ActionTrigger>
-              </template>
-              <div v-if="!filteredAgentOptions.length" class="agent-switch-empty" role="status">
-                暂无匹配智能体
-              </div>
-              <button
-                v-for="agent in filteredAgentOptions"
-                :key="agent.value"
-                type="button"
-                class="config-dropdown-item"
-                :class="{
-                  selected: agent.value === selectedAgentId,
-                  disabled: hasActiveThread && agent.value !== selectedAgentId
-                }"
-                @click="handleAgentSwitch(agent.value, hasActiveThread, isCreatingThread)"
-              >
-                <FallbackAvatar
-                  class="config-dropdown-item-icon-image"
-                  :src="agent.icon"
-                  :default-src="agent.defaultIcon"
-                  :name="agent.label"
-                  :seed="agent.value || agent.label"
-                  kind="agent"
-                  :size="24"
-                  shape="rounded"
-                  :alt="`${agent.label}图标`"
-                />
-                <span class="config-dropdown-item-label" :title="agent.label">{{
-                  agent.label
-                }}</span>
-                <span v-if="agent.isBuiltin" class="config-dropdown-item-badge">内置</span>
-                <Check
-                  v-if="agent.value === selectedAgentId"
-                  :size="14"
-                  class="config-dropdown-item-check"
-                />
-              </button>
-              <template #footer>
-                <div v-if="hasActiveThread" class="config-dropdown-hint">
-                  当前对话已绑定智能体，新对话可切换。
-                </div>
-
-                <div class="config-dropdown-divider"></div>
-
-                <div class="config-dropdown-actions">
-                  <button
-                    type="button"
-                    class="config-dropdown-item action-item"
-                    @click="openAgentManagement"
-                  >
-                    <Settings2 :size="15" class="config-dropdown-item-icon" />
-                    <span class="config-dropdown-item-label">编辑智能体</span>
-                  </button>
-                  <button
-                    type="button"
-                    class="config-dropdown-item action-item"
-                    @click="openCreateAgent"
-                  >
-                    <Plus :size="15" class="config-dropdown-item-icon" />
-                    <span class="config-dropdown-item-label">新建智能体</span>
-                  </button>
-                </div>
-              </template>
-            </ActionDropdown>
-          </template>
-        </AgentChatComponent>
+        />
       </div>
     </div>
-    <AgentEditModal
-      ref="agentEditModalRef"
-      :backend-options="agentBackendOptions"
-      @saved="handleAgentSaved"
-    />
   </div>
 </template>
 
 <script setup>
-import { computed, nextTick, ref, watch } from 'vue'
-import { message } from 'ant-design-vue'
-import { Settings2, Check, Plus } from '@lucide/vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { agentApi } from '@/apis/agent_api'
-import ActionDropdown from '@/components/common/ActionDropdown.vue'
-import ActionTrigger from '@/components/common/ActionTrigger.vue'
 import AgentChatComponent from '@/components/AgentChatComponent.vue'
-import AgentEditModal from '@/components/model-management/AgentEditModal.vue'
-import { isBuiltinAgent, useAgentStore } from '@/stores/agent'
+import { BUILTIN_AGENT_ID, useAgentStore } from '@/stores/agent'
 import { handleChatError } from '@/utils/errorHandler'
-import { generatePixelAvatar } from '@/utils/pixelAvatar'
-import { normalizeAgentBackendOption } from '@/utils/agentConfigUtils'
-import FallbackAvatar from '@/components/common/FallbackAvatar.vue'
 
-import { storeToRefs } from 'pinia'
-
-// 组件引用
 const chatComponentRef = ref(null)
-const agentEditModalRef = ref(null)
-
-// Stores
 const agentStore = useAgentStore()
 const route = useRoute()
 const router = useRouter()
-
-// 从 agentStore 中获取响应式状态
-const { agents, selectedAgentId, isLoadingConfig } = storeToRefs(agentStore)
 
 const syncingRouteThread = ref(false)
 
 const getRouteThreadId = () => {
   const value = route.params.thread_id
-  return typeof value === 'string' ? value : ''
-}
-
-const getRouteAgentId = () => {
-  const value = route.query.agent_id
   return typeof value === 'string' ? value : ''
 }
 
@@ -163,6 +39,13 @@ const routeDraftProjectId = computed(() => {
   return typeof value === 'string' ? value : ''
 })
 
+const ensureMainAssistant = async () => {
+  if (!agentStore.isInitialized) await agentStore.initialize()
+  if (agentStore.selectedAgentId !== BUILTIN_AGENT_ID) {
+    await agentStore.selectAgent(BUILTIN_AGENT_ID)
+  }
+}
+
 const syncSelectedThreadFromRoute = async () => {
   const chatComponent = chatComponentRef.value
   if (!chatComponent?.selectThreadFromRoute) return
@@ -170,10 +53,7 @@ const syncSelectedThreadFromRoute = async () => {
   const threadId = getRouteThreadId()
   syncingRouteThread.value = true
   try {
-    if (!threadId && !agentStore.isInitialized) {
-      await agentStore.initialize()
-    }
-
+    await ensureMainAssistant()
     const ok = await chatComponent.selectThreadFromRoute(threadId)
     if (ok === null) return
     if (threadId && !ok) {
@@ -183,28 +63,6 @@ const syncSelectedThreadFromRoute = async () => {
     handleChatError(error, 'load')
   } finally {
     syncingRouteThread.value = false
-  }
-}
-
-const consumeRouteAgentSelection = async () => {
-  const targetAgentId = getRouteAgentId()
-  if (!targetAgentId || getRouteThreadId()) return
-
-  try {
-    if (!agentStore.isInitialized) {
-      await agentStore.initialize()
-    }
-
-    await nextTick()
-    const canSwitch = await chatComponentRef.value?.selectThreadFromRoute?.('')
-    if (canSwitch === null) return
-    await agentStore.selectAgent(targetAgentId)
-  } catch (error) {
-    handleChatError(error, 'load')
-  } finally {
-    const nextQuery = { ...route.query }
-    delete nextQuery.agent_id
-    await router.replace({ name: 'AgentComp', query: nextQuery })
   }
 }
 
@@ -227,18 +85,17 @@ const consumeRoutePrefill = async () => {
   }
 }
 
+const stripRetiredAgentQuery = async () => {
+  if (!route.query.agent_id) return
+  const nextQuery = { ...route.query }
+  delete nextQuery.agent_id
+  await router.replace({ query: nextQuery })
+}
+
 watch(
   () => route.params.thread_id,
   () => {
-    syncSelectedThreadFromRoute()
-  },
-  { immediate: true }
-)
-
-watch(
-  () => route.query.agent_id,
-  () => {
-    consumeRouteAgentSelection()
+    void syncSelectedThreadFromRoute()
   },
   { immediate: true }
 )
@@ -251,9 +108,17 @@ watch(
   { immediate: true }
 )
 
+watch(
+  () => route.query.agent_id,
+  () => {
+    void stripRetiredAgentQuery()
+  },
+  { immediate: true }
+)
+
 watch(chatComponentRef, (instance) => {
   if (!instance) return
-  syncSelectedThreadFromRoute()
+  void syncSelectedThreadFromRoute()
   void consumeRoutePrefill()
 })
 
@@ -270,109 +135,12 @@ const handleThreadChange = (threadId) => {
   }
 }
 
-const agentQuickSwitchOptions = computed(() =>
-  (agents.value || [])
-    .filter((agent) => !agent.is_subagent)
-    .map((agent) => ({
-      label: agent.name || agent.id,
-      value: agent.id,
-      icon: agent.icon || '',
-      defaultIcon: agent.id ? generatePixelAvatar(agent.id) : '',
-      isBuiltin: isBuiltinAgent(agent)
-    }))
-)
-
-const currentAgentOption = computed(() =>
-  agentQuickSwitchOptions.value.find((agent) => agent.value === selectedAgentId.value)
-)
-
-const currentAgentLabel = computed(() => {
-  if (isLoadingConfig.value) return '加载中...'
-  return currentAgentOption.value?.label || '智能体'
+onMounted(() => {
+  void ensureMainAssistant().catch((error) => handleChatError(error, 'load'))
 })
-
-const agentSearchKeyword = ref('')
-const filteredAgentOptions = computed(() => {
-  const keyword = agentSearchKeyword.value.trim().toLocaleLowerCase()
-  return agentQuickSwitchOptions.value.filter((agent) =>
-    agent.label.toLocaleLowerCase().includes(keyword)
-  )
-})
-
-const agentDropdownOpen = ref(false)
-const agentBackendOptions = ref([])
-const agentBackendsLoaded = ref(false)
-
-const loadAgentBackends = async () => {
-  if (agentBackendsLoaded.value) return
-  const response = await agentApi.getAgentBackends()
-  agentBackendOptions.value = (response.backends || []).map(normalizeAgentBackendOption)
-  agentBackendsLoaded.value = true
-}
-
-const handleAgentSwitch = async (agentId, hasActiveThread, isCreatingThread) => {
-  if (!agentId || agentId === selectedAgentId.value) return
-  if (isCreatingThread) {
-    message.info('正在创建新对话，请稍候')
-    return
-  }
-  if (hasActiveThread) {
-    message.info('当前对话已绑定智能体，请新建对话后切换')
-    return
-  }
-  try {
-    await agentStore.selectAgent(agentId)
-    agentDropdownOpen.value = false
-  } catch (error) {
-    console.error('切换智能体出错:', error)
-    message.error('切换智能体失败')
-  }
-}
-
-const handleAgentSaved = async ({ mode, agent } = {}) => {
-  if (mode === 'create' && !agent?.is_subagent) {
-    await chatComponentRef.value?.selectThreadFromRoute?.('')
-  }
-
-  await agentStore.fetchAgents()
-  if (selectedAgentId.value) {
-    await agentStore.fetchAgentDetail(selectedAgentId.value, true)
-  }
-}
-
-const openCreateAgent = async () => {
-  agentDropdownOpen.value = false
-  try {
-    await loadAgentBackends()
-    agentEditModalRef.value?.openCreate()
-  } catch (error) {
-    message.error(error.message || '打开新建智能体弹窗失败')
-  }
-}
-
-const openAgentManagement = async () => {
-  agentDropdownOpen.value = false
-  if (!selectedAgentId.value) {
-    message.warning('请先选择智能体')
-    return
-  }
-  try {
-    await loadAgentBackends()
-    await agentEditModalRef.value?.openEdit(selectedAgentId.value)
-  } catch (error) {
-    message.error(error.message || '打开智能体配置失败')
-  }
-}
 </script>
 
 <style lang="less" scoped>
-.agent-switch-empty {
-  padding: 20px 8px;
-  color: var(--gray-500);
-  text-align: center;
-  font-size: 13px;
-}
-
 .agent-view {
   display: flex;
   flex-direction: column;
@@ -396,11 +164,7 @@ const openAgentManagement = async () => {
     flex: 1;
     display: flex;
     flex-direction: column;
+    overflow: hidden;
   }
-}
-
-.content {
-  flex: 1;
-  overflow: hidden;
 }
 </style>

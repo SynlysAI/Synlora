@@ -149,6 +149,24 @@ class UserRepository:
             result = await session.execute(query)
             return list(result.scalars().all())
 
+    async def list_member_options(self, *, limit: int = 500) -> list[tuple[str, str, int | None]]:
+        """按用户名返回有效成员候选项，避免把账号敏感字段带到调用方。"""
+        async with self._session() as session:
+            result = await session.execute(
+                select(User.uid, User.username, User.department_id)
+                .where(User.is_deleted == 0)
+                .order_by(User.username, User.uid)
+                .limit(limit)
+            )
+            return [
+                (
+                    str(row.uid),
+                    row.username or str(row.uid),
+                    int(row.department_id) if row.department_id is not None else None,
+                )
+                for row in result.all()
+            ]
+
     async def list_with_department(
         self, skip: int = 0, limit: int = 100, department_id: int | None = None, role: str | None = None
     ) -> Annotated[list[tuple[User, str | None]], "用户列表，包含部门名称"]:

@@ -6,7 +6,6 @@ import PageHeader from '@/components/shared/PageHeader.vue'
 import AgentManagePanel from '@/components/model-management/AgentManagePanel.vue'
 import ModelProviderManagePanel from '@/components/model-management/ModelProviderManagePanel.vue'
 import ScheduledAgentsView from '@/views/ScheduledAgentsView.vue'
-import AgentMarketPanel from '@/components/agent-market/AgentMarketPanel.vue'
 import { useUserStore } from '@/stores/user'
 
 const route = useRoute()
@@ -20,7 +19,7 @@ const schedulePanelRef = ref(null)
 
 const modelManageTabs = computed(() => {
   const tabs = [
-    { key: 'market', label: '市场' },
+    { key: 'templates', label: '模板库' },
     { key: 'agents', label: '我的' },
     { key: 'providers', label: '模型供应商' },
   ]
@@ -28,14 +27,11 @@ const modelManageTabs = computed(() => {
   return tabs
 })
 
-const marketPanelRef = ref(null)
-const marketStats = ref({ total: 0, pending: 0 })
-const defaultTab = computed(() => (userStore.isAdmin ? 'agents' : 'market'))
+const defaultTab = computed(() => 'agents')
 
 const activePanel = computed(() => {
   if (activeTab.value === 'schedules') return schedulePanelRef.value
   if (activeTab.value === 'providers') return providerPanelRef.value
-  if (activeTab.value === 'market') return marketPanelRef.value
   return agentPanelRef.value
 })
 
@@ -43,7 +39,8 @@ const activeLoading = computed(() => activePanel.value?.loading || activePanel.v
 const activeStats = computed(() => activePanel.value?.stats || {})
 
 const normalizeTab = (tab) => {
-  if (tab === 'providers' || tab === 'schedules' || tab === 'market' || tab === 'agents') return tab
+  if (tab === 'market') return 'templates'
+  if (tab === 'providers' || tab === 'schedules' || tab === 'templates' || tab === 'agents') return tab
   return defaultTab.value
 }
 
@@ -51,6 +48,10 @@ watch(
   () => [route.query.tab, userStore.isAdmin],
   ([tab]) => {
     const nextTab = normalizeTab(tab)
+    if (nextTab === 'templates') {
+      void router.replace('/bot-templates')
+      return
+    }
     if (activeTab.value !== nextTab) activeTab.value = nextTab
   },
   { immediate: true }
@@ -63,6 +64,10 @@ function canChangeTab(nextTab) {
 
 async function requestTabChange(item) {
   const nextTab = normalizeTab(item.key)
+  if (nextTab === 'templates') {
+    await router.push('/bot-templates')
+    return
+  }
   if (nextTab === activeTab.value) return
   await router.replace({ query: { ...route.query, tab: nextTab } })
 }
@@ -82,11 +87,7 @@ onBeforeRouteUpdate((to) => canChangeTab(normalizeTab(to.query.tab)))
       @change="requestTabChange"
     >
       <template #info>
-        <div v-if="activeTab === 'market'" class="summary-strip">
-          <span>{{ marketStats.total || 0 }} 个已上架</span>
-          <span v-if="marketStats.pending">{{ marketStats.pending }} 个待审核</span>
-        </div>
-        <div v-else-if="activeTab === 'agents'" class="summary-strip">
+        <div v-if="activeTab === 'agents'" class="summary-strip">
           <span>{{ activeStats.total || 0 }} 个智能体</span>
           <span>{{ activeStats.manageable || 0 }} 个可管理</span>
         </div>
@@ -101,9 +102,6 @@ onBeforeRouteUpdate((to) => canChangeTab(normalizeTab(to.query.tab)))
     </PageHeader>
 
     <div class="agent-manage-content">
-      <div v-show="activeTab === 'market'" class="tab-panel">
-        <AgentMarketPanel ref="marketPanelRef" @stats="marketStats = $event" @switch="activeTab = $event" />
-      </div>
       <div v-show="activeTab === 'agents'" class="tab-panel">
         <AgentManagePanel ref="agentPanelRef" />
       </div>

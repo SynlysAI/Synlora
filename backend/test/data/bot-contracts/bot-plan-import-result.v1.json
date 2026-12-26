@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://plane.synlys.ai/contracts/agent-integration/bot-plan-import-result.v1.json",
+  "title": "Legacy Schedule Plan Import Result v1",
+  "description": "Stable per-plan result returned by Synlora import-plans and rollback.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "plan_id",
+    "idempotency_key",
+    "source_digest",
+    "status",
+    "created",
+    "restored"
+  ],
+  "properties": {
+    "schema": { "const": "bot-plan-import-result.v1" },
+    "plan_id": { "type": "string", "format": "uuid" },
+    "idempotency_key": { "type": "string", "minLength": 1, "maxLength": 96 },
+    "source_digest": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "status": { "enum": ["imported", "rolled_back", "needs_attention", "conflict"] },
+    "reason_code": {
+      "enum": [
+        "creator_unresolved",
+        "creator_ambiguous",
+        "creator_inactive",
+        "bot_not_found",
+        "bot_unattended_not_approved",
+        "bot_automation_invalid",
+        "bot_request_conflict",
+        "idempotency_conflict",
+        "instance_conflict",
+        "concurrent_conflict",
+        "source_changed_after_import",
+        "mapping_target_missing",
+        "instance_invalid",
+        "mapping_not_found",
+        "rollback_failed"
+      ]
+    },
+    "instance_id": { "type": "string", "format": "uuid" },
+    "automation_id": { "type": "string", "format": "uuid" },
+    "created": { "type": "boolean" },
+    "restored": { "type": "boolean" }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "status": { "const": "imported" } }, "required": ["status"] },
+      "then": { "required": ["instance_id", "automation_id"] }
+    },
+    {
+      "if": { "properties": { "status": { "enum": ["needs_attention", "conflict"] } }, "required": ["status"] },
+      "then": { "required": ["reason_code"] }
+    }
+  ]
+}
