@@ -59,3 +59,6 @@ def test_trigger_validation_enforces_contract_lengths():
         with pytest.raises(BotError) as failure:
             router._validate_trigger(_trigger_payload(**{field: "x" * (limit + 1)}))
         assert failure.value.code == "bot_invalid_request"
+    with pytest.raises(BotError) as failure:
+        router._validate_trigger(_trigger_payload(target={"type": "issue", "id": "x" * 65}))
+    assert failure.value.code == "bot_invalid_request"

@@ -114,7 +114,7 @@ async def claim_and_run_due_automations(*, limit: int = 20) -> dict[str, int]:
                 automation.last_status = "skipped"
                 automation.last_item_id = None
                 automation.last_run_at = now
-                if automation.kind == "MEMORY_UPKEEP" and reason == "instance_busy":
+                if automation.kind == "MEMORY_UPKEEP" and reason in ("instance_busy", "user_concurrency_limit"):
                     automation.next_run_at = now + timedelta(minutes=10)
                 await db.commit()
                 summary["skipped"] += 1

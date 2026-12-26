@@ -147,6 +147,10 @@ def test_event_filters_validate_uuid_and_match_numeric_severity():
         "statuses": ["OPEN"],
         "severity": ["2"],
     }
+    float_normalized = bot_service._validate_events(
+        [{"event_key": "reagent.alert_created", "filters": {"severity": [2.0]}}]
+    )
+    assert float_normalized[0]["filters"] == {"severity": ["2"]}
     assert bot_service._filter_matches({"severity": ["2"]}, {"severity": 2}) is True
     with pytest.raises(BotError) as excinfo:
         bot_service._validate_events(

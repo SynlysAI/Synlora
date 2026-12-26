@@ -2261,6 +2261,32 @@ async def test_look_around_deduplicates_suggestions_and_drops_empty_findings(env
         assert quiet.closed_reason == "completed"
         assert "item.result" not in await _events(db, str(quiet.id))
 
+        missing = await _look_item("四处看看 4")
+        await bot_service.complete_item(
+            db,
+            item=missing,
+            run=SimpleNamespace(status="completed", id="run-look-4"),
+            envelope=None,
+            summary="模型未返回结构化结果",
+        )
+        await db.commit()
+        assert missing.status == "CLOSED"
+        assert missing.closed_reason == "completed"
+        assert "item.result" not in await _events(db, str(missing.id))
+
+        invalid = await _look_item("四处看看 5")
+        await bot_service.complete_item(
+            db,
+            item=invalid,
+            run=SimpleNamespace(status="completed", id="run-look-5"),
+            envelope={**envelope, "findings": "not-a-list"},
+            summary="findings 结构异常",
+        )
+        await db.commit()
+        assert invalid.status == "CLOSED"
+        assert invalid.closed_reason == "completed"
+        assert "item.result" not in await _events(db, str(invalid.id))
+
 
 @pytest.mark.asyncio
 async def test_concurrent_event_triggers_dedup_and_quota_skip(env, monkeypatch):
@@ -2408,6 +2434,47 @@ async def test_memory_upkeep_retries_after_busy_at_concurrency_limit(env):
         )
         automation = next(
             row for row in await BotRepository(db).list_automations(str(instance.id)) if row.kind == "MEMORY_UPKEEP"
+        )
+        before = utc_now_naive()
+        automation.next_run_at = before - timedelta(minutes=1)
+        await db.commit()
+
+        summary = await bot_scheduler.claim_and_run_due_automations(limit=5)
+        assert summary["skipped"] == 1
+        await db.refresh(automation)
+        assert automation.last_status == "skipped"
+        assert automation.next_run_at is not None
+        assert before + timedelta(minutes=9) <= automation.next_run_at <= before + timedelta(minutes=11)
+
+
+@pytest.mark.asyncio
+async def test_memory_upkeep_retries_when_user_concurrency_is_full(env):
+    """实例空闲但用户其他 Bot 占满 5 并发时，夜间整理仍按 10 分钟重试。"""
+    async with env.factory() as db:
+        user = await _user(db, env)
+        busy = await _create_instance(db, env, concurrency_limit=10)
+        busy_team = await _create_instance(
+            db, env, visibility="team", team={"user_uids": [env.uid]}, concurrency_limit=10
+        )
+        idle = await _create_instance(
+            db,
+            env,
+            visibility="team",
+            team={"user_uids": [env.uid, "other-member"]},
+            concurrency_limit=10,
+            memory_enabled=True,
+            memory_upkeep_enabled=True,
+        )
+        for index, target in enumerate([busy, busy, busy, busy_team, busy_team]):
+            await bot_service.dispatch(
+                db,
+                user=user,
+                instance=target,
+                intent=f"占满用户并发 {index}",
+                request_id=f"user-full-{uuid.uuid4().hex[:12]}",
+            )
+        automation = next(
+            row for row in await BotRepository(db).list_automations(str(idle.id)) if row.kind == "MEMORY_UPKEEP"
         )
         before = utc_now_naive()
         automation.next_run_at = before - timedelta(minutes=1)

@@ -1664,7 +1664,7 @@ async def complete_item(
     look_around_duplicate = False
     if item.source == "LOOK_AROUND":
         findings = envelope.get("findings") if isinstance(envelope, dict) else None
-        if isinstance(findings, list) and not findings:
+        if not isinstance(findings, list) or not findings:
             look_around_empty = True
             emit_result = False
         else:
@@ -2436,6 +2436,8 @@ def _validate_events(value: Any) -> list[dict[str, Any]]:
                     if item is None or isinstance(item, (dict, list, bool)):
                         raise BotError("bot_automation_invalid", f"filters.{key} 的项不合法")
                     value = str(item).strip()
+                    if isinstance(item, float) and item.is_integer():
+                        value = str(int(item))
                     if not value or len(value) > 40:
                         raise BotError("bot_automation_invalid", f"filters.{key} 的每项应为 1 到 40 个字符")
                     if key in ("chain_ids", "project_ids"):

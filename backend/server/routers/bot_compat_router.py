@@ -114,6 +114,8 @@ def _validate_trigger(body: dict[str, Any]) -> dict[str, Any]:
         raise BotError("bot_invalid_request", "target 必须包含 type 与 id")
     if str(target.get("type")) not in TRIGGER_TARGET_TYPES:
         raise BotError("bot_invalid_request", f"未知目标类型：{target.get('type')}")
+    if len(str(target.get("id") or "")) > 64:
+        raise BotError("bot_invalid_request", "target.id 不得超过 64 个字符")
     try:
         from uuid import UUID as _UUID
 
