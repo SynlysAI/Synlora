@@ -9,6 +9,7 @@
 ### 常驻 Bot M5 收尾
 
 - 事项：`bot-item.v1` 新增可选 `done_means` 与 `close_note`。派发时写完成标准，关闭时写关闭说明；`item.created` 与 `item.closed` 事件携带同名字段，Plane 镜像与两端界面同步展示。
+- 表单：Bot 首页派发可直接填写完成标准；忽略/取消事项时内联填写关闭说明。两端均提供相同入口，空值不发送字段。
 - 观测：Plane 可通过服务端 `/api/v1/bots/observability` 读取本端全局指标，形成与 Plane 本地授权/投递/grant 的统一只读视图；模型用量窗口改为 `finished_at`，与运行失败率口径一致。
 - 升级：business schema v18 → v19，为 `bot_items` 补 `done_means`、`close_note`；真实 PostgreSQL 测试覆盖 v15 → v19 全链路，重复执行幂等。
 - 边界：M4 一周观察窗口仍在进行；本版本不宣称观察通过。
