@@ -15,6 +15,7 @@ M5 已完成声明回填、旧计划迁移、市场退场和基础观测，但�
 3. **迁移报告逐项可核对。** Plane 的 `apply`/`rollback` 响应增加 `items`，列出 `plan_id → instance_id/automation_id`、状态、原因码、`restored` 与尝试次数；人工清单排除已删除计划。
 4. **旧调度硬禁用。** `agent_dock_schedules` 的创建、启动、到期与对账入口在服务层直接返回 `retired` 或抛出 `legacy_agent_schedule_retired`，不再依赖入口 410 或 Celery 桩来阻止运行。
 5. **合成基线验证升级。** Plane 从 `0325`（14.7.1 等价 schema）升级到 `0338`；Synlora 从 business v15 升级到 v19。验证使用本机临时库与隔离 schema，不复制 93 数据。
+6. **补齐填写表单。** Bot 首页派发表单新增「完成标准（可选）」；事项的「忽略/取消」改为内联填写「关闭说明（可选）」。空值不发送字段，已有 API 与契约不变。
 
 ## 替代方案
 
@@ -43,3 +44,4 @@ M5 已完成声明回填、旧计划迁移、市场退场和基础观测，但�
 - CI：Ruff `UP037`/格式/import 顺序与队列并发集成夹具（补 `agent_chat_active`）修复后全绿；Plane PR #144、Synlora PR #28 合并到 `main`。
 - 92：business `18 → 19`，就绪检查通过，既有实例 `15052384-c788-4fe4-9a47-10d732cdaeb6` 保持 `ACTIVE`。
 - 93：备份与校验完成后停机迁移，business `15 → 19`、knowledge `2`，就绪 `ready/degraded=false`，会话 370 条保留；首次构建失败时数据库未迁移，回滚旧版本后重试成功。
+- 表单：Web `477 passed`、lint 与 build 通过；本机 Playwright 验证两端表单渲染、关闭请求 `200` 与 `close_note` 持久化；PR #30 合并后三端已更新。
