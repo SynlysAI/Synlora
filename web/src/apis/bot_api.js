@@ -1,4 +1,5 @@
 import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from './base'
+import { buildClosePayload, buildDispatchPayload } from '../utils/botPayloads'
 
 const requestId = (prefix) => {
   const suffix =
@@ -84,11 +85,9 @@ export const botApi = {
       })}`
     ),
 
-  dispatch: (instanceId, intent, params = null) =>
+  dispatch: (instanceId, intent, params = null, doneMeans = '') =>
     apiPost(`/api/bots/${encodeURIComponent(instanceId)}/dispatch`, {
-      request_id: requestId('bot'),
-      intent,
-      ...(params ? { params } : {})
+      ...buildDispatchPayload(intent, params, doneMeans)
     }),
 
   answer: (itemId, payload) =>
@@ -102,10 +101,9 @@ export const botApi = {
       request_id: requestId('bot-accept')
     }),
 
-  closeItem: (itemId, reason = 'cancelled') =>
+  closeItem: (itemId, reason = 'cancelled', closeNote = '') =>
     apiPost(`/api/bots/items/${encodeURIComponent(itemId)}/close`, {
-      request_id: requestId('bot-close'),
-      reason
+      ...buildClosePayload(reason, closeNote)
     }),
 
   rerun: (itemId, intent) =>
