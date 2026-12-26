@@ -30,11 +30,16 @@ M5 已完成声明回填、旧计划迁移、市场退场和基础观测，但�
 - 事项创建与关闭多两个字段，旧消费者可忽略；严格按旧 schema 校验的消费者需同步升级。
 - Plane 观测请求会多一次 Synlora 服务调用；失败只降级 `synlora` 段，不影响本地指标与告警状态。
 - business schema 升到 v19；v15 → v19 的真实 PostgreSQL 测试成为升级门槛。
-- 93 生产仍未触碰；M4 一周观察窗口仍未结束，不能宣称观察通过。
+- 92 与 93 已按授权部署：92 用 `bots/m5-followup-92`（与合并后的 `main` 同树）从 business `18` 升到 `19`；93 用 `main` 从 `0.21.0.dev6` 停机迁移到 `0.24.0.dev2`，business `15 → 19`。93 存量非主助手会话按 M3 设计进入只读归档。
+- M4 一周观察窗口仍未结束，不能宣称观察通过。
+- 93 Synlora 构建依赖 `ghcr.io`；代理不可用时需从 `ghcr.nju.edu.cn` 拉取 `astral-sh/uv` 并重打标签，仓库 Dockerfile 不改。
 
 ## 验证
 
 - Synlora unit：`test_bot_service_pure.py`、`test_bot_contract_schemas.py`、`test_bot_backfill.py` 通过；跨仓契约 schema 快照一致。
 - Synlora 真实 PostgreSQL：`test_schema_migration_version.py` 覆盖 v15 → v19 与 v17 → v18 幂等；`test_bot_ledger.py` 覆盖 `done_means`/`close_note` 持久化与事件投影。
 - Plane：迁移报告、统一观测、旧调度硬禁用、SD 主会话、`done_means`/`close_note` 投影与 BFF 透传测试通过；`0338` 迁移双向保留历史。
-- 本机合成基线：Plane `0325 → 0338`、Synlora v15 → v19 通过；未在 93 执行写操作，未复制 93 数据。
+- 本机合成基线：Plane `0325 → 0338`、Synlora v15 → v19 通过；未复制 93 数据。
+- CI：Ruff `UP037`/格式/import 顺序与队列并发集成夹具（补 `agent_chat_active`）修复后全绿；Plane PR #144、Synlora PR #28 合并到 `main`。
+- 92：business `18 → 19`，就绪检查通过，既有实例 `15052384-c788-4fe4-9a47-10d732cdaeb6` 保持 `ACTIVE`。
+- 93：备份与校验完成后停机迁移，business `15 → 19`、knowledge `2`，就绪 `ready/degraded=false`，会话 370 条保留；首次构建失败时数据库未迁移，回滚旧版本后重试成功。
