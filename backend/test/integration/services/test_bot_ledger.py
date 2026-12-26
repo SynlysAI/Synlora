@@ -2110,6 +2110,36 @@ async def test_single_user_concurrency_limit_blocks_dispatch_and_automation(env)
 
 
 @pytest.mark.asyncio
+async def test_concurrent_dispatches_cannot_bypass_single_user_limit(env):
+    """并发请求经同一用户事务锁串行检查，只有 5 个能创建运行。"""
+    async with env.factory() as db:
+        instance = await _create_instance(db, env, concurrency_limit=10)
+        instance_id = str(instance.id)
+        await db.commit()
+
+    async def _dispatch(index: int) -> bool | str:
+        async with env.factory() as db:
+            user = await _user(db, env)
+            instance = await BotRepository(db).get_instance(instance_id)
+            assert user is not None and instance is not None
+            try:
+                await bot_service.dispatch(
+                    db,
+                    user=user,
+                    instance=instance,
+                    intent=f"并发派发 {index}",
+                    request_id=f"concurrent-dispatch-{uuid.uuid4().hex[:12]}",
+                )
+            except BotError as exc:
+                return exc.code
+            return True
+
+    results = await asyncio.gather(*(_dispatch(index) for index in range(8)))
+    assert results.count(True) == 5
+    assert results.count("bot_run_busy") == 3
+
+
+@pytest.mark.asyncio
 async def test_memory_review_roundtrip_and_owner_edit_clears_pending(env):
     """记忆整理产出的修订可确认审阅；所有者新写入后待审状态自动收敛。"""
     async with env.factory() as db:
