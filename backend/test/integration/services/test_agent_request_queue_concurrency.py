@@ -21,6 +21,8 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from yuxi.repositories.agent_run_request_repository import AgentRunRequestRepository
 from yuxi.repositories.agent_run_repository import AgentRunRepository
+from yuxi.repositories.agent_repository import DEFAULT_AGENT_SLUG
+from yuxi.repositories.conversation_repository import AGENT_CHAT_ACTIVE_METADATA_KEY
 from yuxi.services import agent_request_queue_service
 from yuxi.services import context_compression_service
 from yuxi.services import run_worker
@@ -64,12 +66,17 @@ async def _queue_test_conversation(
             )
         )
         await db.flush()
+    metadata = {}
+    if str(agent_id) != DEFAULT_AGENT_SLUG:
+        # 与 add_conversation 一致：非主助手线程必须带服务端活跃标记，否则按旧会话只读归档。
+        metadata[AGENT_CHAT_ACTIVE_METADATA_KEY] = True
     return Conversation(
         thread_id=thread_id,
         uid=uid,
         project_id=project_id,
         agent_id=agent_id,
         status="active",
+        extra_metadata=metadata,
     )
 
 
