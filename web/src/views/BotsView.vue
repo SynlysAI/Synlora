@@ -60,14 +60,25 @@
       <template v-else-if="instance">
         <section class="dispatch-section" aria-label="交给它一件事">
           <form class="dispatch-form" @submit.prevent="dispatch">
-            <label for="bot-dispatch-intent" class="sr-only">交给它一件事</label>
-            <textarea
-              id="bot-dispatch-intent"
-              v-model="intent"
-              rows="2"
-              placeholder="交给它一件事…"
-              :disabled="instance.status !== 'ACTIVE' || dispatching"
-            />
+            <div class="dispatch-fields">
+              <label for="bot-dispatch-intent" class="sr-only">交给它一件事</label>
+              <textarea
+                id="bot-dispatch-intent"
+                v-model="intent"
+                rows="2"
+                placeholder="交给它一件事…"
+                :disabled="instance.status !== 'ACTIVE' || dispatching"
+              />
+              <label for="bot-dispatch-done-means" class="sr-only">完成标准（可选）</label>
+              <textarea
+                id="bot-dispatch-done-means"
+                v-model="doneMeans"
+                rows="1"
+                maxlength="2000"
+                placeholder="完成标准（可选）"
+                :disabled="instance.status !== 'ACTIVE' || dispatching"
+              />
+            </div>
             <button
               type="submit"
               class="btn btn-primary"
@@ -191,6 +202,7 @@ const instance = ref(null)
 const refreshing = ref(false)
 const notice = ref(null)
 const intent = ref('')
+const doneMeans = ref('')
 const dispatching = ref(false)
 const activeTab = ref('items')
 const itemsRef = ref(null)
@@ -307,8 +319,14 @@ const dispatch = async () => {
   dispatching.value = true
   notice.value = null
   try {
-    const item = await botApi.dispatch(instance.value.instance_id, text)
+    const item = await botApi.dispatch(
+      instance.value.instance_id,
+      text,
+      null,
+      doneMeans.value.trim()
+    )
     intent.value = ''
+    doneMeans.value = ''
     notice.value = { kind: 'success', text: `已创建事项：${item?.title || text.slice(0, 40)}` }
     activeTab.value = 'items'
     await refresh()
@@ -542,6 +560,19 @@ onMounted(async () => {
   display: flex;
   align-items: flex-end;
   gap: 8px;
+}
+
+.dispatch-fields {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.dispatch-fields textarea {
+  flex: none;
+  width: 100%;
 }
 
 .dispatch-form textarea {

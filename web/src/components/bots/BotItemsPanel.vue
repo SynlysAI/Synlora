@@ -175,7 +175,7 @@
                   type="button"
                   class="btn"
                   :disabled="Boolean(actingId)"
-                  @click="closeItem(item, 'dismissed')"
+                  @click="openCloseDraft(item, 'dismissed')"
                 >
                   忽略
                 </button>
@@ -185,7 +185,7 @@
                 type="button"
                 class="btn"
                 :disabled="Boolean(actingId)"
-                @click="closeItem(item, 'cancelled')"
+                @click="openCloseDraft(item, 'cancelled')"
               >
                 取消
               </button>
@@ -200,6 +200,23 @@
                 <RotateCcw v-else :size="13" />
                 重新发起
               </button>
+            </div>
+
+            <div v-if="closeDraft?.itemId === item.item_id" class="close-draft">
+              <label class="close-draft-label" for="bot-close-note">关闭说明（可选）</label>
+              <textarea
+                id="bot-close-note"
+                v-model="closeDraft.note"
+                rows="2"
+                maxlength="2000"
+                placeholder="补充关闭说明"
+              />
+              <div class="close-draft-actions">
+                <button type="button" class="btn" @click="closeDraft = null">返回</button>
+                <button type="button" class="primary-btn" :disabled="Boolean(actingId)" @click="confirmClose(item)">
+                  确认关闭
+                </button>
+              </div>
             </div>
 
             <div v-if="expandedItemId === item.item_id" class="run-detail">
@@ -260,6 +277,7 @@ const expandedItemId = ref('')
 const answeringId = ref('')
 const rerunningId = ref('')
 const actingId = ref('')
+const closeDraft = ref(null)
 const runDetail = reactive({})
 const drafts = reactive({})
 const skippedQuestions = reactive({})
@@ -439,12 +457,23 @@ const acceptSuggestion = async (item) => {
   }
 }
 
-const closeItem = async (item, reason) => {
+const openCloseDraft = (item, reason) => {
+  closeDraft.value = { itemId: item.item_id, reason, note: '' }
+}
+
+const confirmClose = (item) => {
+  const draft = closeDraft.value
+  if (!draft) return
+  closeDraft.value = null
+  void closeItem(item, draft.reason, draft.note.trim())
+}
+
+const closeItem = async (item, reason, note = '') => {
   if (actingId.value) return
   actingId.value = item.item_id
   error.value = ''
   try {
-    replaceItem(await botApi.closeItem(item.item_id, reason))
+    replaceItem(await botApi.closeItem(item.item_id, reason, note))
     emit('changed')
   } catch (failure) {
     error.value =
@@ -711,6 +740,41 @@ defineExpose({ reload: loadItems })
 .item-actions {
   display: flex;
   flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.close-draft {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--gray-150);
+  border-radius: 8px;
+  background: var(--gray-50);
+}
+
+.close-draft-label {
+  display: block;
+  color: var(--color-text-secondary);
+  font-size: 11px;
+}
+
+.close-draft textarea {
+  width: 100%;
+  min-height: 30px;
+  max-height: 120px;
+  margin-top: 4px;
+  padding: 6px 8px;
+  border: 1px solid var(--gray-200);
+  border-radius: 7px;
+  background: var(--gray-0);
+  color: var(--color-text);
+  font-size: 12px;
+  resize: vertical;
+}
+
+.close-draft-actions {
+  display: flex;
+  justify-content: flex-end;
   gap: 8px;
   margin-top: 8px;
 }
