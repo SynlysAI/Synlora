@@ -11,7 +11,8 @@
 - 事项：`bot-item.v1` 新增可选 `done_means` 与 `close_note`。派发时写完成标准，关闭时写关闭说明；`item.created` 与 `item.closed` 事件携带同名字段，Plane 镜像与两端界面同步展示。
 - 观测：Plane 可通过服务端 `/api/v1/bots/observability` 读取本端全局指标，形成与 Plane 本地授权/投递/grant 的统一只读视图；模型用量窗口改为 `finished_at`，与运行失败率口径一致。
 - 升级：business schema v18 → v19，为 `bot_items` 补 `done_means`、`close_note`；真实 PostgreSQL 测试覆盖 v15 → v19 全链路，重复执行幂等。
-- 边界：M4 一周观察窗口仍在进行；本版本不宣称观察通过，93 生产未触碰。
+- 边界：M4 一周观察窗口仍在进行；本版本不宣称观察通过。
+- 部署：92 从 business `18` 升到 `19`，93 从 `0.21.0.dev6` 停机迁移到 `0.24.0.dev2`（business `15 → 19`）；两端均先备份并校验，93 首次构建因 `ghcr.io` 代理重置在数据库迁移前失败，回滚旧版本恢复服务后用镜像源重试成功。存量非主助手会话按 M3 设计只读归档。
 - 决策见 [常驻 Bot M5 收尾](./decisions/implemented/2026-12-26-resident-bots-m5-followup.md)。
 
 ## v0.24.0.dev1
@@ -23,7 +24,7 @@
 - 市场退场：旧市场接口固定返回 `410 agent_market_retired` 与 `Deprecation: true`；`config_json.market` 不再参与目录、保存、模板与授权，原值保留供回滚。模板库只发布显式模板，已安装副本继续独立管理。
 - 观测与告警：新增管理员观测接口、v1 服务端只读聚合、人工派发抽检、长期 `PENDING_BINDING` 状态与阈值切换日志；模型用量按实例、来源和是否无值守拆分。新增 `SYNLORA_BOT_OBSERVATION_WINDOW_HOURS` 与 `SYNLORA_BOT_PENDING_BINDING_ALERT_SECONDS`。
 - 升级：business schema v17 → v18，创建计划导入请求/映射、人工抽检与告警状态表；重复执行幂等，不删除旧表、旧计划或历史。旧市场和新的不兼容边界要求按 `0.24` 升级，回滚使用前一发布与备份。
-- 边界：M4 一周观察窗口仍在进行，本版本不宣称其通过；93 生产未触碰。92 迁移演练与本机验证见 Plane 仓库 M5 验收记录。
+- 边界：M4 一周观察窗口仍在进行，本版本不宣称其通过。本版本成文时未部署 93；后续 `0.24.0.dev2` 已按授权完成 92/93 部署，见上条。
 
 ## v0.23.0.dev1
 

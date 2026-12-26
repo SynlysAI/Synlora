@@ -36,6 +36,12 @@ Plane 调用 `POST /api/v1/bots/import-plans`。每个计划带稳定 `plan_id`�
 
 后台循环在同一阈值下持续越界时写一次 `bot.alert.triggered`，恢复时写一次 `bot.alert.recovered`。M4 一周观察尚未结束，本页不提供观察通过结论。
 
+## 部署与停机迁移
+
+- 测试环境：停 `api/worker/sandbox-provisioner` 后执行 `docker compose up -d api worker sandbox-provisioner`，由 `storage-migrator` 完成 schema 升级，再更新 web；`.env` 的 `YUXI_VERSION` 与发布版本保持一致。
+- 生产环境：先停业务服务并做同一时点备份，再执行 `bash scripts/migrate-storage.sh --env-file .env.prod -f docker-compose.prod.yml`；成功后 `docker compose --env-file .env.prod -f docker-compose.prod.yml up -d --build`，并重启 web 刷新 nginx 对 api 的解析。
+- 构建因 `ghcr.io` 代理重置失败时，数据库尚未迁移：先检出上一发布恢复服务，再从 `ghcr.nju.edu.cn` 拉取 Dockerfile 对应版本的 `astral-sh/uv` 并 `docker tag` 为 `ghcr.io/astral-sh/uv:<版本>`，重建后重跑迁移；不要修改 Dockerfile 或跳过迁移。
+
 ## 数据库与回滚
 
 business schema 从 v17 升到 v19：v18 新增计划导入请求/映射、人工抽检与告警状态表，v19 为 `bot_items` 补 `done_means` 与 `close_note`。迁移重复执行幂等；旧表、旧计划和历史不删除。数据库回滚按发布前备份恢复，再回到上一发布安装包；不能用删除映射或关闭告警来替代回滚。
@@ -51,4 +57,4 @@ python -m pytest test/integration/services/test_schema_migration_version.py -q
 python -m pytest test/integration/api/test_agent_market_api.py -q
 ```
 
-真实 PostgreSQL 测试需要独立的 `POSTGRES_URL` 数据库；92 演练和保留数量见 Plane 仓库 M5 验收记录。93 生产不在本流程内。
+真实 PostgreSQL 测试需要独立的 `POSTGRES_URL` 数据库；92 演练、93 停机迁移与保留数量见 Plane 仓库 M5 收尾验证记录。

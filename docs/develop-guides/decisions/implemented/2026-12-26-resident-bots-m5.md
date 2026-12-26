@@ -39,4 +39,4 @@ M4 已让实例、事项、自动化、记忆与事件触发可用，但存量�
 
 - 本机：声明回填 dry-run/apply/幂等、市场 410 与副本保留、旧计划成功/冲突/部分失败恢复/回滚恢复、观测指标与告警触发恢复均有单元与真实 PostgreSQL 集成测试；后端 unit `3239 passed / 1 skipped`，真实 PostgreSQL 集成 `71 passed`，跨仓契约 schema `7 passed`，文档与工程自测通过；business 从 v17 升 v18 并重复执行幂等。
 - 92：在备份 `/home/fangyikai/backups/resident-bots-m5-20261226-052003` 后执行 dry-run、apply、重复执行、核对、回滚与恢复；回填 `11 → 8 → 0`（重复 `updated=0`），旧计划迁移与恢复复用同一实例/自动化，旧端点 410、旧会话写入 409、两端浏览器 `9/9`（控制台错误 0）；既有实例 `15052384-c788-4fe4-9a47-10d732cdaeb6` 保持 `ACTIVE`。完整数量与日志见 Plane 仓库 `docs/verification/resident-bots-m5-92-20261226/README.md`。
-- 未验证：M4 一周观察窗口尚未结束；93 生产未触碰。
+- 未验证：M4 一周观察窗口尚未结束；93 部署见 [M5 收尾决策](./2026-12-26-resident-bots-m5-followup.md)。
