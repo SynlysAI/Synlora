@@ -19,7 +19,6 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from yuxi.agents.buildin import get_agent_backend
 from yuxi.agents.bot_manifest import (
     BOT_SCHEMA_ID,
     BUILTIN_ROLE_PREFIXES,
@@ -28,6 +27,7 @@ from yuxi.agents.bot_manifest import (
     parse_bot_declaration,
     parse_notification_config,
 )
+from yuxi.agents.buildin import get_agent_backend
 from yuxi.agents.context import BaseContext, filter_config_by_role
 from yuxi.repositories.agent_repository import (
     AgentRepository,
@@ -44,13 +44,13 @@ from yuxi.services.bot_avatar_service import validate_avatar
 from yuxi.services.bot_config import (
     AUTOMATION_KINDS,
     BIND_RETRY_SECONDS,
+    CLOSE_NOTE_LIMIT,
     DECISION_TTL_HOURS,
+    DEDUP_WINDOW_HOURS,
     DEFAULT_CONCURRENCY_LIMIT,
     DEFAULT_DAILY_UNATTENDED_LIMIT,
     DEFAULT_USER_CONCURRENCY_LIMIT,
-    DEDUP_WINDOW_HOURS,
     DONE_MEANS_LIMIT,
-    CLOSE_NOTE_LIMIT,
     ERROR_MESSAGE_LIMIT,
     EVIDENCE_REF_LIMIT,
     INTENT_LIMIT,
@@ -1616,7 +1616,6 @@ async def _record_automation_outcome(db: AsyncSession, *, item: BotItem, reason:
     if reason not in ("completed", "failed", "cancelled", "superseded"):
         return
     from sqlalchemy import update
-
     from yuxi.storage.postgres.models_business import BotAutomation
 
     await db.execute(

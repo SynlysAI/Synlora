@@ -1,9 +1,9 @@
+from yuxi.services.bot_config import UNATTENDED_RUN_KINDS
 from yuxi.services.plane_context_service import (
     is_schedule_surface,
     render_plane_runtime_prompt,
     system_automation_context,
 )
-from yuxi.services.bot_config import UNATTENDED_RUN_KINDS
 from yuxi.utils.datetime_utils import shanghai_now
 
 PROMPT = """

@@ -10,7 +10,9 @@ from typing import Any
 from sqlalchemy import and_, delete, func, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+
 from yuxi.storage.postgres.models_business import (
+    AgentRun,
     BotAutomation,
     BotInstance,
     BotItem,
@@ -18,7 +20,6 @@ from yuxi.storage.postgres.models_business import (
     BotMemory,
     BotMemoryRevision,
     BotOutboxCall,
-    AgentRun,
 )
 from yuxi.utils.datetime_utils import utc_now_naive
 

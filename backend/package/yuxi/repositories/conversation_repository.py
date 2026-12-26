@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload, load_only, selectinload
 from sqlalchemy.orm.attributes import flag_modified
 
+from yuxi.repositories.agent_repository import DEFAULT_AGENT_SLUG
 from yuxi.storage.postgres.models_business import (
     AGENT_RUN_TERMINAL_STATUSES,
     AUDIT_MESSAGE_TYPES,
@@ -23,7 +24,6 @@ from yuxi.storage.postgres.models_business import (
     SubagentThread,
     ToolCall,
 )
-from yuxi.repositories.agent_repository import DEFAULT_AGENT_SLUG
 from yuxi.utils import logger
 from yuxi.utils.datetime_utils import utc_now_naive
 from yuxi.utils.string_utils import truncate_utf8

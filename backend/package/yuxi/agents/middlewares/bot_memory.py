@@ -18,7 +18,7 @@ BOT_MEMORY_PROMPT = """## 实例记忆
 </bot_memory_data>"""
 
 
-async def create_bot_memory_middleware(context) -> "BotMemoryMiddleware | None":
+async def create_bot_memory_middleware(context) -> BotMemoryMiddleware | None:
     """实例启用记忆且正文非空时创建注入中间件。"""
     bot_runtime = getattr(context, "bot_runtime", None) or {}
     instance_id = str(bot_runtime.get("instance_id") or "").strip()

@@ -119,8 +119,8 @@ class ChatbotAgent(BaseAgent):
             middlewares = [PatchToolCallsMiddleware(), NetworkRetryMiddleware(), TokenUsageMiddleware()]
         elif bot_runtime and bot_kind in UNATTENDED_RUN_KINDS:
             # Bot 无值守运行：只装配 Plane 注入的只读工具；记忆整理不装配任何工具。
-            tools = [] if bot_kind == "memory_upkeep" else await resolve_configured_runtime_tools(
-                context, unattended=True
+            tools = (
+                [] if bot_kind == "memory_upkeep" else await resolve_configured_runtime_tools(context, unattended=True)
             )
             middlewares = [PatchToolCallsMiddleware(), NetworkRetryMiddleware(), TokenUsageMiddleware()]
             if bot_kind != "memory_upkeep":

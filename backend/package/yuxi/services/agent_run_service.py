@@ -35,11 +35,11 @@ from yuxi.repositories.agent_repository import AgentRepository
 from yuxi.repositories.agent_run_output_repository import AgentRunOutputRepository
 from yuxi.repositories.agent_run_repository import TERMINAL_RUN_STATUSES, AgentRunRepository
 from yuxi.repositories.conversation_repository import ConversationRepository
+from yuxi.services.conversation_service import ensure_conversation_writable
 from yuxi.services.input_message_service import (
     AgentRunInputMessage,
     build_resume_input_message,
 )
-from yuxi.services.conversation_service import ensure_conversation_writable
 from yuxi.services.langfuse_service import get_trace_url_by_id_async
 from yuxi.services.run_queue_service import (
     build_run_event_envelope,

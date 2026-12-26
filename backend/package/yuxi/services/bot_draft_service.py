@@ -13,12 +13,12 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from yuxi.agents.bot_manifest import (
-    BUILTIN_AVATAR_KEYS,
-    BUILTIN_ROLE_PREFIXES,
     BOT_CATEGORIES,
     BOT_EVENT_KEYS,
     BOT_SCHEMA_ID,
     BOT_TOOL_TIERS,
+    BUILTIN_AVATAR_KEYS,
+    BUILTIN_ROLE_PREFIXES,
     BotDeclarationError,
     parse_bot_declaration,
 )
