@@ -1628,6 +1628,8 @@ class BotItem(Base):
     title = Column(String(255), nullable=False, default="")
     summary = Column(Text, nullable=True)
     intent = Column(Text, nullable=True)
+    done_means = Column(Text, nullable=True, comment="完成标准：事项怎样才算做完")
+    close_note = Column(Text, nullable=True, comment="关闭说明：取消、忽略或收尾时的人工备注")
     requester = Column(JSON_VALUE, nullable=False, default=dict)
     run_id = Column(String(64), nullable=True)
     thread_id = Column(String(64), nullable=True)

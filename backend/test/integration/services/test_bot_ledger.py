@@ -1046,6 +1046,47 @@ async def test_run_creation_failure_closes_item(env, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_item_done_means_and_close_note_are_persisted_and_projected(env):
+    """完成标准随创建写入，关闭说明随关闭事件投影，且序列化稳定返回。"""
+    async with env.factory() as db:
+        instance = await _create_instance(db, env)
+        user = await _user(db, env)
+        item = await bot_service.create_item(
+            db,
+            instance=instance,
+            source="DISPATCH",
+            title="带完成标准的事项",
+            intent="核对完成标准",
+            requester={"kind": "user", "uid": env.uid, "plane_user_id": None, "label": env.uid},
+            request_id=f"done-means-{uuid.uuid4().hex[:16]}",
+            done_means="输出一份可核对的巡检摘要",
+        )
+        await db.commit()
+
+        created = await BotRepository(db).list_item_events(str(item.id))
+        assert created[0].type == "item.created"
+        assert created[0].payload["done_means"] == "输出一份可核对的巡检摘要"
+        assert item.done_means == "输出一份可核对的巡检摘要"
+
+        closed = await bot_service.close_item_action(
+            db,
+            user=user,
+            item=item,
+            request_id=f"close-note-{uuid.uuid4().hex[:16]}",
+            reason="cancelled",
+            close_note="本周无新增事件，人工取消",
+        )
+        assert closed.status == "CLOSED"
+        assert closed.close_note == "本周无新增事件，人工取消"
+        events = await BotRepository(db).list_item_events(str(item.id))
+        closed_event = next(row for row in events if row.type == "item.closed")
+        assert closed_event.payload["close_note"] == "本周无新增事件，人工取消"
+        payload = bot_service.serialize_item(closed)
+        assert payload["done_means"] == "输出一份可核对的巡检摘要"
+        assert payload["close_note"] == "本周无新增事件，人工取消"
+
+
+@pytest.mark.asyncio
 async def test_outbox_bind_retry_exhaustion_marks_instance_invalid(env, monkeypatch):
     """绑定重试耗尽后实例标为失效，不再假装已接入。"""
     async with env.factory() as db:

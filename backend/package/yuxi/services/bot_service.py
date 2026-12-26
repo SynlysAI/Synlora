@@ -49,6 +49,8 @@ from yuxi.services.bot_config import (
     DEFAULT_DAILY_UNATTENDED_LIMIT,
     DEFAULT_USER_CONCURRENCY_LIMIT,
     DEDUP_WINDOW_HOURS,
+    DONE_MEANS_LIMIT,
+    CLOSE_NOTE_LIMIT,
     ERROR_MESSAGE_LIMIT,
     EVIDENCE_REF_LIMIT,
     INTENT_LIMIT,
@@ -313,6 +315,7 @@ def serialize_item(item: BotItem) -> dict[str, Any]:
         "title": item.title,
         "summary": item.summary,
         "intent": (item.intent or item.title)[:INTENT_LIMIT],
+        "done_means": item.done_means,
         "requester": item.requester or {},
         "run": (
             {"run_id": item.run_id, "thread_id": item.thread_id, "status": item.run_status} if item.run_id else None
@@ -328,6 +331,7 @@ def serialize_item(item: BotItem) -> dict[str, Any]:
     if item.status == "CLOSED":
         payload["closed_at"] = format_utc_datetime(item.closed_at)
         payload["closed_reason"] = item.closed_reason
+        payload["close_note"] = item.close_note
     return payload
 
 
@@ -1474,10 +1478,12 @@ async def create_item(
     status: str = "PLANNED",
     params: dict[str, Any] | None = None,
     target: dict[str, Any] | None = None,
+    done_means: str | None = None,
 ) -> BotItem:
-    """新建一条事项并写 ``item.created``。"""
+    """新建一条事项并写 ``item.created``；``done_means`` 记录完成标准。"""
     if source not in ITEM_SOURCES:
         raise BotError("bot_invalid_request", f"未知事项来源：{source}")
+    done_means_text = _require_text(done_means, "done_means", DONE_MEANS_LIMIT, required=False) or None
     repo = BotRepository(db)
     existing = await repo.get_item_by_creation_request(request_id)
     if existing is not None:
@@ -1493,6 +1499,7 @@ async def create_item(
         title=_require_text(title, "title", TITLE_LIMIT, required=False) or "Bot 事项",
         summary=None,
         intent=(intent or "")[:INTENT_LIMIT] or None,
+        done_means=done_means_text,
         requester=requester,
         evidence_refs=[],
         dedup_key=dedup_key,
@@ -1509,6 +1516,7 @@ async def create_item(
             "status": item.status,
             "source": item.source,
             "title": item.title,
+            "done_means": item.done_means,
             "evidence_refs": list(item.evidence_refs or []),
             "params": dict(params or {}),
             **({"target": dict(target)} if target else {}),
@@ -1580,18 +1588,25 @@ async def _close(
     reason: str,
     summary: str | None = None,
     source_key: str | None = None,
+    close_note: str | None = None,
 ) -> None:
     item.closed_reason = reason
     item.closed_at = utc_now_naive()
     if summary is not None:
         item.summary = summary[:SUMMARY_LIMIT]
+    if close_note is not None:
+        item.close_note = _require_text(close_note, "close_note", CLOSE_NOTE_LIMIT, required=False) or None
     await _record_automation_outcome(db, item=item, reason=reason)
     await _set_status(db, item=item, status="CLOSED", source_key=source_key)
     await append_item_event(
         db,
         item=item,
         event_type="item.closed",
-        payload={"closed_reason": reason, "evidence_refs": list(item.evidence_refs or [])},
+        payload={
+            "closed_reason": reason,
+            "evidence_refs": list(item.evidence_refs or []),
+            **({"close_note": item.close_note} if item.close_note else {}),
+        },
         source_key=f"{source_key}:closed" if source_key else None,
     )
 
@@ -1738,7 +1753,12 @@ async def fail_item(
 
 
 async def cancel_item(
-    db: AsyncSession, *, item: BotItem, run: Any | None = None, source_key: str | None = None
+    db: AsyncSession,
+    *,
+    item: BotItem,
+    run: Any | None = None,
+    source_key: str | None = None,
+    close_note: str | None = None,
 ) -> None:
     """运行取消终态。"""
     item.run_status = "cancelled"
@@ -1750,7 +1770,7 @@ async def cancel_item(
             payload={"run_id": str(run.id)},
             source_key=f"{source_key}:cancelled" if source_key else None,
         )
-    await _close(db, item=item, reason="cancelled", source_key=source_key)
+    await _close(db, item=item, reason="cancelled", source_key=source_key, close_note=close_note)
 
 
 async def get_item_for_user(db: AsyncSession, *, user: User, item_id: str) -> BotItem:
@@ -1982,11 +2002,13 @@ async def dispatch(
     request_id: str,
     params: dict[str, Any] | None = None,
     parent_run_id: str | None = None,
+    done_means: str | None = None,
 ) -> BotItem:
     """直接派发一件事：校验可见性、建事项、取授权并起跑。"""
     require_enabled()
     request_id = _require_request_id(request_id)
     intent_text = _require_text(intent, "intent", INTENT_LIMIT)
+    done_means_text = _require_text(done_means, "done_means", DONE_MEANS_LIMIT, required=False) or None
     params = validate_params(_params_schema(instance), params)
     await require_askable(db, user=user, instance=instance)
     agent, _published, _state = await resolve_bot(db, bot_slug=instance.bot_slug)
@@ -1998,6 +2020,7 @@ async def dispatch(
             str(existing.instance_id) != str(instance.id)
             or (existing.intent or "") != intent_text
             or dict(created.get("params") or {}) != params
+            or (existing.done_means or "") != (done_means_text or "")
         ):
             raise BotError("bot_request_conflict", "request_id 已被不同载荷复用")
         return existing
@@ -2023,6 +2046,7 @@ async def dispatch(
         requester=requester,
         request_id=request_id,
         params=params,
+        done_means=done_means_text,
     )
     envelope = build_task_envelope(
         task=_task_key(instance),
@@ -2121,12 +2145,21 @@ async def _run_uid_for_item(db: AsyncSession, *, item: BotItem) -> str:
     return str(instance.owner_uid)
 
 
-async def close_item_action(db: AsyncSession, *, user: User, item: BotItem, request_id: str, reason: str) -> BotItem:
+async def close_item_action(
+    db: AsyncSession,
+    *,
+    user: User,
+    item: BotItem,
+    request_id: str,
+    reason: str,
+    close_note: str | None = None,
+) -> BotItem:
     """关闭事项（取消运行或忽略建议）；只给 owner 与管理员。"""
     require_enabled()
     _require_request_id(request_id)
     if reason not in ("cancelled", "dismissed"):
         raise BotError("bot_invalid_request", "reason 只能是 cancelled 或 dismissed")
+    close_note_text = _require_text(close_note, "close_note", CLOSE_NOTE_LIMIT, required=False) or None
     instance = await BotRepository(db).get_instance(str(item.instance_id))
     if instance is None:
         raise BotError("bot_item_not_found", "事项不存在或不可见")
@@ -2140,10 +2173,10 @@ async def close_item_action(db: AsyncSession, *, user: User, item: BotItem, requ
     if item.run_id and item.status in ("PLANNED", "IN_PROGRESS", "NEEDS_YOU"):
         run_uid = await _run_uid_for_item(db, item=item)
         await run_service.cancel_bot_run(db, item=item, run_uid=run_uid)
-        await cancel_item(db, item=item)
+        await cancel_item(db, item=item, close_note=close_note_text)
         await db.commit()
         return item
-    await _close(db, item=item, reason=reason)
+    await _close(db, item=item, reason=reason, close_note=close_note_text)
     await db.commit()
     return item
 
@@ -2197,6 +2230,7 @@ async def rerun_item(
         request_id=request_id,
         params=params,
         target=target,
+        done_means=item.done_means,
     )
     envelope = build_task_envelope(
         task=_task_key(instance),

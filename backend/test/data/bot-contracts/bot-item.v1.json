@@ -13,6 +13,11 @@
     "source": { "enum": ["DISPATCH", "SCHEDULE", "EVENT", "LOOK_AROUND", "MEMORY_UPKEEP"] },
     "title": { "type": "string", "minLength": 1, "maxLength": 200 },
     "summary": { "type": ["string", "null"], "maxLength": 2000 },
+    "done_means": {
+      "type": ["string", "null"],
+      "maxLength": 2000,
+      "description": "Completion criteria for this item; optional and set at creation."
+    },
     "intent": { "type": "string", "maxLength": 4000 },
     "requester": {
       "type": "object",
@@ -61,7 +66,12 @@
     "created_at": { "type": "string", "format": "date-time" },
     "updated_at": { "type": "string", "format": "date-time" },
     "closed_at": { "type": "string", "format": "date-time" },
-    "closed_reason": { "enum": ["completed", "failed", "cancelled", "dismissed", "superseded", "expired"] }
+    "closed_reason": { "enum": ["completed", "failed", "cancelled", "dismissed", "superseded", "expired"] },
+    "close_note": {
+      "type": ["string", "null"],
+      "maxLength": 2000,
+      "description": "Human-readable closure note; optional and only meaningful when CLOSED."
+    }
   },
   "allOf": [
     {

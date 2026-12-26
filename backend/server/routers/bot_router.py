@@ -282,6 +282,7 @@ async def close_item(
         item=item,
         request_id=str(payload.get("request_id") or ""),
         reason=str(payload.get("reason") or "cancelled"),
+        close_note=payload.get("close_note"),
     )
     return bot_service.serialize_item(item)
 
@@ -478,6 +479,7 @@ async def dispatch(
         intent=str(payload.get("intent") or ""),
         request_id=str(payload.get("request_id") or ""),
         params=payload.get("params"),
+        done_means=payload.get("done_means"),
     )
     return bot_service.serialize_item(item)
 

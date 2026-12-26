@@ -185,6 +185,8 @@ def test_item_serialization_matches_contract():
                 closed_reason="completed",
                 closed_at=utc_now_naive(),
                 summary="巡检完成",
+                done_means="输出一份可核对的巡检摘要",
+                close_note="已按完成标准核对",
                 result={
                     "envelope": {
                         "schema": "plane-agent-result.v1",

@@ -13,8 +13,14 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from yuxi.storage.postgres.models_business import BotInstance, User
-from yuxi.storage.postgres.manager import BUSINESS_SCHEMA_VERSION, KNOWLEDGE_SCHEMA_VERSION, PostgresManager
+from yuxi.storage.postgres.models_business import Agent, BotInstance, User
+from yuxi.storage.postgres.manager import (
+    BOT_LEDGER_TABLES,
+    BOT_M5_TABLES,
+    BUSINESS_SCHEMA_VERSION,
+    KNOWLEDGE_SCHEMA_VERSION,
+    PostgresManager,
+)
 from yuxi.storage.postgres.models_knowledge import KnowledgeBase
 from yuxi.utils.datetime_utils import utc_now_naive
 
@@ -852,6 +858,73 @@ async def test_bot_m5_schema_upgrade_from_v17_is_idempotent() -> None:
                 text("SELECT pending_binding_since FROM bot_instances WHERE id = :instance_id"),
                 {"instance_id": instance_id},
             ) == pending_since.replace(tzinfo=None)
-        assert await manager.get_schema_versions() == {"business": BUSINESS_SCHEMA_VERSION}
+        assert await manager.get_schema_versions() == {"business": 18}
+    finally:
+        await _drop_isolated_schema(schema, admin_engine, scoped_engine)
+
+
+async def test_business_v15_upgrades_to_v19_with_bot_tables() -> None:
+    """93 等价 v15 基线：无 bot 表，逐级升到 v19 且重复执行幂等。"""
+    schema, admin_engine, scoped_engine, manager = await _create_isolated_manager("bot_v15_upgrade")
+    try:
+        await manager.create_schema_version_table()
+        await manager.create_business_tables()
+        session_factory = async_sessionmaker(scoped_engine, expire_on_commit=False)
+        async with session_factory() as session:
+            session.add(
+                Agent(
+                    slug="p0-baseline-agent",
+                    backend_id="ChatbotAgent",
+                    name="P0 基线智能体",
+                    description="用于 v15 升级演练",
+                    icon=None,
+                    pics=[],
+                    config_json={"context": {}},
+                    share_config={
+                        "version": 2,
+                        "read_scope": {"access_level": "user", "department_ids": [], "user_uids": []},
+                    },
+                    is_default=False,
+                    is_subagent=False,
+                    created_by=None,
+                )
+            )
+            await session.commit()
+        async with scoped_engine.begin() as connection:
+            for table in (*BOT_LEDGER_TABLES, *BOT_M5_TABLES):
+                await connection.execute(text(f"DROP TABLE IF EXISTS {table} CASCADE"))
+        await manager.record_schema_version("business", 15)
+
+        await manager.upgrade_bot_ledger_schema()
+        await manager.upgrade_bot_notification_schema()
+        await manager.upgrade_bot_m5_schema()
+        await manager.upgrade_bot_item_outcome_schema()
+        await manager.upgrade_bot_item_outcome_schema()
+
+        async with scoped_engine.connect() as connection:
+            tables = {
+                row[0]
+                for row in (
+                    await connection.execute(
+                        text("SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema()")
+                    )
+                ).all()
+            }
+            assert {*BOT_LEDGER_TABLES, *BOT_M5_TABLES} <= tables
+            assert (
+                await connection.scalar(
+                    text(
+                        "SELECT count(*) FROM information_schema.columns "
+                        "WHERE table_schema = current_schema() "
+                        "AND table_name = 'bot_items' AND column_name IN ('done_means', 'close_note')"
+                    )
+                )
+                == 2
+            )
+            assert (
+                await connection.scalar(text("SELECT version FROM yuxi_schema_migrations WHERE domain = 'business'"))
+                == 19
+            )
+            assert await connection.scalar(text("SELECT count(*) FROM agents")) == 1
     finally:
         await _drop_isolated_schema(schema, admin_engine, scoped_engine)

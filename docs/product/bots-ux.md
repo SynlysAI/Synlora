@@ -24,7 +24,7 @@ Synlora 侧要回答：常驻 Bot 在侧栏怎么被看见、怎么进入它的�
 | 场景 | 操作 | 应当看到 |
 | --- | --- | --- |
 | `sidebar` | 默认 | 侧栏 Bot 区按待你处理优先排序；每行头像、名称与一行状态；底部有「模板库」「新建 Bot」；主对话没有智能体下拉 |
-| `home-items` | 进入 Bot 首页 | 五个页签；五组事项固定顺序，已关闭折叠；待你处理展开为决策卡；点「运行过程」看事件与证据 |
+| `home-items` | 进入 Bot 首页 | 五个页签；五组事项固定顺序，已关闭折叠；待你处理展开为决策卡；事项卡显示完成标准 `done_means`，已关闭显示关闭说明 `close_note`；点「运行过程」看事件与证据 |
 | `home-automations` | 打开自动化页签 | 周期、事件、四处看看、夜间整理各一行；新建走两步；故障选「保存失败」时表单留在原地 |
 | `home-memory` | 打开记忆页签 | 笔记、修订、diff 与「撤销到上一版」；切成成员身份时只看到无权限说明 |
 | `runs` | 打开运行页签 | 运行列表与详情；可取消、回答、重跑；失败运行写稳定错误码 |
@@ -80,7 +80,7 @@ Synlora 侧要回答：常驻 Bot 在侧栏怎么被看见、怎么进入它的�
 | 界面区块 | 字段来源 |
 | --- | --- |
 | Bot 区 | 实例的 `display`、`counts`、`last_activity_at`、`visibility` |
-| 事项与决策卡 | `bot-item.v1` 的 `status`、`source`、`title`、`summary`、`decision`、`answer`、`result`、`evidence_refs` |
+| 事项与决策卡 | `bot-item.v1` 的 `status`、`source`、`title`、`summary`、`done_means`、`close_note`、`decision`、`answer`、`result`、`evidence_refs` |
 | 自动化 | `bot-automation.v1` 的 `kind`、`schedule`、`events`、`enabled`、`next_run_at`、`last_run` |
 | 记忆 | 实例记忆正文、修订列表与 diff 摘要 |
 | 运行 | `bot-run.v1` 的 `kind`、`status`、`requester`、时间、错误与结果 |

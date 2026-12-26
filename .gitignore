@@ -84,3 +84,4 @@ docs/vibe
 .workbuddy/
 web/src/utils/__tests__/
 docker/volumes.bak-*
+backend/user-data/

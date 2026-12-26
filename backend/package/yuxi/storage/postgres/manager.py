@@ -23,7 +23,7 @@ from yuxi.utils import logger
 from yuxi.utils.singleton import SingletonMeta
 
 AGENT_RUN_TERMINAL_STATUS_SQL = ", ".join(f"'{status}'" for status in AGENT_RUN_TERMINAL_STATUSES)
-BUSINESS_SCHEMA_VERSION = 18
+BUSINESS_SCHEMA_VERSION = 19
 KNOWLEDGE_SCHEMA_VERSION = 2
 SCHEMA_VERSION_TABLE = "yuxi_schema_migrations"
 # 常驻 Bot 账本表：迁移时按模型定义创建，避免手写 DDL 与模型漂移。
@@ -771,7 +771,7 @@ class PostgresManager(metaclass=SingletonMeta):
             version = await conn.scalar(
                 text(f"SELECT version FROM {SCHEMA_VERSION_TABLE} WHERE domain = 'business' FOR UPDATE")
             )
-            if version == BUSINESS_SCHEMA_VERSION:
+            if version in (18, BUSINESS_SCHEMA_VERSION):
                 return
             if version not in (None, 17):
                 raise RuntimeError(f"Unsupported business schema version: {version}")
@@ -791,6 +791,28 @@ class PostgresManager(metaclass=SingletonMeta):
                     "WHERE status = 'PENDING_BINDING' AND pending_binding_since IS NULL"
                 )
             )
+            await conn.execute(
+                text(f"""
+                    INSERT INTO {SCHEMA_VERSION_TABLE} (domain, version, applied_at)
+                    VALUES ('business', 18, CURRENT_TIMESTAMP)
+                    ON CONFLICT (domain) DO UPDATE
+                    SET version = 18, applied_at = EXCLUDED.applied_at
+                """)
+            )
+
+    async def upgrade_bot_item_outcome_schema(self) -> None:
+        """为事项补完成标准与关闭说明，并原子记录 business v19。"""
+        self._check_initialized()
+        async with self.async_engine.begin() as conn:
+            version = await conn.scalar(
+                text(f"SELECT version FROM {SCHEMA_VERSION_TABLE} WHERE domain = 'business' FOR UPDATE")
+            )
+            if version == BUSINESS_SCHEMA_VERSION:
+                return
+            if version not in (None, 18):
+                raise RuntimeError(f"Unsupported business schema version: {version}")
+            await conn.execute(text("ALTER TABLE IF EXISTS bot_items ADD COLUMN IF NOT EXISTS done_means TEXT"))
+            await conn.execute(text("ALTER TABLE IF EXISTS bot_items ADD COLUMN IF NOT EXISTS close_note TEXT"))
             await conn.execute(
                 text(f"""
                     INSERT INTO {SCHEMA_VERSION_TABLE} (domain, version, applied_at)

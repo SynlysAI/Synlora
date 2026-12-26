@@ -180,6 +180,23 @@ async def test_native_observability_requires_platform_admin():
     assert failure.value.code == "bot_forbidden"
 
 
+@pytest.mark.asyncio
+async def test_compat_observability_requires_bots_enabled(monkeypatch):
+    """服务端观测端点也受总开关约束，关闭后不返回全局指标。"""
+    router = importlib.import_module("server.routers.bot_compat_router")
+    monkeypatch.setattr(bot_service, "bots_enabled", lambda: False)
+
+    with pytest.raises(BotError) as failure:
+        await router.get_service_observability(
+            request=SimpleNamespace(headers={}),
+            window_hours=24,
+            pending_threshold_seconds=None,
+            db=object(),
+        )
+
+    assert failure.value.code == "bot_disabled"
+
+
 def test_compat_user_attaches_plane_workspace_admin_claim(monkeypatch):
     """只有委托令牌中与当前用户匹配的管理员声明才会附加到请求用户。"""
     router = importlib.import_module("server.routers.bot_compat_router")

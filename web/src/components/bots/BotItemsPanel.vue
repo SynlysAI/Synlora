@@ -40,11 +40,15 @@
               <div class="item-copy">
                 <h3>{{ item.title }}</h3>
                 <p v-if="item.summary">{{ item.summary }}</p>
+                <p v-if="item.done_means" class="item-meta">完成标准：{{ item.done_means }}</p>
                 <p class="item-meta">
                   {{ sourceLabel(item.source) }} · {{ formatTime(item.updated_at || item.created_at) }}
                   <template v-if="item.status === 'CLOSED' && item.closed_reason">
                     · {{ closedLabel(item.closed_reason) }}
                   </template>
+                </p>
+                <p v-if="item.status === 'CLOSED' && item.close_note" class="item-meta">
+                  关闭说明：{{ item.close_note }}
                 </p>
               </div>
               <button

@@ -82,7 +82,7 @@ class BotObservationRepository:
                 func.coalesce(func.sum(total), 0),
             )
             .join(AgentRun, AgentRun.id == BotItem.run_id)
-            .where(AgentRun.run_type == "bot", AgentRun.created_at >= since)
+            .where(AgentRun.run_type == "bot", AgentRun.finished_at >= since)
             .group_by(BotItem.instance_id, BotItem.source)
             .order_by(BotItem.instance_id.asc(), BotItem.source.asc())
         )

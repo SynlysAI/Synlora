@@ -268,6 +268,7 @@ async def get_service_observability(
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     """供 Plane 和运维脚本读取同一份聚合指标（服务令牌）。"""
+    bot_service.require_enabled()
     _require_service_token(request)
     return await bot_observability_service.collect_metrics(
         db,
@@ -343,6 +344,7 @@ async def dispatch(
         intent=str(payload.get("intent") or ""),
         request_id=str(payload.get("request_id") or ""),
         params=payload.get("params"),
+        done_means=payload.get("done_means"),
     )
     return bot_service.serialize_item(item)
 
@@ -624,6 +626,7 @@ async def close_item(
         item=item,
         request_id=str(payload.get("request_id") or ""),
         reason=str(payload.get("reason") or "cancelled"),
+        close_note=payload.get("close_note"),
     )
     return bot_service.serialize_item(item)
 

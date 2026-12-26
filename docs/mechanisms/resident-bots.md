@@ -5,7 +5,7 @@
 ## 数据与事实 Owner
 
 - `agents.config_json.bot` 是可发布声明；`bot_instances` 保存一次启用及可见性、配额和开关。
-- `bot_items` 一本账，`bot_item_events` 是按全局 `seq` 追加的事件流；`bot_automations` 保存定时、事件、四处看看与夜间整理。
+- `bot_items` 一本账，保存完成标准 `done_means` 与关闭说明 `close_note`；`bot_item_events` 是按全局 `seq` 追加的事件流；`bot_automations` 保存定时、事件、四处看看与夜间整理。
 - 实例记忆在 `bot_memories` 与 `bot_memory_revisions`，正文只给 owner 与管理员读写。
 - `bot_plan_imports` 保存 Plane 旧计划到实例、自动化的稳定映射，`bot_plan_import_requests` 保存导入与回滚请求的幂等结果。
 - `bot_dispatch_samples` 只保存事项 ID、人工标签和稳定原因码；`bot_alert_states` 只保存告警状态、聚合值与阈值。
@@ -27,7 +27,7 @@ Plane 导出的每项旧计划带稳定 `plan_id`、`legacy-plan-<plan_id>` 幂�
 
 ## 观测与告警
 
-`GET /api/bots/observability` 与 v1 服务端点使用同一聚合查询，输出事项状态、运行失败率、决策响应时长、长期 `PENDING_BINDING`、派发人工抽检和按实例/来源/是否无值守分类的模型用量。人工抽检入口只记录 ID、标签与稳定原因码。
+`GET /api/bots/observability` 与 v1 服务端点使用同一聚合查询，输出事项状态、运行失败率、决策响应时长、长期 `PENDING_BINDING`、派发人工抽检和按实例/来源/是否无值守分类的模型用量。Plane 的 `bot_observability_report` 与工作区观测接口默认读取该端点，和 Plane 本地授权、投递、grant 指标组成统一只读视图；不可用时只降级 `synlora` 段。人工抽检入口只记录 ID、标签与稳定原因码。
 
 后台投影循环在阈值越界时写 `bot.alert.triggered`，恢复时写 `bot.alert.recovered`，相同状态不重复切换。Plane 观测旧授权失败率、事件投递失败率与 grant 超过 TTL 未结算；阈值由 `SYNLORA_BOT_OBSERVATION_WINDOW_HOURS`、`SYNLORA_BOT_PENDING_BINDING_ALERT_SECONDS` 和 Plane 的 `PLANE_BOT_*` 配置提供。
 

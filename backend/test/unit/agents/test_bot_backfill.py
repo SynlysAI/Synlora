@@ -78,6 +78,20 @@ def test_backfill_empty_description_uses_name_and_marks_pending():
     assert agent.config_json == {"context": {}, "installed_from": "source-bot"}
 
 
+def test_backfill_manifest_with_empty_surfaces_keeps_dispatch():
+    """v1 清单显式空入口时仍保留 dispatch，避免写入不可用 Bot。"""
+    agent = _agent(
+        config_json={
+            "context": {},
+            "manifest": {"schema": "synlora-agent-manifest.v1", "surfaces": []},
+        }
+    )
+
+    decision = plan_agent_backfill(agent)
+
+    assert decision.declaration["surfaces"] == ["dispatch"]
+
+
 def test_backfill_does_not_overwrite_existing_declaration_values():
     """已有声明保持原值，仅补齐缺失字段。"""
     agent = _agent(

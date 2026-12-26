@@ -231,7 +231,7 @@ def _derive_surfaces(manifest: AgentManifest | None) -> list[str]:
         surfaces.append("dispatch")
     if "schedule" in manifest.surfaces:
         surfaces.append("automation")
-    return surfaces
+    return surfaces or ["dispatch"]
 
 
 def _derive_capabilities(manifest: AgentManifest | None) -> dict[str, Any] | None:

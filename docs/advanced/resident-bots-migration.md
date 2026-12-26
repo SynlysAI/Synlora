@@ -1,6 +1,6 @@
 # 常驻 Bot M5 迁移与观测
 
-本页用于 Synlora `0.24.0.dev1` 的声明回填、旧计划导入、市场退场和观测操作。执行前先备份 PostgreSQL、`.env`、Compose 与 Git 状态，并用 `pg_restore --list` 验证 dump 可读。
+本页用于 Synlora `0.24.0.dev2` 的声明回填、旧计划导入、市场退场和观测操作。执行前先备份 PostgreSQL、`.env`、Compose 与 Git 状态，并用 `pg_restore --list` 验证 dump 可读。
 
 ## 声明回填
 
@@ -38,7 +38,9 @@ Plane 调用 `POST /api/v1/bots/import-plans`。每个计划带稳定 `plan_id`�
 
 ## 数据库与回滚
 
-business schema 从 v17 升到 v18，新增计划导入请求/映射、人工抽检与告警状态表。迁移重复执行幂等；旧表、旧计划和历史不删除。数据库回滚按发布前备份恢复，再回到上一发布安装包；不能用删除映射或关闭告警来替代回滚。
+business schema 从 v17 升到 v19：v18 新增计划导入请求/映射、人工抽检与告警状态表，v19 为 `bot_items` 补 `done_means` 与 `close_note`。迁移重复执行幂等；旧表、旧计划和历史不删除。数据库回滚按发布前备份恢复，再回到上一发布安装包；不能用删除映射或关闭告警来替代回滚。
+
+Plane 的 `bot_observability_report` 与工作区观测接口默认读取 `/api/v1/bots/observability`，和 Plane 本地授权、投递、grant 指标组成统一只读视图；`--no-synlora` 只看 Plane 本地段。
 
 ## 验证
 

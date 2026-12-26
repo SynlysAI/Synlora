@@ -4,6 +4,16 @@
 
 同一版本的多次更新按功能归并。后续修复某项功能引入的问题时，直接更新原条目，避免同一问题在多个位置重复出现。当前版本的条目优先说明用户影响、操作变化和验证边界；实现细节只保留对升级、排障或贡献有帮助的部分。
 
+## v0.24.0.dev2
+
+### 常驻 Bot M5 收尾
+
+- 事项：`bot-item.v1` 新增可选 `done_means` 与 `close_note`。派发时写完成标准，关闭时写关闭说明；`item.created` 与 `item.closed` 事件携带同名字段，Plane 镜像与两端界面同步展示。
+- 观测：Plane 可通过服务端 `/api/v1/bots/observability` 读取本端全局指标，形成与 Plane 本地授权/投递/grant 的统一只读视图；模型用量窗口改为 `finished_at`，与运行失败率口径一致。
+- 升级：business schema v18 → v19，为 `bot_items` 补 `done_means`、`close_note`；真实 PostgreSQL 测试覆盖 v15 → v19 全链路，重复执行幂等。
+- 边界：M4 一周观察窗口仍在进行；本版本不宣称观察通过，93 生产未触碰。
+- 决策见 [常驻 Bot M5 收尾](./decisions/implemented/2026-12-26-resident-bots-m5-followup.md)。
+
 ## v0.24.0.dev1
 
 ### 常驻 Bot M5

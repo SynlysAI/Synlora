@@ -63,6 +63,8 @@ def _item(**changes) -> BotItem:
         "title": "巡检本课题",
         "summary": None,
         "intent": "巡检本课题",
+        "done_means": None,
+        "close_note": None,
         "requester": {"kind": "user", "uid": "u1", "plane_user_id": None, "label": "u1"},
         "run_id": None,
         "thread_id": None,
@@ -420,6 +422,21 @@ def test_serialize_item_hides_decision_unless_needs_you():
     closed = bot_service.serialize_item(_item(status="CLOSED", closed_reason="completed", closed_at=utc_now_naive()))
     assert closed["closed_reason"] == "completed"
     assert closed["closed_at"] is not None
+
+
+def test_serialize_item_includes_done_means_and_close_note():
+    item = _item(
+        status="CLOSED",
+        closed_reason="cancelled",
+        closed_at=utc_now_naive(),
+        done_means="输出一份可核对的巡检摘要",
+        close_note="本周无新增事件，人工取消",
+    )
+
+    payload = bot_service.serialize_item(item)
+
+    assert payload["done_means"] == "输出一份可核对的巡检摘要"
+    assert payload["close_note"] == "本周无新增事件，人工取消"
 
 
 def test_serialize_automation_reports_last_run():
