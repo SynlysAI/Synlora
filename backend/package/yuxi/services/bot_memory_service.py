@@ -99,16 +99,31 @@ def _diff_summary(previous: str, current: str, revision: int) -> str:
     return f"记忆修订 {revision}：{len(current)} 字符（此前 {len(previous)} 字符）"[:500]
 
 
+async def _pending_review_item(repo: BotRepository, instance_id: str) -> BotItem | None:
+    """返回当前待审整理修订所挂靠的事项；没有待审时返回 None。"""
+    revisions = await repo.list_memory_revisions(str(instance_id), limit=1)
+    if not revisions or revisions[0].author_kind != "upkeep":
+        return None
+    return await repo.item_for_memory_revision(str(instance_id), int(revisions[0].revision))
+
+
 async def read_memory(db: AsyncSession, *, instance: BotInstance, user: User) -> dict[str, Any]:
     """记忆正文与修订列表。"""
     require_memory_access(instance, user)
     repo = BotRepository(db)
     memory = await repo.get_memory(str(instance.id))
     revisions = await repo.list_memory_revisions(str(instance.id))
+    reviewed_revision = await repo.latest_memory_reviewed_revision(str(instance.id))
+    pending_review_revision = 0
+    if revisions:
+        latest = revisions[0]
+        if latest.author_kind == "upkeep" and int(latest.revision) > reviewed_revision:
+            pending_review_revision = int(latest.revision)
     return {
         "instance_id": str(instance.id),
         "content": memory.content if memory else "",
         "revision": int(memory.revision) if memory else 0,
+        "pending_review_revision": pending_review_revision,
         "updated_at": format_utc_datetime(memory.updated_at) if memory else None,
         "revisions": [
             {
@@ -153,6 +168,7 @@ async def write_memory(
         return {"instance_id": str(instance.id), "revision": int(existing.revision), "content": existing.content}
     memory = await repo.get_memory(str(instance.id))
     previous = memory.content if memory else ""
+    review_item = await _pending_review_item(repo, str(instance.id))
     revision = await _append_revision(
         db,
         instance_id=str(instance.id),
@@ -161,7 +177,15 @@ async def write_memory(
         author_uid=str(user.uid),
         request_id=request_id,
     )
-    await _emit_memory_event(db, instance=instance, revision=revision, previous=previous, current=text)
+    await _emit_memory_event(
+        db,
+        instance=instance,
+        revision=revision,
+        previous=previous,
+        current=text,
+        author_kind="owner",
+        item=review_item,
+    )
     await db.commit()
     return {"instance_id": str(instance.id), "revision": revision, "content": text}
 
@@ -181,6 +205,7 @@ async def restore_memory(
         raise BotError("bot_invalid_request", "指定的记忆修订不存在")
     memory = await repo.get_memory(str(instance.id))
     previous = memory.content if memory else ""
+    review_item = await _pending_review_item(repo, str(instance.id))
     new_revision = await _append_revision(
         db,
         instance_id=str(instance.id),
@@ -195,6 +220,8 @@ async def restore_memory(
         revision=new_revision,
         previous=previous,
         current=target.content or "",
+        author_kind="owner",
+        item=review_item,
     )
     await db.commit()
     return {"instance_id": str(instance.id), "revision": new_revision, "restored_from": int(revision)}
@@ -207,6 +234,7 @@ async def _emit_memory_event(
     revision: int,
     previous: str,
     current: str,
+    author_kind: str,
     item: BotItem | None = None,
 ) -> None:
     """记忆变更进入事项事件流，供 Plane 投影待审。
@@ -225,7 +253,12 @@ async def _emit_memory_event(
         db,
         item=item,
         event_type="memory.updated",
-        payload={"revision": revision, "diff_summary": _diff_summary(previous, current, revision)},
+        payload={
+            "revision": revision,
+            "diff_summary": _diff_summary(previous, current, revision),
+            "author_kind": author_kind,
+        },
+        source_key=f"memory-updated:{item.id}:{revision}",
     )
 
 
@@ -250,7 +283,59 @@ async def apply_upkeep_output(db: AsyncSession, *, item: BotItem, text: str) -> 
         author_uid=str(instance.owner_uid),
         request_id=f"upkeep:{item.id}",
     )
-    await _emit_memory_event(db, instance=instance, revision=revision, previous=previous, current=content, item=item)
+    await _emit_memory_event(
+        db,
+        instance=instance,
+        revision=revision,
+        previous=previous,
+        current=content,
+        author_kind="upkeep",
+        item=item,
+    )
+
+
+async def acknowledge_memory_review(
+    db: AsyncSession,
+    *,
+    instance: BotInstance,
+    user: User,
+    revision: int,
+    request_id: str,
+) -> dict[str, Any]:
+    """确认审阅指定记忆整理修订，并把收敛事件送入事项流。"""
+    _require_enabled()
+    require_memory_access(instance, user)
+    target_revision = int(revision)
+    if target_revision <= 0:
+        raise BotError("bot_invalid_request", "revision 必须是正整数")
+    repo = BotRepository(db)
+    current = await repo.get_memory_revision(str(instance.id), target_revision)
+    if current is None:
+        raise BotError("bot_invalid_request", "指定的记忆修订不存在")
+    if current.author_kind != "upkeep":
+        raise BotError("bot_invalid_request", "只有整理产生的修订需要确认审阅")
+    memory = await repo.get_memory(str(instance.id))
+    if memory is None or int(memory.revision) != target_revision:
+        raise BotError("bot_revision_conflict", "记忆已有更新，请刷新后再审阅")
+    item = await repo.item_for_memory_revision(str(instance.id), target_revision)
+    if item is None:
+        raise BotError("bot_invalid_request", "无法定位待审修订所属事项，请刷新后重试")
+    from yuxi.services import bot_service
+
+    await bot_service.append_item_event(
+        db,
+        item=item,
+        event_type="memory.reviewed",
+        payload={"revision": target_revision},
+        source_key=f"memory-reviewed:{instance.id}:{target_revision}",
+    )
+    await db.commit()
+    return {
+        "instance_id": str(instance.id),
+        "revision": target_revision,
+        "reviewed": True,
+        "request_id": request_id,
+    }
 
 
 async def build_upkeep_prompt(db: AsyncSession, *, instance: BotInstance) -> str:

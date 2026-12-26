@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 
@@ -103,6 +104,57 @@ def test_validate_schedule_normalizes_and_rejects():
         assert excinfo.value.code == "bot_automation_invalid"
 
 
+def test_validate_schedule_supports_multiple_times_and_next_slot():
+    schedule = bot_service.validate_schedule(
+        {
+            "every": "workdays",
+            "at": "08:00",
+            "times": ["20:00", "12:00", "08:00", "16:00"],
+            "timezone": "Asia/Shanghai",
+        }
+    )
+    assert schedule["times"] == ["08:00", "12:00", "16:00", "20:00"]
+
+    # 周五 16:30（上海）= 08:30 UTC，下一次是当天 20:00（12:00 UTC）。
+    friday = bot_service.next_run_at(schedule, after=datetime(2026, 12, 25, 8, 30))
+    assert friday == datetime(2026, 12, 25, 12, 0)
+    # 周五 20:30 后跨周末，下一次为周一 08:00。
+    after_friday = bot_service.next_run_at(schedule, after=datetime(2026, 12, 25, 13, 0))
+    assert after_friday == datetime(2026, 12, 28, 0, 0)
+
+    for invalid in (
+        {"every": "workdays", "at": "08:00", "times": ["09:00"]},
+        {"every": "workdays", "at": "08:00", "times": ["08:00", "08:00"]},
+        {"every": "workdays", "at": "08:00", "times": ["24:00"]},
+    ):
+        with pytest.raises(BotError) as excinfo:
+            bot_service.validate_schedule(invalid)
+        assert excinfo.value.code == "bot_automation_invalid"
+
+
+def test_event_filters_validate_uuid_and_match_numeric_severity():
+    chain_id = "11111111-1111-1111-1111-111111111111"
+    normalized = bot_service._validate_events(
+        [
+            {
+                "event_key": "reagent.alert_created",
+                "filters": {"chain_ids": [chain_id], "severity": [2], "statuses": ["OPEN"]},
+            }
+        ]
+    )
+    assert normalized[0]["filters"] == {
+        "chain_ids": [chain_id],
+        "statuses": ["OPEN"],
+        "severity": ["2"],
+    }
+    assert bot_service._filter_matches({"severity": ["2"]}, {"severity": 2}) is True
+    with pytest.raises(BotError) as excinfo:
+        bot_service._validate_events(
+            [{"event_key": "research_chain.task_updated", "filters": {"chain_ids": ["not-a-uuid"]}}]
+        )
+    assert excinfo.value.code == "bot_automation_invalid"
+
+
 @pytest.mark.asyncio
 async def test_list_team_options_returns_only_display_fields(monkeypatch):
     class FakeDepartmentRepository:
@@ -199,13 +251,19 @@ def test_validate_params_against_schema():
 
 def test_event_filter_matching_and_merge():
     payload = {"chain_id": "c1", "project_id": "p1", "status": "Done", "severity": 2}
+    chain_id = "11111111-2222-3333-4444-555555555555"
 
     assert bot_service._filter_matches({}, payload) is True
     assert bot_service._filter_matches({"chain_ids": ["c1"]}, payload) is True
     assert bot_service._filter_matches({"chain_ids": ["c2"]}, payload) is False
     assert bot_service._filter_matches({"statuses": ["Done"]}, payload) is True
+    assert bot_service._filter_matches(
+        {"statuses": ["In Progress"]}, {"status": "started", "state_name": "In Progress"}
+    )
     assert bot_service._filter_matches({"severity": [3]}, payload) is False
     assert bot_service._filter_matches({"chain_ids": ["c1"]}, {}) is False
+    assert bot_service._filter_matches({"chain_ids": [chain_id]}, {"chain_id": chain_id.upper()}) is True
+    assert bot_service._filter_matches({"severity": ["2"]}, {"severity": 2.0}) is True
 
     merged = bot_service.merge_filters(
         [
@@ -221,6 +279,96 @@ def test_event_filter_matching_and_merge():
             {"filters": {"chain_ids": ["c2"], "statuses": ["Blocked"]}},
         ]
     ) == {"chain_ids": ["c1", "c2"], "statuses": ["Blocked", "Done"]}
+
+
+def test_look_around_dedup_key_ignores_confidence_and_finding_order():
+    first = {
+        "findings": [
+            {
+                "title": "阶段材料缺失",
+                "description": "缺少伦理批件",
+                "evidence_refs": ["stage:2", "stage:1"],
+                "confidence": 0.9,
+            },
+            {
+                "title": "任务负责人不在阶段成员内",
+                "evidence_refs": ["task:3"],
+                "confidence": 0.6,
+            },
+        ]
+    }
+    second = {
+        "findings": [
+            {
+                "title": "任务负责人不在阶段成员内",
+                "evidence_refs": ["task:3"],
+                "confidence": 0.4,
+            },
+            {
+                "title": "阶段材料缺失",
+                "description": "缺少伦理批件",
+                "evidence_refs": ["stage:1", "stage:2"],
+                "confidence": 0.7,
+            },
+        ]
+    }
+
+    assert bot_service._look_around_dedup_key(first, "摘要") == bot_service._look_around_dedup_key(second, "不同摘要")
+    changed = {
+        "findings": [
+            {
+                "title": "阶段材料缺失",
+                "description": "缺少伦理批件",
+                "evidence_refs": ["stage:2"],
+                "confidence": 0.9,
+            }
+        ]
+    }
+    assert bot_service._look_around_dedup_key(first, "摘要") != bot_service._look_around_dedup_key(changed, "摘要")
+
+
+def test_next_run_at_fold_zero_prevents_duplicate_dst_fire():
+    schedule = {"every": "daily", "at": "01:30", "timezone": "America/New_York"}
+    # 2026-11-01 01:30 在纽约出现两次；fold=0 只取第一次（EDT，05:30 UTC）。
+    assert bot_service.next_run_at(schedule, after=datetime(2026, 10, 31, 23, 0)) == datetime(2026, 11, 1, 5, 30)
+    # 第一次已过去后，下一次取次日（EST，06:30 UTC），不重复触发同一时点。
+    assert bot_service.next_run_at(schedule, after=datetime(2026, 11, 1, 5, 45)) == datetime(2026, 11, 2, 6, 30)
+
+
+@pytest.mark.asyncio
+async def test_match_event_automations_returns_deterministic_lock_order(monkeypatch):
+    """事件匹配结果按 owner 与实例排序，避免并发触发以相反顺序获取事务锁。"""
+    instance_b = SimpleNamespace(id="22222222-2222-2222-2222-222222222222", owner_uid="user-b", status="ACTIVE")
+    instance_a = SimpleNamespace(id="11111111-1111-1111-1111-111111111111", owner_uid="user-a", status="ACTIVE")
+    automation_b = SimpleNamespace(
+        id="automation-b",
+        instance_id=instance_b.id,
+        events=[{"event_key": "work_item.status_changed", "filters": {}}],
+    )
+    automation_a = SimpleNamespace(
+        id="automation-a",
+        instance_id=instance_a.id,
+        events=[{"event_key": "work_item.status_changed", "filters": {}}],
+    )
+
+    class FakeRepository:
+        def __init__(self, db):
+            self.db = db
+
+        async def list_instances_for_workspace(self, workspace_id):
+            return [instance_b, instance_a]
+
+        async def list_event_automations(self, instance_ids):
+            return [automation_b, automation_a]
+
+    monkeypatch.setattr(bot_service, "BotRepository", FakeRepository)
+    matched = await bot_service.match_event_automations(
+        None,
+        workspace_id=str(uuid.uuid4()),
+        event_key="work_item.status_changed",
+        payload={"status": "Done"},
+    )
+    assert [str(instance.id) for instance, _automation in matched] == [instance_a.id, instance_b.id]
     # 任一自动化不限即不限
     assert bot_service.merge_filters([{"filters": {}}, {"filters": {"chain_ids": ["c1"]}}]) == {}
 
@@ -435,6 +583,34 @@ async def test_plane_authorize_forwards_manifest_params_and_returns_context(monk
 
     assert captured["payload"]["params"] == {"lookback_days": 7}
     assert grant["context"]["changed_chains"][0]["ref"]["id"] == "chain-1"
+
+
+@pytest.mark.asyncio
+async def test_plane_authorize_ask_maps_removed_membership_to_denied(monkeypatch):
+    """成员资格被移除时按协议返回 denied，而不是伪装成 Plane 不可用。"""
+    monkeypatch.setattr(plane_bot_client, "resolve_plane_user_id", lambda *args, **kwargs: _async_value("plane-user-1"))
+    monkeypatch.setattr(plane_bot_client, "_base_url", lambda workspace_id: "http://plane.test")
+
+    async def fake_post(**kwargs):
+        return httpx.Response(403, json={"code": "plane_authorize_denied", "reason": "not_member"})
+
+    monkeypatch.setattr(plane_bot_client, "_post", fake_post)
+    monkeypatch.setattr(plane_bot_client, "cache_get", lambda *args, **kwargs: None)
+    monkeypatch.setattr(plane_bot_client, "cache_set", lambda *args, **kwargs: None)
+    result = await plane_bot_client.authorize_ask(
+        object(),
+        user=SimpleNamespace(uid="u1"),
+        workspace_id="workspace-1",
+        instance_ids=["instance-1"],
+    )
+    assert result == {
+        "allowed": [],
+        "denied": [{"instance_id": "instance-1", "reason": "not_member"}],
+    }
+
+
+async def _async_value(value):
+    return value
 
 
 def test_decision_expiry():

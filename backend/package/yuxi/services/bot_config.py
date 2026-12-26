@@ -22,6 +22,7 @@ ITEM_EVENT_TYPES = (
     "run.failed",
     "run.cancelled",
     "memory.updated",
+    "memory.reviewed",
 )
 AUTOMATION_KINDS = ("SCHEDULE", "EVENT", "LOOK_AROUND", "MEMORY_UPKEEP")
 RUN_KINDS = ("dispatch", "automation", "event", "look_around", "memory_upkeep")
@@ -34,6 +35,7 @@ TRIGGER_TARGET_TYPES = ("workspace", "chain", "chain_stage", "task", "issue", "r
 DECISION_TTL_HOURS = 24
 DEDUP_WINDOW_HOURS = 24
 DEFAULT_CONCURRENCY_LIMIT = 2
+DEFAULT_USER_CONCURRENCY_LIMIT = 5
 DEFAULT_DAILY_UNATTENDED_LIMIT = 20
 MAX_ASK_INSTANCE_IDS = 50
 MAX_SUBSCRIPTIONS = 200

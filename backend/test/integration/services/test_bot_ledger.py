@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import uuid
@@ -804,6 +805,8 @@ async def test_memory_is_instance_scoped_and_owner_only(env):
 async def test_workspace_instance_events_dedup_and_subscriptions(env):
     async with env.factory() as db:
         user = await _user(db, env)
+        chain_one = "11111111-1111-1111-1111-111111111111"
+        chain_two = "22222222-2222-2222-2222-222222222222"
         instance = await bot_service.create_instance(
             db,
             user=user,
@@ -832,7 +835,7 @@ async def test_workspace_instance_events_dedup_and_subscriptions(env):
             payload={
                 "request_id": f"auto-{uuid.uuid4().hex[:16]}",
                 "kind": "EVENT",
-                "events": [{"event_key": "research_chain.task_updated", "filters": {"chain_ids": ["c1"]}}],
+                "events": [{"event_key": "research_chain.task_updated", "filters": {"chain_ids": [chain_one]}}],
             },
         )
         assert automation.kind == "EVENT"
@@ -842,7 +845,7 @@ async def test_workspace_instance_events_dedup_and_subscriptions(env):
             {
                 "instance_id": str(instance.id),
                 "event_key": "research_chain.task_updated",
-                "filters": {"chain_ids": ["c1"]},
+                "filters": {"chain_ids": [chain_one]},
             }
         ]
 
@@ -850,7 +853,7 @@ async def test_workspace_instance_events_dedup_and_subscriptions(env):
             db,
             workspace_id=str(instance.plane_workspace_id),
             event_key="research_chain.task_updated",
-            payload={"chain_id": "c1"},
+            payload={"chain_id": chain_one},
         )
         assert [str(item.id) for item, _automation in matched] == [str(instance.id)]
         assert (
@@ -858,7 +861,7 @@ async def test_workspace_instance_events_dedup_and_subscriptions(env):
                 db,
                 workspace_id=str(instance.plane_workspace_id),
                 event_key="research_chain.task_updated",
-                payload={"chain_id": "c2"},
+                payload={"chain_id": chain_two},
             )
             == []
         )
@@ -872,7 +875,7 @@ async def test_workspace_instance_events_dedup_and_subscriptions(env):
                 "event_key": "research_chain.task_updated",
                 "target": {"type": "task", "id": "t1"},
                 "occurred_at": utc_now_naive().isoformat(),
-                "payload": {"chain_id": "c1"},
+                "payload": {"chain_id": chain_one},
                 "dedup_key": "research_chain.task_updated:task:t1:2026-12-25",
             },
         )
@@ -2004,3 +2007,448 @@ async def test_update_instance_visibility_rebinds_and_revokes(env, monkeypatch):
         assert personal.visibility == "personal"
         assert personal.plane_workspace_id is None
         assert revoke_calls == [workspace_id]
+
+
+@pytest.mark.asyncio
+async def test_toggle_switches_create_protocol_default_automations(env):
+    """开启四处看看/夜间整理时自动补默认周期；已有自动化不重复创建。"""
+    async with env.factory() as db:
+        user = await _user(db, env)
+        instance = await _create_instance(
+            db,
+            env,
+            look_around_enabled=True,
+            memory_upkeep_enabled=True,
+        )
+        rows = await BotRepository(db).list_automations(str(instance.id))
+        by_kind = {row.kind: row for row in rows}
+        assert set(by_kind) == {"LOOK_AROUND", "MEMORY_UPKEEP"}
+        assert by_kind["LOOK_AROUND"].schedule == {
+            "every": "workdays",
+            "at": "08:00",
+            "timezone": "Asia/Shanghai",
+            "times": ["08:00", "12:00", "16:00", "20:00"],
+        }
+        assert by_kind["MEMORY_UPKEEP"].schedule == {
+            "every": "daily",
+            "at": "03:00",
+            "timezone": "Asia/Shanghai",
+        }
+        assert by_kind["LOOK_AROUND"].params == {"lookback_days": 7}
+
+        team = await _create_instance(
+            db,
+            env,
+            visibility="team",
+            team={"user_uids": [env.uid]},
+        )
+        updated = await bot_service.update_instance(
+            db,
+            user=user,
+            instance=team,
+            payload={
+                "request_id": f"toggle-{uuid.uuid4().hex[:12]}",
+                "revision": team.revision,
+                "look_around_enabled": True,
+            },
+        )
+        team_rows = await BotRepository(db).list_automations(str(updated.id))
+        assert [(row.kind, row.schedule["times"]) for row in team_rows] == [
+            ("LOOK_AROUND", ["08:00", "12:00", "16:00", "20:00"])
+        ]
+
+
+@pytest.mark.asyncio
+async def test_single_user_concurrency_limit_blocks_dispatch_and_automation(env):
+    """单用户最多同时运行 5 个 Bot；并发请求不能绕过，定时任务也记录跳过。"""
+    async with env.factory() as db:
+        user = await _user(db, env)
+        instance = await _create_instance(db, env, concurrency_limit=10)
+        team_instance = await _create_instance(
+            db,
+            env,
+            visibility="team",
+            team={"user_uids": [env.uid]},
+            concurrency_limit=10,
+        )
+        automation = await bot_service.create_automation(
+            db,
+            user=user,
+            instance=instance,
+            payload={
+                "request_id": f"user-limit-auto-{uuid.uuid4().hex[:12]}",
+                "kind": "SCHEDULE",
+                "schedule": {"every": "daily", "at": "08:00", "timezone": "Asia/Shanghai"},
+            },
+        )
+        for index, target in enumerate([instance, instance, instance, team_instance, team_instance]):
+            await bot_service.dispatch(
+                db,
+                user=user,
+                instance=target,
+                intent=f"并发任务 {index}",
+                request_id=f"user-limit-dispatch-{uuid.uuid4().hex[:12]}",
+            )
+        assert await BotRepository(db).count_active_runs_for_user(str(user.uid)) == 5
+
+        with pytest.raises(BotError) as blocked:
+            await bot_service.dispatch(
+                db,
+                user=user,
+                instance=instance,
+                intent="第六个并发任务",
+                request_id=f"user-limit-dispatch-{uuid.uuid4().hex[:12]}",
+            )
+        assert blocked.value.code == "bot_run_busy"
+
+        automation.next_run_at = utc_now_naive() - timedelta(minutes=1)
+        await db.commit()
+        summary = await bot_scheduler.claim_and_run_due_automations(limit=5)
+        assert summary["skipped"] == 1
+        await db.refresh(automation)
+        assert automation.last_status == "skipped"
+
+
+@pytest.mark.asyncio
+async def test_memory_review_roundtrip_and_owner_edit_clears_pending(env):
+    """记忆整理产出的修订可确认审阅；所有者新写入后待审状态自动收敛。"""
+    async with env.factory() as db:
+        user = await _user(db, env)
+        instance = await _create_instance(db, env)
+        item = await bot_service.create_item(
+            db,
+            instance=instance,
+            source="MEMORY_UPKEEP",
+            title="记忆整理",
+            intent=None,
+            requester={"kind": "bot", "uid": env.uid, "plane_user_id": None, "label": "Bot"},
+            request_id=f"upkeep-item-{uuid.uuid4().hex[:12]}",
+        )
+        await db.commit()
+        await bot_memory_service.write_memory(
+            db,
+            instance=instance,
+            user=user,
+            content="旧记忆",
+            request_id=f"mem-owner-{uuid.uuid4().hex[:12]}",
+        )
+        with pytest.raises(BotError) as non_upkeep:
+            await bot_memory_service.acknowledge_memory_review(
+                db,
+                instance=instance,
+                user=user,
+                revision=1,
+                request_id=f"review-owner-{uuid.uuid4().hex[:12]}",
+            )
+        assert non_upkeep.value.code == "bot_invalid_request"
+        await bot_memory_service.apply_upkeep_output(db, item=item, text="新记忆")
+        await db.commit()
+        # 同一整理事项重放不会追加第二版或第二条 memory.updated 事件。
+        await bot_memory_service.apply_upkeep_output(db, item=item, text="新记忆（重放）")
+        await db.commit()
+
+        pending = await bot_memory_service.read_memory(db, instance=instance, user=user)
+        assert pending["pending_review_revision"] == 2
+        updated_events = [
+            event for event in await BotRepository(db).list_item_events(str(item.id)) if event.type == "memory.updated"
+        ]
+        assert updated_events[-1].payload["author_kind"] == "upkeep"
+        assert sum(1 for event in updated_events if event.payload.get("revision") == 2) == 1
+
+        reviewed = await bot_memory_service.acknowledge_memory_review(
+            db,
+            instance=instance,
+            user=user,
+            revision=2,
+            request_id=f"review-{uuid.uuid4().hex[:12]}",
+        )
+        assert reviewed["reviewed"] is True
+        assert (await bot_memory_service.read_memory(db, instance=instance, user=user))["pending_review_revision"] == 0
+        assert "memory.reviewed" in await _events(db, str(item.id))
+
+        second_item = await bot_service.create_item(
+            db,
+            instance=instance,
+            source="MEMORY_UPKEEP",
+            title="记忆整理 2",
+            intent=None,
+            requester={"kind": "bot", "uid": env.uid, "plane_user_id": None, "label": "Bot"},
+            request_id=f"upkeep-item-{uuid.uuid4().hex[:12]}",
+        )
+        await db.commit()
+        await bot_memory_service.apply_upkeep_output(db, item=second_item, text="再次整理")
+        await db.commit()
+        assert (await bot_memory_service.read_memory(db, instance=instance, user=user))["pending_review_revision"] == 3
+        await bot_memory_service.write_memory(
+            db,
+            instance=instance,
+            user=user,
+            content="所有者修订",
+            request_id=f"mem-owner-{uuid.uuid4().hex[:12]}",
+        )
+        assert (await bot_memory_service.read_memory(db, instance=instance, user=user))["pending_review_revision"] == 0
+        second_events = await BotRepository(db).list_item_events(str(second_item.id))
+        assert second_events[-1].type == "memory.updated"
+        assert second_events[-1].payload["author_kind"] == "owner"
+
+
+@pytest.mark.asyncio
+async def test_look_around_deduplicates_suggestions_and_drops_empty_findings(env):
+    """四处看看相同发现 24 小时内只留一条建议；没有发现不创建建议。"""
+    async with env.factory() as db:
+        instance = await _create_instance(db, env)
+        envelope = {
+            "schema": "plane-agent-result.v1",
+            "task": "research.topic_patrol",
+            "run_id": "bot:test",
+            "summary": "建议检查阶段材料",
+            "findings": [{"title": "材料缺失", "evidence_refs": ["stage:1"], "confidence": 0.9}],
+        }
+
+        async def _look_item(label: str) -> BotItem:
+            item = await bot_service.create_item(
+                db,
+                instance=instance,
+                source="LOOK_AROUND",
+                title=label,
+                intent=None,
+                requester={"kind": "bot", "uid": env.uid, "plane_user_id": None, "label": "Bot"},
+                request_id=f"look-{uuid.uuid4().hex[:12]}",
+            )
+            return item
+
+        first = await _look_item("四处看看 1")
+        await bot_service.complete_item(
+            db,
+            item=first,
+            run=SimpleNamespace(status="completed", id="run-look-1"),
+            envelope=envelope,
+            summary="建议检查阶段材料",
+        )
+        await db.commit()
+        assert first.status == "SUGGESTED"
+        # 长运行超过 24 小时才完成时，去重仍按完成时间生效。
+        first.created_at = utc_now_naive() - timedelta(hours=25)
+        await db.commit()
+
+        duplicate = await _look_item("四处看看 2")
+        await bot_service.complete_item(
+            db,
+            item=duplicate,
+            run=SimpleNamespace(status="completed", id="run-look-2"),
+            envelope={
+                **envelope,
+                "run_id": "bot:other",
+                "findings": [{"title": "材料缺失", "evidence_refs": ["stage:1"], "confidence": 0.7}],
+            },
+            summary="建议检查阶段材料",
+        )
+        await db.commit()
+        assert duplicate.status == "CLOSED"
+        assert duplicate.closed_reason == "superseded"
+        assert "item.result" not in await _events(db, str(duplicate.id))
+
+        quiet = await _look_item("四处看看 3")
+        await bot_service.complete_item(
+            db,
+            item=quiet,
+            run=SimpleNamespace(status="completed", id="run-look-3"),
+            envelope={**envelope, "findings": [], "summary": "没有风险"},
+            summary="没有风险",
+        )
+        await db.commit()
+        assert quiet.status == "CLOSED"
+        assert quiet.closed_reason == "completed"
+        assert "item.result" not in await _events(db, str(quiet.id))
+
+
+@pytest.mark.asyncio
+async def test_concurrent_event_triggers_dedup_and_quota_skip(env, monkeypatch):
+    """事件风暴并发投递只起一条；24 小时去重后继续触发受每日配额约束。"""
+    async with env.factory() as db:
+        user = await _user(db, env)
+        workspace_id = str(uuid.uuid4())
+
+        async def noop_subscriptions(*args, **kwargs):
+            return None
+
+        async def fake_bind(*args, **kwargs):
+            return False
+
+        async def fake_authorize(*args, **kwargs):
+            return None
+
+        monkeypatch.setattr(bot_service, "sync_instance_subscriptions", noop_subscriptions)
+        monkeypatch.setattr(bot_service, "bind_instance_now", fake_bind)
+        monkeypatch.setattr(bot_service.plane_bot_client, "authorize_run", fake_authorize)
+        instance = await _create_instance(
+            db,
+            env,
+            visibility="workspace",
+            plane_workspace={
+                "workspace_id": workspace_id,
+                "workspace_slug": "event-storm",
+                "ask_scope": "members",
+            },
+            concurrency_limit=4,
+            daily_unattended_limit=20,
+        )
+        instance.status = "ACTIVE"
+        await db.commit()
+        automation = await bot_service.create_automation(
+            db,
+            user=user,
+            instance=instance,
+            payload={
+                "request_id": f"event-storm-{uuid.uuid4().hex[:12]}",
+                "kind": "EVENT",
+                "events": [{"event_key": "work_item.status_changed", "filters": {}}],
+            },
+        )
+        trigger = {
+            "trigger_id": str(uuid.uuid4()),
+            "plane_workspace_id": workspace_id,
+            "event_key": "work_item.status_changed",
+            "target": {"type": "issue", "id": str(uuid.uuid4())},
+            "occurred_at": utc_now_naive().isoformat(),
+            "payload": {"status": "Done"},
+            "dedup_key": f"work_item.status_changed:issue:storm:{uuid.uuid4().hex}",
+        }
+
+        async def _deliver():
+            async with env.factory() as db_session:
+                return await bot_scheduler.process_bot_trigger(db_session, trigger=trigger)
+
+        first_result, second_result = await asyncio.gather(_deliver(), _deliver())
+        assert first_result["started"] + second_result["started"] == 1
+        items = await BotRepository(db).list_items(instance_ids=[str(instance.id)], status=None, limit=50)
+        event_items = [row for row in items if row.source == "EVENT"]
+        assert len(event_items) == 1
+
+        # 关闭首条事件事项后，另一条不同 dedup_key 的事件继续受每日配额约束。
+        event_items[0].status = "CLOSED"
+        event_items[0].closed_at = utc_now_naive()
+        instance.daily_unattended_limit = 1
+        await db.commit()
+        db.expire_all()
+        next_trigger = {**trigger, "trigger_id": str(uuid.uuid4()), "dedup_key": f"storm-next:{uuid.uuid4().hex}"}
+        quota_result = await bot_scheduler.process_bot_trigger(db, trigger=next_trigger)
+        assert quota_result["started"] == 0
+        assert quota_result["skipped"] == 1
+        all_items = await BotRepository(db).list_items(instance_ids=[str(instance.id)], status=None, limit=50)
+        assert len([row for row in all_items if row.source == "EVENT"]) == 1
+        await db.refresh(automation)
+        assert automation.last_status == "skipped"
+
+
+@pytest.mark.asyncio
+async def test_memory_upkeep_runs_without_plane_grant_or_tools(env, monkeypatch):
+    """记忆整理不请求 Plane grant；提示词要求无工具，并仅在实例空闲时起跑。"""
+    async with env.factory() as db:
+        workspace_id = str(uuid.uuid4())
+        calls: list[str] = []
+
+        async def noop(*args, **kwargs):
+            return None
+
+        async def unexpected_authorize(*args, **kwargs):
+            calls.append("authorize_run")
+            raise AssertionError("memory upkeep must not request a Plane grant")
+
+        monkeypatch.setattr(bot_service, "sync_instance_subscriptions", noop)
+        monkeypatch.setattr(bot_service, "bind_instance_now", noop)
+        monkeypatch.setattr(bot_service.plane_bot_client, "authorize_run", unexpected_authorize)
+        instance = await _create_instance(
+            db,
+            env,
+            visibility="workspace",
+            plane_workspace={
+                "workspace_id": workspace_id,
+                "workspace_slug": "upkeep",
+                "ask_scope": "members",
+            },
+            memory_enabled=True,
+            memory_upkeep_enabled=True,
+        )
+        instance.status = "ACTIVE"
+        await db.commit()
+        automation = next(
+            row for row in await BotRepository(db).list_automations(str(instance.id)) if row.kind == "MEMORY_UPKEEP"
+        )
+        automation.next_run_at = utc_now_naive() - timedelta(minutes=1)
+        await db.commit()
+
+        summary = await bot_scheduler.claim_and_run_due_automations(limit=5)
+        assert summary["started"] == 1
+        assert calls == []
+        items = await BotRepository(db).list_items(instance_ids=[str(instance.id)], limit=50)
+        assert [(item.source, item.status) for item in items] == [("MEMORY_UPKEEP", "IN_PROGRESS")]
+        run = await db.scalar(select(AgentRun).where(AgentRun.id == items[0].run_id))
+        assert run is not None and run.run_type == "bot"
+
+
+@pytest.mark.asyncio
+async def test_memory_upkeep_retries_after_busy_at_concurrency_limit(env):
+    """实例并发为 1 且有运行在跑时，夜间整理仍按 10 分钟重试而不是跳过期。"""
+    async with env.factory() as db:
+        user = await _user(db, env)
+        instance = await _create_instance(
+            db,
+            env,
+            concurrency_limit=1,
+            memory_enabled=True,
+            memory_upkeep_enabled=True,
+        )
+        await bot_service.dispatch(
+            db,
+            user=user,
+            instance=instance,
+            intent="占用实例并发",
+            request_id=f"busy-dispatch-{uuid.uuid4().hex[:12]}",
+        )
+        automation = next(
+            row for row in await BotRepository(db).list_automations(str(instance.id)) if row.kind == "MEMORY_UPKEEP"
+        )
+        before = utc_now_naive()
+        automation.next_run_at = before - timedelta(minutes=1)
+        await db.commit()
+
+        summary = await bot_scheduler.claim_and_run_due_automations(limit=5)
+        assert summary["skipped"] == 1
+        await db.refresh(automation)
+        assert automation.last_status == "skipped"
+        assert automation.next_run_at is not None
+        assert before + timedelta(minutes=9) <= automation.next_run_at <= before + timedelta(minutes=11)
+
+
+@pytest.mark.asyncio
+async def test_disabled_feature_and_invalid_instance_never_start(env):
+    """关闭四处看看开关或实例失效后，即使周期到期也不创建事项或运行。"""
+    async with env.factory() as db:
+        user = await _user(db, env)
+        instance = await _create_instance(db, env, look_around_enabled=True)
+        automation = next(
+            row for row in await BotRepository(db).list_automations(str(instance.id)) if row.kind == "LOOK_AROUND"
+        )
+        await bot_service.update_instance(
+            db,
+            user=user,
+            instance=instance,
+            payload={
+                "request_id": f"disable-look-{uuid.uuid4().hex[:12]}",
+                "revision": instance.revision,
+                "look_around_enabled": False,
+            },
+        )
+        automation.next_run_at = utc_now_naive() - timedelta(minutes=1)
+        await db.commit()
+        summary = await bot_scheduler.claim_and_run_due_automations(limit=5)
+        assert summary["skipped"] == 1
+        assert await BotRepository(db).list_items(instance_ids=[str(instance.id)], limit=50) == []
+
+        instance.status = "INVALID"
+        automation.next_run_at = utc_now_naive() - timedelta(minutes=1)
+        await db.commit()
+        summary = await bot_scheduler.claim_and_run_due_automations(limit=5)
+        assert summary["due"] == 0
+        assert await BotRepository(db).list_items(instance_ids=[str(instance.id)], limit=50) == []

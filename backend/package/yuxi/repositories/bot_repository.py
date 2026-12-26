@@ -7,7 +7,7 @@ import json
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import and_, delete, func, or_, select
+from sqlalchemy import and_, delete, func, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from yuxi.storage.postgres.models_business import (
@@ -18,6 +18,7 @@ from yuxi.storage.postgres.models_business import (
     BotMemory,
     BotMemoryRevision,
     BotOutboxCall,
+    AgentRun,
 )
 from yuxi.utils.datetime_utils import utc_now_naive
 
@@ -190,15 +191,45 @@ class BotRepository:
 
     async def find_recent_dedup_item(self, *, instance_id: str, dedup_key: str, since: datetime) -> BotItem | None:
         """同一实例内 24 小时去重窗口中是否已有同键事项。"""
+        # 四处看看的去重键在完成时写入，用完成时间（updated_at）判断窗口；
+        # 事件去重仍以事件发生时间（created_at）为准。
+        window_column = BotItem.updated_at if dedup_key.startswith("lookaround:") else BotItem.created_at
         return await self.db.scalar(
             select(BotItem)
             .where(
                 BotItem.instance_id == str(instance_id),
                 BotItem.dedup_key == dedup_key,
-                BotItem.created_at >= since,
+                window_column >= since,
             )
-            .order_by(BotItem.created_at.desc())
+            .order_by(window_column.desc())
             .limit(1)
+        )
+
+    async def lock_dedup_key(self, *, instance_id: str, dedup_key: str) -> None:
+        """事务级锁住同一实例的去重键，避免并发事件同时通过存在性检查。"""
+        if self.db.bind is None or self.db.bind.dialect.name != "postgresql":
+            return
+        await self.db.execute(
+            text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
+            {"lock_key": f"bot-dedup:{instance_id}:{dedup_key}"},
+        )
+
+    async def lock_user_runs(self, uid: str) -> None:
+        """事务级串行化同一用户的 Bot 起跑，保证全局并发上限不会被并发请求绕过。"""
+        if self.db.bind is None or self.db.bind.dialect.name != "postgresql":
+            return
+        await self.db.execute(
+            text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
+            {"lock_key": f"bot-user-runs:{uid}"},
+        )
+
+    async def lock_instance_runs(self, instance_id: str) -> None:
+        """事务级串行化同一实例的并发检查与起跑，避免多个请求同时穿过额度。"""
+        if self.db.bind is None or self.db.bind.dialect.name != "postgresql":
+            return
+        await self.db.execute(
+            text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
+            {"lock_key": f"bot-instance-runs:{instance_id}"},
         )
 
     async def count_active_runs(self, instance_id: str) -> int:
@@ -211,6 +242,53 @@ class BotRepository:
             )
         )
         return int(total or 0)
+
+    async def count_active_runs_for_user(self, uid: str) -> int:
+        """用户当前未终结的一等 Bot 运行条数，用于全局并发上限。"""
+        total = await self.db.scalar(
+            select(func.count(BotItem.id))
+            .join(AgentRun, AgentRun.id == BotItem.run_id)
+            .where(
+                AgentRun.uid == str(uid),
+                AgentRun.run_type == "bot",
+                BotItem.status.in_(("PLANNED", "IN_PROGRESS", "NEEDS_YOU")),
+            )
+        )
+        return int(total or 0)
+
+    async def item_for_memory_revision(self, instance_id: str, revision: int) -> BotItem | None:
+        """按 ``memory.updated`` 事件查找产生指定修订的事项，供审阅事件挂靠。"""
+        events = await self.db.scalars(
+            select(BotItemEvent)
+            .where(BotItemEvent.instance_id == str(instance_id), BotItemEvent.type == "memory.updated")
+            .order_by(BotItemEvent.seq.desc())
+            .limit(500)
+        )
+        for event in events:
+            payload = event.payload if isinstance(event.payload, dict) else {}
+            try:
+                matches = int(payload.get("revision") or 0) == int(revision)
+            except (TypeError, ValueError):
+                matches = False
+            if matches:
+                return await self.get_item(str(event.item_id))
+        return None
+
+    async def latest_memory_reviewed_revision(self, instance_id: str) -> int:
+        """返回最近一次确认审阅的修订号；没有确认时返回 0。"""
+        events = await self.db.scalars(
+            select(BotItemEvent)
+            .where(BotItemEvent.instance_id == str(instance_id), BotItemEvent.type == "memory.reviewed")
+            .order_by(BotItemEvent.seq.desc())
+            .limit(50)
+        )
+        for event in events:
+            payload = event.payload if isinstance(event.payload, dict) else {}
+            try:
+                return int(payload.get("revision") or 0)
+            except (TypeError, ValueError):
+                continue
+        return 0
 
     async def count_unattended_runs_since(self, instance_id: str, since: datetime) -> int:
         """实例自 ``since`` 起已发起的无值守运行条数（每日配额）。"""
@@ -376,11 +454,13 @@ class BotRepository:
         if not instance_ids:
             return []
         result = await self.db.execute(
-            select(BotAutomation).where(
+            select(BotAutomation)
+            .where(
                 BotAutomation.instance_id.in_(instance_ids),
                 BotAutomation.kind == "EVENT",
                 BotAutomation.enabled.is_(True),
             )
+            .order_by(BotAutomation.instance_id.asc(), BotAutomation.id.asc())
         )
         return list(result.scalars().all())
 

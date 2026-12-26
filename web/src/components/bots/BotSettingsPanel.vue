@@ -172,7 +172,12 @@
       <section class="section">
         <h3>自动化与记忆</h3>
         <label class="check-row">
-          <input v-model="form.memoryEnabled" type="checkbox" :disabled="!canManage" />
+          <input
+            v-model="form.memoryEnabled"
+            type="checkbox"
+            :disabled="!canManage"
+            @change="onMemoryToggle"
+          />
           <span>实例记忆</span>
         </label>
         <label class="check-row">
@@ -187,7 +192,7 @@
           <input
             v-model="form.memoryUpkeepEnabled"
             type="checkbox"
-            :disabled="!canManage || !automationApproved"
+            :disabled="!canManage || !automationApproved || !form.memoryEnabled"
           />
           <span>夜间记忆整理</span>
         </label>
@@ -520,6 +525,10 @@ const filteredMembers = computed(() => {
   return teamOptions.users.filter((member) => member.name.toLowerCase().includes(needle))
 })
 
+const onMemoryToggle = () => {
+  if (!form.memoryEnabled) form.memoryUpkeepEnabled = false
+}
+
 const recipientRolesText = computed({
   get: () => form.notification.recipients.roles.join(', '),
   set: (value) =>
@@ -586,7 +595,7 @@ const hydrateForm = () => {
   }
   form.memoryEnabled = Boolean(instance.memory_enabled)
   form.lookAroundEnabled = Boolean(instance.look_around_enabled)
-  form.memoryUpkeepEnabled = Boolean(instance.memory_upkeep_enabled)
+  form.memoryUpkeepEnabled = form.memoryEnabled && Boolean(instance.memory_upkeep_enabled)
   form.concurrencyLimit = Number(instance.concurrency_limit ?? 2)
   form.dailyUnattendedLimit = Number(instance.daily_unattended_limit ?? 20)
   Object.assign(form.notification, cloneNotification(instance.notification || {}))

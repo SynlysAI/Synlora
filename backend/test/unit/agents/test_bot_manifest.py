@@ -62,7 +62,9 @@ def test_valid_declaration_parses_and_keeps_approval_flag():
         pytest.param({"avatar": {"kind": "upload", "url": "ftp://x/y.png"}}, "http", id="bad-upload-url"),
         pytest.param({"category": "unknown"}, "category", id="unknown-category"),
         pytest.param({"surfaces": ["dispatch", "dispatch"]}, "重复", id="duplicate-surface"),
-        pytest.param({"surfaces": ["automation"], "capabilities": None}, "capabilities", id="automation-without-capabilities"),
+        pytest.param(
+            {"surfaces": ["automation"], "capabilities": None}, "capabilities", id="automation-without-capabilities"
+        ),
         pytest.param(
             {"capabilities": {"requires_tools": ["research.unknown"]}},
             "未登记的工具档位",
@@ -93,6 +95,34 @@ def test_valid_declaration_parses_and_keeps_approval_flag():
             "IANA",
             id="bad-timezone",
         ),
+        pytest.param(
+            {"automation_defaults": {"schedule": {"every": "workdays", "at": "08:00", "times": ["08:00", "08:00"]}}},
+            "不得重复",
+            id="duplicate-times",
+        ),
+        pytest.param(
+            {"automation_defaults": {"schedule": {"every": "workdays", "at": "08:00", "times": ["09:00", "12:00"]}}},
+            "最早",
+            id="times-at-not-earliest",
+        ),
+        pytest.param(
+            {
+                "automation_defaults": {
+                    "schedule": {
+                        "every": "daily",
+                        "at": "00:00",
+                        "times": [f"{hour:02d}:00" for hour in range(24)] + ["23:59"],
+                    }
+                }
+            },
+            "1 到 24",
+            id="too-many-times",
+        ),
+        pytest.param(
+            {"automation_defaults": {"schedule": {"every": "hourly", "at": "08:00", "times": ["08:00"]}}},
+            "每小时",
+            id="hourly-with-times",
+        ),
         pytest.param({"approval": "sometimes"}, "approval", id="bad-approval"),
         pytest.param({"template": {"is_template": True, "version": "v1"}}, "version", id="bad-semver"),
     ],
@@ -105,7 +135,9 @@ def test_invalid_declarations_are_rejected(changes, reason):
 
 def test_declaration_size_is_bounded():
     with pytest.raises(BotDeclarationError):
-        parse_bot_declaration(_declaration(purpose="x" * 200, entry_hints=[{"page_kinds": ["p" * 20000], "label": "l"}]))
+        parse_bot_declaration(
+            _declaration(purpose="x" * 200, entry_hints=[{"page_kinds": ["p" * 20000], "label": "l"}])
+        )
 
 
 def test_revision_is_stable_and_order_independent():
@@ -169,6 +201,23 @@ def test_v1_derivation_drops_unrepresentable_and_unapproved_automation():
     )
     assert manifest["surfaces"] == ["chat"]
     assert "task" not in manifest
+    assert "schedule" not in manifest
+
+    multi_time = parse_bot_declaration(
+        _declaration(
+            automation_defaults={
+                "schedule": {
+                    "every": "daily",
+                    "at": "08:00",
+                    "times": ["08:00", "12:00"],
+                }
+            }
+        )
+    )
+    manifest = parse_agent_manifest(derive_v1_manifest(multi_time)).model_dump(
+        mode="json", by_alias=True, exclude_none=True
+    )
+    assert manifest["surfaces"] == ["chat"]
     assert "schedule" not in manifest
 
     unapproved = parse_bot_declaration(_declaration(unattended_approved=False))

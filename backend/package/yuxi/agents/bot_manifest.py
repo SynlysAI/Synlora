@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from typing import Annotated, Any, Literal, Self
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -171,6 +172,7 @@ class _BotSchedule(_DeclarationModel):
     every: Literal["hourly", "daily", "workdays", "weekly"] = "daily"
     at: str = Field(default="08:00", pattern=_TIME_PATTERN)
     weekdays: list[int] | None = None
+    times: list[str] | None = None
     timezone: str = "Asia/Shanghai"
 
     @model_validator(mode="after")
@@ -184,6 +186,17 @@ class _BotSchedule(_DeclarationModel):
                 raise ValueError("weekdays 不得重复")
         elif self.weekdays is not None:
             raise ValueError("只有每周周期可以填写 weekdays")
+        if self.times is not None:
+            if self.every == "hourly":
+                raise ValueError("每小时周期不能填写 times")
+            if not 1 <= len(self.times) <= 24:
+                raise ValueError("times 必须包含 1 到 24 个时间")
+            if any(not re.fullmatch(_TIME_PATTERN, item) for item in self.times):
+                raise ValueError("times 的每项必须是 HH:MM")
+            if len(self.times) != len(set(self.times)):
+                raise ValueError("times 不得重复")
+            if min(self.times) != self.at:
+                raise ValueError("at 必须等于 times 中最早的时间")
         return self
 
     @field_validator("timezone")
@@ -471,6 +484,8 @@ def derive_v1_manifest(declaration: BotDeclaration, *, automation_allowed: bool 
 def _v1_schedule_default(schedule: _BotSchedule) -> dict[str, Any] | None:
     """把 v2 周期映射为 v1 预填；v1 无法表达时返回 None。"""
     if schedule.every == "workdays":
+        return None
+    if schedule.times is not None and len(schedule.times) != 1:
         return None
     if schedule.every == "weekly":
         if not schedule.weekdays or len(schedule.weekdays) != 1:

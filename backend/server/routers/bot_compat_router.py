@@ -101,6 +101,12 @@ def _validate_trigger(body: dict[str, Any]) -> dict[str, Any]:
     for field in ("trigger_id", "plane_workspace_id", "event_key", "occurred_at"):
         if not str(body.get(field) or "").strip():
             raise BotError("bot_invalid_request", f"{field} 不能为空")
+    trigger_id = str(body.get("trigger_id") or "")
+    dedup_key = str(body.get("dedup_key") or trigger_id)
+    if len(trigger_id) > 128:
+        raise BotError("bot_invalid_request", "trigger_id 不得超过 128 个字符")
+    if not 1 <= len(dedup_key) <= 190:
+        raise BotError("bot_invalid_request", "dedup_key 必须为 1 到 190 个字符")
     if str(body.get("event_key")) not in BOT_EVENT_KEYS:
         raise BotError("bot_invalid_request", f"未知事件键：{body.get('event_key')}")
     target = body.get("target")
@@ -125,7 +131,7 @@ def _validate_trigger(body: dict[str, Any]) -> dict[str, Any]:
         "actor_user_id": str(body.get("actor_user_id") or ""),
         "occurred_at": str(body.get("occurred_at")),
         "payload": payload,
-        "dedup_key": str(body.get("dedup_key") or body.get("trigger_id")),
+        "dedup_key": dedup_key,
     }
 
 
@@ -454,6 +460,26 @@ async def restore_memory(
     _require_user(user)
     instance = await bot_service.get_instance(db, user=user, instance_id=instance_id, for_manage=True)
     return await bot_memory_service.restore_memory(
+        db,
+        instance=instance,
+        user=user,
+        revision=int(payload.get("revision") or 0),
+        request_id=str(payload.get("request_id") or ""),
+    )
+
+
+@bot_compat.post("/bots/{instance_id}/memory/review")
+async def review_memory(
+    instance_id: str,
+    payload: dict = Body(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """确认审阅一次夜间整理修订。"""
+    bot_service.require_enabled()
+    _require_user(user)
+    instance = await bot_service.get_instance(db, user=user, instance_id=instance_id, for_manage=True)
+    return await bot_memory_service.acknowledge_memory_review(
         db,
         instance=instance,
         user=user,

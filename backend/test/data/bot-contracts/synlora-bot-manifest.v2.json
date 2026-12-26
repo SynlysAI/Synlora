@@ -133,6 +133,14 @@
           "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$",
           "description": "HH:MM. Only the minute is used when every is hourly."
         },
+        "times": {
+          "type": "array",
+          "items": { "type": "string", "pattern": "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$" },
+          "uniqueItems": true,
+          "minItems": 1,
+          "maxItems": 24,
+          "description": "Optional explicit trigger times for non-hourly schedules. at must equal the earliest time."
+        },
         "weekdays": {
           "type": "array",
           "items": { "type": "integer", "minimum": 1, "maximum": 7 },
@@ -153,6 +161,10 @@
           "if": { "properties": { "every": { "const": "weekly" } }, "required": ["every"] },
           "then": { "required": ["weekdays"] },
           "else": { "not": { "required": ["weekdays"] } }
+        },
+        {
+          "if": { "properties": { "every": { "const": "hourly" } }, "required": ["every"] },
+          "then": { "not": { "required": ["times"] } }
         }
       ]
     },

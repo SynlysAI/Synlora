@@ -588,6 +588,25 @@ async def restore_memory(
     )
 
 
+@bot_router.post("/{instance_id}/memory/review")
+async def review_memory(
+    instance_id: str,
+    payload: dict = Body(...),
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """确认审阅一次夜间整理修订。"""
+    _require_enabled()
+    instance = await bot_service.get_instance(db, user=user, instance_id=instance_id, for_manage=True)
+    return await bot_memory_service.acknowledge_memory_review(
+        db,
+        instance=instance,
+        user=user,
+        revision=int(payload.get("revision") or 0),
+        request_id=str(payload.get("request_id") or ""),
+    )
+
+
 def bots_feature_enabled() -> bool:
     """供路由注册与健康检查读取总开关。"""
     return bots_enabled()

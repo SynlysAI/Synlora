@@ -104,7 +104,11 @@
         <template v-if="editor.step === 1">
           <label class="field">
             <span>类型</span>
-            <select v-model="editor.kind" :disabled="Boolean(editor.automationId)">
+            <select
+              :value="editor.kind"
+              :disabled="Boolean(editor.automationId)"
+              @change="setEditorKind($event.target.value)"
+            >
               <option value="SCHEDULE">周期</option>
               <option value="EVENT">事件</option>
               <option
@@ -135,9 +139,23 @@
               </label>
               <label class="field">
                 <span>时间</span>
-                <input v-model="editor.schedule.at" type="time" step="60" />
+                <input
+                  :value="editor.schedule.at"
+                  type="time"
+                  step="60"
+                  @change="setScheduleAt($event.target.value)"
+                />
               </label>
             </div>
+            <label v-if="editor.schedule.every !== 'hourly'" class="field">
+              <span>多次触发（可选，逗号分隔）</span>
+              <input
+                :value="editor.schedule.times.join(', ')"
+                type="text"
+                placeholder="例如 08:00, 12:00, 16:00, 20:00"
+                @change="setScheduleTimes($event.target.value)"
+              />
+            </label>
             <div v-if="editor.schedule.every === 'weekly'" class="field">
               <span>星期</span>
               <div class="weekdays">
@@ -163,6 +181,26 @@
                   :value="eventKey.key"
                 />
                 <span>{{ eventKey.label }}</span>
+              </label>
+            </div>
+            <div
+              v-for="eventKey in editor.eventKeys"
+              :key="`filters-${eventKey}`"
+              class="event-filters"
+            >
+              <strong>{{ eventKeys.find((item) => item.key === eventKey)?.label || eventKey }}</strong>
+              <label
+                v-for="field in eventFilterFieldsFor(eventKey, eventKeys, eventFilterFields)"
+                :key="field.key"
+                class="filter-field"
+              >
+                <span>{{ field.label }}</span>
+                <input
+                  :value="filterText(eventKey, field.key)"
+                  type="text"
+                  :placeholder="field.placeholder"
+                  @change="setEventFilter(eventKey, field.key, $event.target.value)"
+                />
               </label>
             </div>
           </div>
@@ -241,6 +279,13 @@ import {
   Trash2
 } from '@lucide/vue'
 import { botApi } from '@/apis/bot_api'
+import {
+  applyScheduleAt,
+  applyScheduleTimes,
+  eventFilterFieldsFor,
+  normalizeTimes,
+  parseCommaList
+} from './botAutomationDraft'
 
 const props = defineProps({
   instance: { type: Object, required: true },
@@ -266,11 +311,34 @@ const weekdays = [
 ]
 
 const eventKeys = [
-  { key: 'research_chain.stage_submitted', label: '科研链阶段提交' },
-  { key: 'research_chain.material_uploaded', label: '科研链材料上传' },
-  { key: 'research_chain.task_updated', label: '科研链任务更新' },
-  { key: 'work_item.status_changed', label: '工作项状态变化' },
-  { key: 'reagent.alert_created', label: '试剂预警新建' }
+  {
+    key: 'research_chain.stage_submitted',
+    label: '科研链阶段提交',
+    filters: ['chain_ids', 'project_ids', 'statuses']
+  },
+  {
+    key: 'research_chain.material_uploaded',
+    label: '科研链材料上传',
+    filters: ['chain_ids', 'project_ids', 'statuses']
+  },
+  {
+    key: 'research_chain.task_updated',
+    label: '科研链任务更新',
+    filters: ['chain_ids', 'project_ids', 'statuses']
+  },
+  { key: 'work_item.status_changed', label: '工作项状态变化', filters: ['project_ids', 'statuses'] },
+  {
+    key: 'reagent.alert_created',
+    label: '试剂预警新建',
+    filters: ['project_ids', 'statuses', 'severity']
+  }
+]
+
+const eventFilterFields = [
+  { key: 'chain_ids', label: '链 ID', placeholder: '多个 UUID 用逗号分隔' },
+  { key: 'project_ids', label: '项目 ID', placeholder: '多个 UUID 用逗号分隔' },
+  { key: 'statuses', label: '状态', placeholder: '例如 Done, BLOCKED' },
+  { key: 'severity', label: '严重级别', placeholder: '例如 2, 3' }
 ]
 
 const kindLabel = (kind) =>
@@ -304,13 +372,18 @@ const describeSchedule = (schedule) => {
     Array.isArray(schedule.weekdays) && schedule.weekdays.length
       ? `（${schedule.weekdays.map((day) => weekdays.find((item) => item.value === day)?.label || day).join('、')}）`
       : ''
-  return `${every}${weekdayText} ${schedule.at || ''} ${schedule.timezone || ''}`.trim()
+  const triggerText =
+    Array.isArray(schedule.times) && schedule.times.length > 1
+      ? schedule.times.join('、')
+      : schedule.at || ''
+  return `${every}${weekdayText} ${triggerText} ${schedule.timezone || ''}`.trim()
 }
 
 const describeAutomation = (automation) => {
   if (automation.kind === 'EVENT') {
     const keys = Array.isArray(automation.events) ? automation.events : []
-    return `${keys.length} 个事件订阅`
+    const filtered = keys.filter((entry) => Object.values(entry.filters || {}).some((value) => value?.length))
+    return `${keys.length} 个事件订阅${filtered.length ? ` · ${filtered.length} 个带过滤` : ''}`
   }
   return describeSchedule(automation.schedule)
 }
@@ -373,6 +446,65 @@ const defaultParams = () => {
   return params
 }
 
+const filterText = (eventKey, field) => {
+  const values = editor.value?.eventFilters?.[eventKey]?.[field]
+  return Array.isArray(values) ? values.join(', ') : ''
+}
+
+const setEventFilter = (eventKey, field, value) => {
+  if (!editor.value) return
+  const values = parseCommaList(value)
+  editor.value.eventFilters = {
+    ...(editor.value.eventFilters || {}),
+    [eventKey]: {
+      ...(editor.value.eventFilters?.[eventKey] || {}),
+      [field]: values
+    }
+  }
+}
+
+const setScheduleAt = (value) => {
+  if (!editor.value || !value) return
+  editor.value.schedule = applyScheduleAt(editor.value.schedule, value)
+}
+
+const setScheduleTimes = (value) => {
+  if (!editor.value) return
+  editor.value.schedule = applyScheduleTimes(editor.value.schedule, value)
+}
+
+const setEditorKind = (kind) => {
+  if (!editor.value) return
+  const defaults = props.instance.bot?.automation_defaults?.schedule || {}
+  let schedule = editor.value.schedule
+  if (kind === 'LOOK_AROUND') {
+    schedule = {
+      every: 'workdays',
+      at: '08:00',
+      weekdays: [],
+      times: ['08:00', '12:00', '16:00', '20:00'],
+      timezone: defaults.timezone || 'Asia/Shanghai'
+    }
+  } else if (kind === 'MEMORY_UPKEEP') {
+    schedule = {
+      every: 'daily',
+      at: '03:00',
+      weekdays: [],
+      times: [],
+      timezone: defaults.timezone || 'Asia/Shanghai'
+    }
+  } else if (kind === 'SCHEDULE') {
+    schedule = {
+      every: defaults.every || 'daily',
+      at: defaults.at || '08:00',
+      weekdays: Array.isArray(defaults.weekdays) ? [...defaults.weekdays] : [],
+      times: Array.isArray(defaults.times) ? [...defaults.times] : [],
+      timezone: defaults.timezone || 'Asia/Shanghai'
+    }
+  }
+  editor.value = { ...editor.value, kind, schedule, error: '' }
+}
+
 const openEditor = (automation) => {
   notice.value = null
   if (automation) {
@@ -391,6 +523,7 @@ const openEditor = (automation) => {
         every: schedule.every || 'daily',
         at: schedule.at || '08:00',
         weekdays: Array.isArray(schedule.weekdays) ? [...schedule.weekdays] : [],
+        times: Array.isArray(schedule.times) ? [...schedule.times] : [],
         timezone: schedule.timezone || 'Asia/Shanghai'
       },
       eventKeys: Array.isArray(automation.events)
@@ -422,6 +555,7 @@ const openEditor = (automation) => {
       every: defaults.every || 'daily',
       at: defaults.at || '08:00',
       weekdays: Array.isArray(defaults.weekdays) ? [...defaults.weekdays] : [],
+      times: Array.isArray(defaults.times) ? [...defaults.times] : [],
       timezone: defaults.timezone || 'Asia/Shanghai'
     },
     eventKeys: [...(props.instance.bot?.automation_defaults?.events || [])],
@@ -450,6 +584,22 @@ const nextStep = () => {
     state.error = '每周周期至少选择一天'
     return
   }
+  if (
+    state.kind !== 'EVENT' &&
+    state.schedule.every !== 'hourly' &&
+    state.schedule.times.length > 24
+  ) {
+    state.error = '多次触发最多填写 24 个时点'
+    return
+  }
+  if (
+    state.kind !== 'EVENT' &&
+    state.schedule.every !== 'hourly' &&
+    state.schedule.times.some((value) => !/^([01]\d|2[0-3]):[0-5]\d$/.test(value))
+  ) {
+    state.error = '多次触发必须使用 HH:MM，并用逗号分隔'
+    return
+  }
   state.step = 2
 }
 
@@ -473,6 +623,9 @@ const payloadFromEditor = () => {
     }
     if (state.schedule.every === 'weekly') {
       schedule.weekdays = [...state.schedule.weekdays]
+    }
+    if (state.schedule.every !== 'hourly' && state.schedule.times.length) {
+      schedule.times = normalizeTimes(state.schedule.times, schedule.at)
     }
     payload.schedule = schedule
   }
@@ -863,6 +1016,40 @@ defineExpose({ reload: load })
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
   gap: 6px;
+}
+
+.event-filters {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 10px;
+  border: 1px solid var(--gray-150);
+  border-radius: 8px;
+}
+
+.event-filters strong {
+  grid-column: 1 / -1;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.filter-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--color-text-secondary);
+  font-size: 11px;
+}
+
+.filter-field input {
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--gray-200);
+  border-radius: 7px;
+  background: var(--gray-0);
+  color: var(--color-text);
+  font-size: 12px;
 }
 
 .option {

@@ -126,9 +126,7 @@ def test_instance_serialization_matches_contract():
     )
     _validate(
         "bot-instance.v1",
-        bot_service.serialize_instance(
-            _instance(visibility="team", team_department_ids=[1], team_user_uids=["u2"])
-        ),
+        bot_service.serialize_instance(_instance(visibility="team", team_department_ids=[1], team_user_uids=["u2"])),
     )
 
 
@@ -217,12 +215,20 @@ def test_event_and_automation_serialization_match_contract():
         },
     )()
     _validate("bot-item-event.v1", bot_service.serialize_event(event))
+    event.type = "memory.reviewed"
+    event.payload = {"revision": 2}
+    _validate("bot-item-event.v1", bot_service.serialize_event(event))
 
     automation = BotAutomation(
         id="55555555-5555-4555-8555-555555555555",
         instance_id="11111111-1111-4111-8111-111111111111",
         kind="SCHEDULE",
-        schedule={"every": "daily", "at": "08:00", "timezone": "Asia/Shanghai"},
+        schedule={
+            "every": "workdays",
+            "at": "08:00",
+            "times": ["08:00", "12:00", "16:00", "20:00"],
+            "timezone": "Asia/Shanghai",
+        },
         params={"lookback_days": 7},
         events=[],
         enabled=True,

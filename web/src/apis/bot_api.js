@@ -157,6 +157,12 @@ export const botApi = {
       revision
     }),
 
+  reviewMemory: (instanceId, revision) =>
+    apiPost(`/api/bots/${encodeURIComponent(instanceId)}/memory/review`, {
+      request_id: requestId('bot-memory-review'),
+      revision
+    }),
+
   listRuns: (instanceId, params = {}) =>
     apiGet(
       `/api/bots/runs${queryString({

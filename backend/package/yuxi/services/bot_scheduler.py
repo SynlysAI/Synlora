@@ -12,6 +12,7 @@ from yuxi.services import bot_run_service, bot_service, plane_bot_client
 from yuxi.services.bot_config import (
     BIND_MAX_ATTEMPTS,
     DECISION_SWEEP_LIMIT,
+    DEFAULT_USER_CONCURRENCY_LIMIT,
     OUTBOX_MAX_ATTEMPTS,
     OUTBOX_RETRY_SECONDS,
     bots_enabled,
@@ -45,15 +46,21 @@ async def _skip_reason(db, *, instance: BotInstance, automation: BotAutomation, 
         return "automation_not_approved"
     if automation.kind == "LOOK_AROUND" and not instance.look_around_enabled:
         return "look_around_disabled"
+    if automation.kind == "MEMORY_UPKEEP" and not instance.memory_enabled:
+        return "memory_disabled"
     if automation.kind == "MEMORY_UPKEEP" and not instance.memory_upkeep_enabled:
         return "memory_upkeep_disabled"
+    await repo.lock_user_runs(str(instance.owner_uid))
+    await repo.lock_instance_runs(str(instance.id))
     active_total = await repo.count_active_runs(str(instance.id))
+    if automation.kind == "MEMORY_UPKEEP" and active_total > 0:
+        return "instance_busy"
     if active_total >= int(instance.concurrency_limit):
         return "concurrency_limit"
     if automation.kind != "EVENT" and await repo.count_active_unattended_runs(str(instance.id)) > 0:
         return "unattended_running"
-    if automation.kind == "MEMORY_UPKEEP" and active_total > 0:
-        return "instance_busy"
+    if await repo.count_active_runs_for_user(str(instance.owner_uid)) >= DEFAULT_USER_CONCURRENCY_LIMIT:
+        return "user_concurrency_limit"
     if int(instance.daily_unattended_limit) <= 0:
         return "quota_disabled"
     used = await repo.count_unattended_runs_since(str(instance.id), _utc_day_start(now))
@@ -107,6 +114,8 @@ async def claim_and_run_due_automations(*, limit: int = 20) -> dict[str, int]:
                 automation.last_status = "skipped"
                 automation.last_item_id = None
                 automation.last_run_at = now
+                if automation.kind == "MEMORY_UPKEEP" and reason == "instance_busy":
+                    automation.next_run_at = now + timedelta(minutes=10)
                 await db.commit()
                 summary["skipped"] += 1
                 continue
@@ -306,12 +315,16 @@ async def process_bot_trigger(db, *, trigger: dict[str, Any]) -> dict[str, Any]:
     started = skipped = 0
     now = utc_now_naive()
     for instance, automation in matched:
+        dedup_lock_key = dedup_key or trigger_id
+        if dedup_lock_key:
+            await BotRepository(db).lock_dedup_key(instance_id=str(instance.id), dedup_key=dedup_lock_key)
         if dedup_key and await bot_service.recent_dedup_exists(db, instance_id=str(instance.id), dedup_key=dedup_key):
             skipped += 1
             continue
         reason = await _skip_reason(db, instance=instance, automation=automation, now=now)
         if reason is not None:
             automation.last_status = "skipped"
+            automation.last_item_id = None
             automation.last_run_at = now
             skipped += 1
             continue
@@ -327,6 +340,7 @@ async def process_bot_trigger(db, *, trigger: dict[str, Any]) -> dict[str, Any]:
             )
         except BotError as exc:
             automation.last_status = exc.code
+            automation.last_item_id = None
             automation.last_run_at = now
             skipped += 1
             logger.info("bot trigger run denied: instance=%s code=%s", instance.id, exc.code)

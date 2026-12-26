@@ -129,6 +129,13 @@ async def authorize_ask(
         plane_user_id=plane_user_id,
         payload={"instance_ids": list(instance_ids)},
     )
+    if response.status_code == 403:
+        body = _json_body(response)
+        if body.get("reason") == "not_member":
+            return {
+                "allowed": [],
+                "denied": [{"instance_id": str(item), "reason": "not_member"} for item in instance_ids],
+            }
     if response.status_code >= 500 or response.status_code in (401, 404):
         raise BotError("plane_unavailable", "Plane 授权服务不可用")
     if response.status_code >= 400:

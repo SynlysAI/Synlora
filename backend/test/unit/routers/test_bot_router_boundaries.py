@@ -132,6 +132,15 @@ async def test_memory_write_and_restore_respect_feature_gate(monkeypatch):
             request_id="memory-restore-1",
         )
     assert restore_failure.value.code == "bot_disabled"
+    with pytest.raises(BotError) as review_failure:
+        await bot_memory_service.acknowledge_memory_review(
+            db=None,
+            instance=instance,
+            user=user,
+            revision=1,
+            request_id="memory-review-1",
+        )
+    assert review_failure.value.code == "bot_disabled"
 
 
 def test_plane_workspace_admin_claim_grants_management_only_for_same_workspace():

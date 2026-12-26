@@ -23,12 +23,13 @@
         "run.completed",
         "run.failed",
         "run.cancelled",
-        "memory.updated"
+        "memory.updated",
+        "memory.reviewed"
       ]
     },
     "payload": {
       "type": "object",
-      "description": "Bounded JSON, at most 32 KiB. item.progress carries { run_id, phase, text } with text at most 500 characters; memory.updated carries { revision, diff_summary }."
+      "description": "Bounded JSON, at most 32 KiB. item.progress carries { run_id, phase, text } with text at most 500 characters; memory.updated carries { revision, diff_summary, author_kind }; memory.reviewed carries { revision }."
     },
     "created_at": { "type": "string", "format": "date-time" }
   }

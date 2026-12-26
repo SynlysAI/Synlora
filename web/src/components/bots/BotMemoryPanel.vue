@@ -17,6 +17,19 @@
       <button type="button" class="text-btn" @click="load">重试</button>
     </div>
     <template v-else>
+      <p v-if="memory.pending_review_revision" class="notice" role="status">
+        夜间整理修订 v{{ memory.pending_review_revision }} 待审。
+        <button
+          v-if="canManage"
+          type="button"
+          class="text-btn"
+          :disabled="Boolean(busy)"
+          @click="review"
+        >
+          确认已审阅
+        </button>
+      </p>
+
       <section v-if="revisionDetail" class="revision-card">
         <div class="revision-head">
           <div>
@@ -140,7 +153,13 @@ const props = defineProps({
 })
 const emit = defineEmits(['changed'])
 
-const memory = ref({ content: '', revision: 0, updated_at: null, revisions: [] })
+const memory = ref({
+  content: '',
+  revision: 0,
+  pending_review_revision: 0,
+  updated_at: null,
+  revisions: []
+})
 const draft = ref('')
 const loading = ref(false)
 const loaded = ref(false)
@@ -225,6 +244,7 @@ const load = async () => {
     memory.value = {
       content: String(response?.content || ''),
       revision: Number(response?.revision || 0),
+      pending_review_revision: Number(response?.pending_review_revision || 0),
       updated_at: response?.updated_at || null,
       revisions: Array.isArray(response?.revisions) ? response.revisions : []
     }
@@ -305,11 +325,37 @@ const restore = async (revision) => {
   }
 }
 
+const review = async () => {
+  const revision = Number(memory.value.pending_review_revision || 0)
+  if (busy.value || !revision) return
+  busy.value = 'review'
+  notice.value = null
+  try {
+    await botApi.reviewMemory(props.instance.instance_id, revision)
+    notice.value = { kind: 'success', text: `已确认审阅 v${revision}。` }
+    await load()
+    emit('changed')
+  } catch (failure) {
+    notice.value = {
+      kind: 'error',
+      text: errorDetail(failure).message || '确认审阅失败'
+    }
+  } finally {
+    busy.value = ''
+  }
+}
+
 watch(
   () => props.instance.instance_id,
   () => {
     loaded.value = false
-    memory.value = { content: '', revision: 0, updated_at: null, revisions: [] }
+    memory.value = {
+      content: '',
+      revision: 0,
+      pending_review_revision: 0,
+      updated_at: null,
+      revisions: []
+    }
     draft.value = ''
     revisionDetail.value = null
     notice.value = null
