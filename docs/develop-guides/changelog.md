@@ -12,6 +12,7 @@
 - Plane 的单次周报令牌只进入带 TTL 的 Redis，不进入 `origin_metadata`、事项或日志；工具面固定为上下文、准备、执行与恢复，执行强制经过工具审批。
 - 周报正文继续由 Plane 的 revision、不可变提案、正式快照和审计拥有；模型只能使用用户工作说明与本次授权材料，材料不足时提问。
 - `authorize-run` 新增可选 `weekly_report` 契约块；旧 Plane 与旧 Synlora 不受影响。本版本无数据库迁移。
+- 93 已按授权备份并部署，配合 Plane `15.4.1` 完成默认草稿与显式正式提交：正式快照 `SUBMITTED/v1`，两次真实工具审批均 `readback=verified`，同键重放不重复，授权与连接全部结算。真实链路 `34/34`、浏览器 `103/103`、控制台错误 `0`；完整证据见 Plane `docs/verification/weekly-report-bot-93-20261227/README.md`，M4 一周观察窗口仍未结束。
 - 决策见 [专用周报 Bot 接入既有周报 MCP](./decisions/implemented/2026-12-27-weekly-report-bot.md)。
 
 ## v0.25.0.dev2

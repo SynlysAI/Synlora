@@ -38,4 +38,4 @@ Synlora 预置只声明人工入口与两个扁平参数，Plane 在 `bot_author
 - `test_weekly_report_bot.py` 覆盖预置、人工派发装配与令牌隔离；`test_plane_mcp_client.py` 覆盖专用请求头、工具白名单与缺令牌失败关闭。
 - 全量 unit `3196 passed / 59 skipped`，覆盖预置发现、旧 Bot 无值守装配与协议 Schema；审批测试确认执行工具被真实 HITL 拦截、准备工具不被拦截，实例设置为 `always_trust` 时仍强制默认审批。真实 PostgreSQL 结果信封回归覆盖无效报告失败收敛与有效报告完成。
 - Plane 真实 PostgreSQL 契约覆盖默认草稿、显式正式提交、只读、无值守拒绝、重放、连接列表隔离、结算撤销与正式快照；两端 Schema 快照一致。
-- 93 真实验证与部署证据由 Plane 的 `docs/verification/` 记录拥有，不在本记录预填结果。
+- 93 已按授权备份并部署 `0.26.0.dev1`，配合 Plane `15.4.1` 完成真实链路：个人实例 `75b36632-fb76-4a5c-9cd1-8f21f415288d` 默认生成 `DRAFT`，显式提交后生成 `SUBMITTED/v1`；两次运行各经过一次真实工具审批，`readback=verified`，同键重放不重复，grant 与 MCP 连接全部撤销并清空周报密文。真实链路 `34/34`、浏览器 `103/103`、控制台错误 `0`。完整备份、部署与查询证据由 Plane 的 `docs/verification/weekly-report-bot-93-20261227/README.md` 记录拥有；M4 一周观察窗口仍未结束。
