@@ -403,7 +403,10 @@ const loadItems = async () => {
     if (version !== requestVersion) return
     items.value = Array.isArray(response?.items) ? response.items : []
     const focused = items.value.find((item) => item.item_id === props.focusItemId)
-    if (focused && focused.run?.run_id) void toggleRun(focused)
+    if (focused) {
+      if (focused.status === 'CLOSED') closedOpen.value = true
+      if (focused.run?.run_id && expandedItemId.value !== focused.item_id) void toggleRun(focused)
+    }
   } catch (failure) {
     if (version !== requestVersion) return
     error.value =
@@ -415,6 +418,7 @@ const loadItems = async () => {
 
 const replaceItem = (updated) => {
   items.value = items.value.map((item) => (item.item_id === updated.item_id ? updated : item))
+  if (updated.item_id === props.focusItemId && updated.status === 'CLOSED') closedOpen.value = true
   if (runDetail[updated.item_id]) runDetail[updated.item_id].item = updated
 }
 
@@ -553,7 +557,9 @@ watch(
   (itemId) => {
     if (!itemId) return
     const focused = items.value.find((item) => item.item_id === itemId)
-    if (focused && expandedItemId.value !== itemId) void toggleRun(focused)
+    if (!focused) return
+    if (focused.status === 'CLOSED') closedOpen.value = true
+    if (focused.run?.run_id && expandedItemId.value !== itemId) void toggleRun(focused)
   }
 )
 

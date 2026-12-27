@@ -603,6 +603,16 @@ async def test_decision_interrupt_answer_and_expiry(env):
         )
         await db.refresh(second)
         second.decision["expires_at"] = (utc_now_naive() - timedelta(hours=1)).isoformat() + "Z"
+        grant_id = str(uuid.uuid4())
+        workspace_id = str(uuid.uuid4())
+        second_run.origin_metadata = {
+            **(second_run.origin_metadata or {}),
+            "bot": {
+                **((second_run.origin_metadata or {}).get("bot") or {}),
+                "grant": {"run_grant_id": grant_id},
+                "plane_workspace_id": workspace_id,
+            },
+        }
         await db.commit()
         assert bot_service.decision_expired(second) is True
 
@@ -612,6 +622,10 @@ async def test_decision_interrupt_answer_and_expiry(env):
         assert second.closed_reason == "expired"
         refreshed_run = await db.scalar(select(AgentRun).where(AgentRun.id == second_run.id))
         assert refreshed_run.status == "cancelled"
+        queued = await db.scalar(select(BotOutboxCall).where(BotOutboxCall.id == f"settle:{grant_id}"))
+        assert queued is not None
+        assert queued.payload["status"] == "cancelled"
+        assert queued.payload["item_id"] == str(second.id)
 
 
 @pytest.mark.asyncio
@@ -1129,6 +1143,57 @@ async def test_run_creation_failure_preserves_model_error_code(env, monkeypatch)
         payload = bot_service.serialize_item(item)
         assert payload["start_failed"] is True
         assert payload["error_code"] == "chat_model_not_found"
+
+
+@pytest.mark.asyncio
+async def test_active_item_cancel_queues_grant_settlement(env):
+    """人工关闭运行中的事项时也必须排队撤销 grant，不能等已关闭事项的终态投影。"""
+    async with env.factory() as db:
+        instance = await _create_instance(db, env)
+        user = await _user(db, env)
+        item = await bot_service.dispatch(
+            db,
+            user=user,
+            instance=instance,
+            intent="取消后核对授权结算",
+            request_id=f"dispatch-cancel-{uuid.uuid4().hex[:16]}",
+        )
+        run = await db.scalar(select(AgentRun).where(AgentRun.id == item.run_id))
+        assert run is not None
+        grant_id = str(uuid.uuid4())
+        workspace_id = str(uuid.uuid4())
+        run.started_at = utc_now_naive()
+        run.origin_metadata = {
+            **(run.origin_metadata or {}),
+            "bot": {
+                **((run.origin_metadata or {}).get("bot") or {}),
+                "grant": {"run_grant_id": grant_id},
+                "plane_workspace_id": workspace_id,
+            },
+        }
+        await db.commit()
+
+        closed = await bot_service.close_item_action(
+            db,
+            user=user,
+            item=item,
+            request_id=f"cancel-active-{uuid.uuid4().hex[:12]}",
+            reason="cancelled",
+        )
+        await db.refresh(run)
+        assert closed.status == "CLOSED"
+        assert closed.closed_reason == "cancelled"
+        assert run.status == "cancel_requested"
+        queued = await db.scalar(select(BotOutboxCall).where(BotOutboxCall.id == f"settle:{grant_id}"))
+        assert queued is not None
+        assert queued.kind == "settle"
+        assert queued.payload == {
+            "uid": env.uid,
+            "workspace_id": workspace_id,
+            "run_grant_id": grant_id,
+            "status": "cancelled",
+            "item_id": str(item.id),
+        }
 
 
 @pytest.mark.asyncio

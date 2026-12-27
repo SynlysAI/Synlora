@@ -1,6 +1,6 @@
 # 常驻 Bot M5 迁移与观测
 
-本页用于 Synlora `0.25.0.dev1` 的声明回填、旧计划导入、市场退场和观测操作。执行前先备份 PostgreSQL、`.env`、Compose 与 Git 状态，并用 `pg_restore --list` 验证 dump 可读。
+本页用于 Synlora `0.25.0.dev2` 的声明回填、旧计划导入、市场退场和观测操作。执行前先备份 PostgreSQL、`.env`、Compose 与 Git 状态，并用 `pg_restore --list` 验证 dump 可读。
 
 ## 声明回填
 
