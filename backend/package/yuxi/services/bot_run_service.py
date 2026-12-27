@@ -257,7 +257,7 @@ async def _agent_slug_for_thread(db: AsyncSession, thread_id: str) -> str:
 
 
 async def cancel_bot_run(db: AsyncSession, *, item: BotItem, run_uid: str) -> bool:
-    """取消事项当前的运行；等待决策的运行直接收敛为已取消。
+    """取消事项当前的运行并登记授权结算；等待决策的运行直接收敛为已取消。
 
     Returns:
         是否发出了取消动作。
@@ -272,16 +272,21 @@ async def cancel_bot_run(db: AsyncSession, *, item: BotItem, run_uid: str) -> bo
         return False
     if run.status == "interrupted":
         _run, changed, descendants = await repo.cancel_interrupted_run(run_id=run.id, uid=str(run_uid))
+        if changed:
+            await enqueue_settle(db, item=item, run=_run, status="cancelled")
         await db.commit()
         if changed and descendants:
             await publish_cancel_signals([child_id for child_id, _thread_id in descendants])
         return changed
-    await agent_run_service.request_cancel_agent_run(
+    run = await agent_run_service.request_cancel_agent_run(
         run_id=run.id,
         current_uid=str(run_uid),
         db=db,
         cascade_children=True,
     )
+    if run.status in ("cancel_requested", "cancelled"):
+        await enqueue_settle(db, item=item, run=run, status="cancelled")
+        await db.commit()
     return True
 
 
