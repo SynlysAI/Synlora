@@ -6,7 +6,7 @@ Synlora is a self-hostable agent workbench for research teams. It brings the res
 
 [SynlysAI](https://synlysai.xmuzc.com/) · [AI4MS Portal](https://ai4ms.xmuzc.com/) · [Quick start](docs/intro/quick-start.md) · [Docs](docs/intro/project-overview.md) · [GitHub](https://github.com/SynlysAI/Synlora) · [中文](README.md)
 
-[![Version](https://img.shields.io/badge/version-0.25.0.dev2-1f6feb.svg)](backend/package/pyproject.toml)
+[![Version](https://img.shields.io/badge/version-0.26.0.dev1-1f6feb.svg)](backend/package/pyproject.toml)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Docker](https://img.shields.io/badge/Docker-2496ED?style=flat&logo=docker&logoColor=ffffff)](docker-compose.yml)
 
@@ -97,15 +97,15 @@ The public entry point (domain, reverse proxy, and reverse tunnel) is deployment
 
 ## Tech Stack
 
-| Layer | Technologies | Responsibility |
-| --- | --- | --- |
-| Frontend | Vue 3, Vite, Pinia, Ant Design Vue, G6 | Workspace, configuration UI, knowledge mind maps, and live run display |
-| API and runtime | FastAPI, LangGraph, ARQ | Request intake, agent orchestration, and background execution |
-| Persistence | PostgreSQL | Business state, knowledge base metadata, and LangGraph checkpoints |
-| Cache and events | Redis | Dispatch, short-lived events, cancellation, and caching |
-| Objects and retrieval | MinIO, Milvus, Neo4j | File objects, vector indexes, and the knowledge graph |
-| Document processing | MinerU, PaddleX, docling, RapidOCR | Document parsing, layout analysis, and OCR |
-| Deployment | Docker Compose | Development and single-host deployment topology |
+| Layer                 | Technologies                           | Responsibility                                                         |
+| --------------------- | -------------------------------------- | ---------------------------------------------------------------------- |
+| Frontend              | Vue 3, Vite, Pinia, Ant Design Vue, G6 | Workspace, configuration UI, knowledge mind maps, and live run display |
+| API and runtime       | FastAPI, LangGraph, ARQ                | Request intake, agent orchestration, and background execution          |
+| Persistence           | PostgreSQL                             | Business state, knowledge base metadata, and LangGraph checkpoints     |
+| Cache and events      | Redis                                  | Dispatch, short-lived events, cancellation, and caching                |
+| Objects and retrieval | MinIO, Milvus, Neo4j                   | File objects, vector indexes, and the knowledge graph                  |
+| Document processing   | MinerU, PaddleX, docling, RapidOCR     | Document parsing, layout analysis, and OCR                             |
+| Deployment            | Docker Compose                         | Development and single-host deployment topology                        |
 
 Each component's role in the run pipeline is covered in the [project overview](docs/intro/project-overview.md) and [mechanisms](docs/mechanisms/index.md).
 
@@ -113,16 +113,16 @@ Each component's role in the run pipeline is covered in the [project overview](d
 
 Synlora connects research context, knowledge, agent execution, and team governance into one workflow. The following eight modules introduce its core capabilities:
 
-| Module | What It Solves | Key Capabilities |
-| --- | --- | --- |
-| MetaWorkSpace research meta-workspace | Connect experiments, data, and topics in one context | Research space tree, topic panorama, `@` references, batch references, original file preview, resident agent |
-| Unified agent workspace | Ask questions, execute tasks, and receive deliverables in one interface | Multi-turn conversations, knowledge retrieval, task status, human approval |
-| Agent manifest for Plane | Let Plane discover and invoke the right agent | Manifest-declared entries and task roles, `@` switching, scheduled runs, read-only tool assembly |
-| Knowledge bases and RAG | Provide retrieved context for answers | Multi-format ingestion, Embedding/Rerank, retrieval testing, RAG evaluation |
-| Knowledge graphs and mind maps | Discover entity relationships and browse knowledge base file structures | Graph construction, subgraph exploration, node details, file metadata maps |
-| Multi-agent execution and extensions | Delegate complex tasks to specialized roles and tools | SubAgents, Skills, MCP, Tools, agent configuration |
-| Sandbox workspace and artifacts | Turn conversations into reusable files | Isolated file systems, all conversation artifacts, online preview, downloads |
-| Team governance and operations | Manage capabilities, permissions, and execution in multi-user environments | Multi-tenancy, user and department permissions, flattened model list, automatic context compression, Dashboard |
+| Module                                | What It Solves                                                             | Key Capabilities                                                                                               |
+| ------------------------------------- | -------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| MetaWorkSpace research meta-workspace | Connect experiments, data, and topics in one context                       | Research space tree, topic panorama, `@` references, batch references, original file preview, resident agent   |
+| Unified agent workspace               | Ask questions, execute tasks, and receive deliverables in one interface    | Multi-turn conversations, knowledge retrieval, task status, human approval                                     |
+| Agent manifest for Plane              | Let Plane discover and invoke the right agent                              | Manifest-declared entries and task roles, `@` switching, scheduled runs, read-only tool assembly               |
+| Knowledge bases and RAG               | Provide retrieved context for answers                                      | Multi-format ingestion, Embedding/Rerank, retrieval testing, RAG evaluation                                    |
+| Knowledge graphs and mind maps        | Discover entity relationships and browse knowledge base file structures    | Graph construction, subgraph exploration, node details, file metadata maps                                     |
+| Multi-agent execution and extensions  | Delegate complex tasks to specialized roles and tools                      | SubAgents, Skills, MCP, Tools, agent configuration                                                             |
+| Sandbox workspace and artifacts       | Turn conversations into reusable files                                     | Isolated file systems, all conversation artifacts, online preview, downloads                                   |
+| Team governance and operations        | Manage capabilities, permissions, and execution in multi-user environments | Multi-tenancy, user and department permissions, flattened model list, automatic context compression, Dashboard |
 
 ### 01 · MetaWorkSpace: Always on Agent, Linking Experiment and Research
 
@@ -278,12 +278,12 @@ An Agent can flexibly combine models, prompts, knowledge bases, external tools, 
 
 **Built-in domain agents**: top-level agents are selected directly in the agent list for conversation; sub-agents are referenced by the main agent through `subagents` configuration (the main agent collects input parameters from the user before dispatch, and an incomplete input returns a missing-parameter list). The same capabilities are provided as built-in Skills that can be attached to any agent; when the upstream service is not configured, the tool returns a clear not-configured error without affecting other capabilities.
 
-| Agent | Form | Capabilities | Required configuration |
-| --- | --- | --- | --- |
-| academic-research | Top-level agent | Full research → writing → review → revision → finalization methodology (ARS skill suite) | `web_search` (optional) |
-| spec-agent spectral analysis expert | Sub-agent | NMR forward/inverse prediction and library search; NMR/IR/GPC/Raman/LC-MS spectral file parsing (synchronous wait) | `SPEC_AGENT_BASE_URL` + AI4MS account (optional `SPEC_TASK_MAX_WAIT_SECONDS`) |
-| poly-agent polymer performance prediction expert | Sub-agent | Polyimide Tg, fluorinated electrolyte formulations, Raman analysis, reactivity ratio fitting, silicon bond scoring | `POLY_AGENT_BASE_URL` + AI4MS account |
-| sciverse scientific literature retrieval expert | Sub-agent | Semantic retrieval, structured filtering, full-text paging, attachment download | `SCIVERSE_BASE_URL` + `SCIVERSE_API_TOKEN` |
+| Agent                                            | Form            | Capabilities                                                                                                       | Required configuration                                                        |
+| ------------------------------------------------ | --------------- | ------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------- |
+| academic-research                                | Top-level agent | Full research → writing → review → revision → finalization methodology (ARS skill suite)                           | `web_search` (optional)                                                       |
+| spec-agent spectral analysis expert              | Sub-agent       | NMR forward/inverse prediction and library search; NMR/IR/GPC/Raman/LC-MS spectral file parsing (synchronous wait) | `SPEC_AGENT_BASE_URL` + AI4MS account (optional `SPEC_TASK_MAX_WAIT_SECONDS`) |
+| poly-agent polymer performance prediction expert | Sub-agent       | Polyimide Tg, fluorinated electrolyte formulations, Raman analysis, reactivity ratio fitting, silicon bond scoring | `POLY_AGENT_BASE_URL` + AI4MS account                                         |
+| sciverse scientific literature retrieval expert  | Sub-agent       | Semantic retrieval, structured filtering, full-text paging, attachment download                                    | `SCIVERSE_BASE_URL` + `SCIVERSE_API_TOKEN`                                    |
 
 Sub-agents do not select all tools or shared Skills by default: general tasks do not preselect specialized capabilities; web retrieval and fact-checking select only `web_search`; research exploration selects both `web_search` and `knowledge-base`; domain experts select only their own Skills. The web retrieval tool requires a configured search provider. Built-in sub-agent initialization only fills in missing tool and Skill fields in the existing configuration, preserving the administrator's explicit choices; personal Skills remain available by user identity.
 
