@@ -418,6 +418,7 @@ const loadItems = async () => {
 
 const replaceItem = (updated) => {
   items.value = items.value.map((item) => (item.item_id === updated.item_id ? updated : item))
+  if (updated.item_id === props.focusItemId && updated.status === 'CLOSED') closedOpen.value = true
   if (runDetail[updated.item_id]) runDetail[updated.item_id].item = updated
 }
 

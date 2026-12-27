@@ -67,7 +67,7 @@ test('已关闭事项深链自动展开分组与运行过程', async () => {
   const component = compileScript(descriptor, {
     id: 'bot-items-deep-link-test',
     inlineTemplate: true
-  }).content.replace("@/apis/bot_api", "virtual:bot-api-mock")
+  }).content.replace('@/apis/bot_api', 'virtual:bot-api-mock')
   const server = await createServer({
     server: { middlewareMode: true, hmr: false },
     appType: 'custom',
@@ -76,7 +76,11 @@ test('已关闭事项深链自动展开分组与运行过程', async () => {
         name: 'bot-items-deep-link-api-mock',
         enforce: 'pre',
         resolveId(id) {
-          if (id === 'virtual:bot-api-mock' || id === '@/apis/bot_api' || id.endsWith('/src/apis/bot_api.js')) {
+          if (
+            id === 'virtual:bot-api-mock' ||
+            id === '@/apis/bot_api' ||
+            id.endsWith('/src/apis/bot_api.js')
+          ) {
             return '\0virtual:bot-api-mock'
           }
         },
@@ -189,10 +193,8 @@ test('已关闭事项深链自动展开分组与运行过程', async () => {
     await nextTick()
     assert.equal(
       String(
-        find(
-          reactiveHost,
-          (node) => node.type === 'button' && textContent(node).includes('已关闭')
-        ).props['aria-expanded']
+        find(reactiveHost, (node) => node.type === 'button' && textContent(node).includes('已关闭'))
+          .props['aria-expanded']
       ),
       'false'
     )
@@ -214,10 +216,8 @@ test('已关闭事项深链自动展开分组与运行过程', async () => {
     assert.ok(focusedArticle)
     assert.equal(
       String(
-        find(
-          focusedArticle,
-          (node) => node.type === 'button' && textContent(node) === '收起过程'
-        ).props['aria-expanded']
+        find(focusedArticle, (node) => node.type === 'button' && textContent(node) === '收起过程')
+          .props['aria-expanded']
       ),
       'true'
     )
@@ -238,6 +238,79 @@ test('已关闭事项深链自动展开分组与运行过程', async () => {
     assert.equal(
       find(noRunArticle, (node) => node.props.class === 'run-detail'),
       undefined
+    )
+    app.unmount()
+    const openItem = {
+      ...item,
+      item_id: 'item-open',
+      title: '待处理的巡检',
+      status: 'NEEDS_YOU',
+      closed_reason: null,
+      run: { run_id: 'run-open' },
+      decision: {
+        kind: 'approval',
+        tool: { name: 'execute' },
+        expires_at: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString()
+      }
+    }
+    botApi.listItems = async () => ({ items: [openItem] })
+    botApi.getItem = async () => openItem
+    botApi.itemEvents = async () => ({ events: [] })
+    let answerCalls = 0
+    botApi.answer = async () => {
+      answerCalls += 1
+      return {
+        ...openItem,
+        status: 'CLOSED',
+        closed_reason: 'cancelled'
+      }
+    }
+    const closeHost = makeNode('root')
+    app = renderer.createApp({
+      setup: () => () =>
+        h(BotItemsPanel, {
+          instance: { instance_id: 'bot-1' },
+          canManage: true,
+          focusItemId: 'item-open'
+        })
+    })
+    app.mount(closeHost)
+    await nextTick()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    await nextTick()
+    assert.equal(
+      String(
+        find(closeHost, (node) => node.type === 'button' && textContent(node).includes('已关闭'))
+          .props['aria-expanded']
+      ),
+      'false'
+    )
+    const openArticle = find(
+      closeHost,
+      (node) => node.type === 'article' && textContent(node).includes('待处理的巡检')
+    )
+    assert.ok(openArticle)
+    const rejectButton = find(
+      openArticle,
+      (node) => node.type === 'button' && textContent(node).includes('拒绝')
+    )
+    rejectButton.props.onClick()
+    await nextTick()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    await nextTick()
+    assert.equal(answerCalls, 1)
+    assert.ok(
+      find(
+        closeHost,
+        (node) => node.type === 'article' && textContent(node).includes('待处理的巡检')
+      )
+    )
+    assert.equal(
+      String(
+        find(closeHost, (node) => node.type === 'button' && textContent(node).includes('已关闭'))
+          .props['aria-expanded']
+      ),
+      'true'
     )
   } finally {
     app?.unmount()
