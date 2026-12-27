@@ -17,6 +17,10 @@
 
 运行复用 AgentRun 的状态、lease 与输出事实，以 `run_type=bot` 隔离会话和 Workdir。终态写结果信封、关闭事项并调用 `settle`；授权失败、Plane 不可达、实例失效或并发额度不足均记录稳定错误码，不创建半成品运行。
 
+`plane-weekly-report` 只发布 `dispatch`，`action` 默认 `save_draft`，显式 `submit` 才正式提交。Plane 按动作签发一小时独立周报 grant，并在服务端把 `tools/list` 与 `execute` 都收窄到四个固定工具；令牌只进入当前线程的 Redis TTL 键，`origin_metadata` 只保留 URL、grant ID、动作、工具名与期限。运行只装配 `get_weekly_report_context`、`prepare_weekly_report_operation`、`execute_weekly_report_operation` 与 `get_weekly_report_operation`。`execute_weekly_report_operation` 必须通过工具审批，决策期限与一小时 grant 对齐；`settle` 和 Plane 过期兜底同时撤销通用连接与周报 grant，清空密文并写 revoke 审计。
+
+正文只能来自用户工作说明与本次授权可见材料；材料不足时提问。报告仍使用 Plane 的 revision、不可变提案、正式快照、幂等与审计，不在 Synlora 新建周报正文存储。事项结果只保存 `plane-agent-result.v1` 的摘要与 `report.markdown`，正式事实以 Plane 报告页面为准。
+
 ## 回填与旧计划迁移
 
 声明回填命令先 dry-run，再以 `--apply` 只补缺失字段。`purpose` 取描述或名称并在缺描述或截断时置 `purpose_pending`，头像取现有可用图标或分类默认值，`surfaces` 与 `capabilities` 从 v1 清单派生；已有声明不改写。预置主智能体成为带版本的模板，`installed_from` 副本保持独立并保留来源。
@@ -45,4 +49,5 @@ Plane 导出的每项旧计划带稳定 `plan_id`、`legacy-plan-<plan_id>` 幂�
 - 声明与回填：`backend/package/yuxi/agents/bot_manifest.py`、`backend/package/yuxi/services/bot_backfill.py`。
 - 账本、调度与迁移：`backend/package/yuxi/services/bot_service.py`、`bot_scheduler.py`、`bot_plan_import.py`、`backend/package/yuxi/repositories/bot_*.py`。
 - 观测与告警：`backend/package/yuxi/services/bot_observability_service.py`、`backend/package/yuxi/services/plane_projection_loop.py`。
+- 周报 Bot：`backend/package/yuxi/agents/presets/plane_automation/weekly_report.py`、`backend/package/yuxi/services/plane_mcp_client.py`、`backend/package/yuxi/agents/tool_approval.py`、`backend/test/unit/agents/test_weekly_report_bot.py`。
 - 验证：`backend/test/unit/agents/test_bot_backfill.py`、`backend/test/integration/services/test_bot_m5_migration.py`、`backend/test/integration/services/test_schema_migration_version.py` 与 Plane 仓库 M5 验收记录。

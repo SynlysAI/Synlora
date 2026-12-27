@@ -53,6 +53,7 @@ async def test_discovered_presets_creates_orchestrator_and_subagents(monkeypatch
         "plane-topic-patrol",
         "plane-experiment-watch",
         "plane-data-analyst",
+        "plane-weekly-report",
     }
 
     explorer = created["research-explorer"]

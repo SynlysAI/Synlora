@@ -487,6 +487,81 @@ async def test_dispatch_creates_first_class_run_and_projects_completion(env):
 
 
 @pytest.mark.asyncio
+async def test_weekly_report_result_requires_valid_report_envelope(env):
+    async with env.factory() as db:
+        instance = await _create_instance(db, env, concurrency_limit=2)
+        snapshot = dict(instance.manifest_snapshot or {})
+        snapshot["capabilities"] = {
+            "roles": ["research.weekly_report"],
+            "requires_tools": ["research.read"],
+            "result_kind": "report",
+        }
+        instance.manifest_snapshot = snapshot
+        await db.commit()
+        user = await _user(db, env)
+
+        async def completed_item(request_id: str, envelope: dict) -> BotItem:
+            item = await bot_service.dispatch(
+                db,
+                user=user,
+                instance=instance,
+                intent="生成个人周报",
+                request_id=request_id,
+                params={"lookback_days": 7},
+            )
+            run = await db.scalar(select(AgentRun).where(AgentRun.id == item.run_id))
+            output = Message(
+                conversation_id=run.conversation_id,
+                role="assistant",
+                content=json.dumps(envelope, ensure_ascii=False),
+                message_type="text",
+                run_id=run.id,
+            )
+            db.add(output)
+            await db.flush()
+            run.status = "completed"
+            run.output_message_id = output.id
+            run.finished_at = utc_now_naive()
+            await db.commit()
+            return item
+
+        invalid = await completed_item(
+            f"weekly-invalid-{uuid.uuid4().hex[:10]}",
+            {
+                "schema": "plane-agent-result.v1",
+                "task": "research.weekly_report",
+                "run_id": "bot:wrong",
+                "summary": "错误信封",
+                "report": {"markdown": "正文"},
+            },
+        )
+        await bot_run_service.project_bot_run(db, item=invalid)
+        await db.refresh(invalid)
+        assert invalid.status == "CLOSED" and invalid.closed_reason == "failed"
+        assert "bot_result_invalid" in invalid.summary
+
+        valid = await completed_item(
+            f"weekly-valid-{uuid.uuid4().hex[:10]}",
+            {
+                "schema": "plane-agent-result.v1",
+                "task": "research.weekly_report",
+                "run_id": "bot:pending",
+                "summary": "周报已保存",
+                "report": {"markdown": "## 本周完成\n\n完成验证。"},
+            },
+        )
+        run = await db.scalar(select(AgentRun).where(AgentRun.id == valid.run_id))
+        message = await db.scalar(select(Message).where(Message.id == run.output_message_id))
+        envelope = json.loads(message.content)
+        envelope["run_id"] = f"bot:{valid.id}"
+        message.content = json.dumps(envelope, ensure_ascii=False)
+        await db.commit()
+        await bot_run_service.project_bot_run(db, item=valid)
+        await db.refresh(valid)
+        assert valid.status == "CLOSED" and valid.closed_reason == "completed"
+
+
+@pytest.mark.asyncio
 async def test_decision_interrupt_answer_and_expiry(env):
     async with env.factory() as db:
         instance = await _create_instance(db, env, concurrency_limit=2)

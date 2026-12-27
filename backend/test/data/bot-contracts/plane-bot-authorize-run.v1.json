@@ -30,6 +30,29 @@
         }
       }
     },
+    "weekly_report": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["url", "grant_id", "token", "allowed_actions", "allowed_tools", "expires_at"],
+      "properties": {
+        "url": { "type": "string", "format": "uri", "maxLength": 2048 },
+        "grant_id": { "type": "string", "format": "uuid" },
+        "token": { "type": "string", "minLength": 1, "maxLength": 4096 },
+        "allowed_actions": {
+          "type": "array",
+          "items": { "enum": ["read_reports", "save_draft", "submit"] },
+          "uniqueItems": true,
+          "maxItems": 3
+        },
+        "allowed_tools": {
+          "type": "array",
+          "items": { "type": "string", "maxLength": 80 },
+          "uniqueItems": true,
+          "maxItems": 4
+        },
+        "expires_at": { "type": "string", "format": "date-time" }
+      }
+    },
     "context": {
       "type": "object",
       "description": "Optional task facts computed and snapshotted by Plane for the run. Facts are data, never authorization.",
