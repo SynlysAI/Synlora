@@ -42,7 +42,7 @@ Yuxi 只交付完整知识能力路径。API 始终注册 `external_kb`、`knowl
 - `agents` 定义 LangGraph 智能体体系。`BaseAgent` 是智能体基类，`BaseContext` 是运行上下文；`buildin/chatbot` 和 `buildin/subagent` 放由 `buildin.BUILTIN_BACKENDS` 显式注册、按需创建的无共享运行状态后端；`presets` 按模块发现预置角色定义，由 service 统一初始化、repository 保留既有配置；`middlewares` 组合文件系统、Skills、SubAgent、摘要、审批、模型兼容和用量统计；`toolkits` 管理本地工具；`backends` 对接沙盒、知识库和 Skills 文件系统；`skills` 保留运行时解析与内置包，`mcp` 管理 MCP 扩展能力。
 - `workspace` 是持久化 UserWorkspace Owner。`paths.py` 拥有 uid、宿主根和数据库 `projects/<managed-name>` 映射，`filesystem.py` 拥有 no-follow 文件原语，`workdir.py` 提供以一个 Project 为根的持久化视图，`preview.py` 拥有 UserWorkspace 文件预览和 runtime 本地 Office 缓存。Agent Backend 单独拥有 `/home/gem/...` runtime 路径。
 - `services` 是用例层。智能体主链路重点分为请求接入与排队、Run 生命周期、运行时配置、worker 执行和 SubAgent 调用；聊天历史、附件、工作区、文件预览、评估、认证和观测等跨模块流程也从这里找入口。`services/skills` 拥有 Skill 草稿生命周期、远程获取、个人与共享安装、编辑和投影；`catalog.py` 组合个人与共享查询，`package.py` 集中包解析、快照复制与包内 slug 改写，`resolved.py` 保存最终来源描述；Agent 工具通过个人 service 执行安装。
-- 常驻 Bot 的声明归 `agents/bot_manifest.py`，实例、事项、自动化、记忆、旧计划迁移和观测由 `services/bot_*` 拥有，持久化在 `bot_instances`、`bot_items`（含完成标准 `done_means` 与关闭说明 `close_note`）、`bot_automations`、`bot_memories` 与 M5 映射/抽检/告警表。Plane 保留绑定、grant、事件投递与结果落地；`plane_projection_loop` 同时执行 Bot 观测采样。
+- 常驻 Bot 的声明归 `agents/bot_manifest.py`，实例、事项、自动化、记忆、旧计划迁移和观测由 `services/bot_*` 拥有，持久化在 `bot_instances`、`bot_items`（含完成标准 `done_means`、关闭说明 `close_note` 与起跑失败码 `start_error_code`）、`bot_automations`、`bot_memories` 与 M5 映射/抽检/告警表。Plane 保留绑定、grant、事件投递与结果落地；`plane_projection_loop` 同时执行 Bot 观测采样。
 - `repositories` 是 PostgreSQL 访问边界，封装业务对象、知识库元数据、AgentRun、请求队列、Task 和扩展配置查询；`skill_repository.py` 持有共享 Skill 索引查询。路由不应绕过 repository 直接拼装持久化逻辑。
 - `storage/postgres` 管理 SQLAlchemy 模型、业务连接池和 LangGraph checkpoint 连接池。
 - `storage/redis` 管理同步/异步 Redis 客户端和 ARQ 连接参数；业务 key、事件格式和缓存语义留在各自服务中。
@@ -60,7 +60,7 @@ Yuxi 只交付完整知识能力路径。API 始终注册 `external_kb`、`knowl
 - AgentRun：拥有 Conversation、Message、LangGraph interrupt、线程 FIFO 和 execution tree 语义，通过专用 Run/Attempt 表维护状态、输出与租约。
 - 用户定时 Agent：任务定义和 occurrence 独立持久化；worker 锁定到期任务后复用统一 AgentRun Request/Run 链路，排队与执行状态仍由 AgentRunRequest 和 AgentRun 拥有。
 - Durable Task：用于知识库解析、评估和图谱构建。API 只提交持久 `task_type + handler_version + payload`；`worker` 从 registry 惰性加载领域 Handler，并通过 Task 行的唯一 owner、heartbeat 和 lease 执行。知识文件中间态绑定 Task/attempt owner，失联 failure hook 与 Task 终态同事务收敛文件错误态；PG pending 行由启动与周期 publisher 补发。共享 ARQ worker 的执行槽由 Compose 配置，Durable Task 的 PG claim 上限为 4，不能占满 AgentRun 容量。
-- 常驻 Bot：`bot_scheduler` 按事务锁领取到期与事件自动化，复用 AgentRun 链路；`bot_plan_import` 把 Plane 旧计划映射为个人实例与自动化，单项保存点、稳定幂等键和持久映射保证重试不重复。市场历史数据不参与运行，旧接口固定 410。
+- 常驻 Bot：`bot_scheduler` 按事务锁领取到期与事件自动化，复用 AgentRun 链路；运行创建失败时事项按 `failed` 收敛并随响应返回（`start_failed`/`error_code`），不再只抛错留下悬挂事项；已关闭事项的新关闭请求返回 `bot_item_already_closed`，同 `request_id` 重放仍幂等。`bot_plan_import` 把 Plane 旧计划映射为个人实例与自动化，单项保存点、稳定幂等键和持久映射保证重试不重复。市场历史数据不参与运行，旧接口固定 410。
 
 测试代码位于 `backend/test`，按 `unit`、`integration`、`e2e` 分层。新增或修改后端行为时，测试应放在最能覆盖真实风险的层级。
 

@@ -463,7 +463,7 @@ async def list_items(
     return {"items": items, "next_cursor": next_cursor}
 
 
-@bot_router.post("/{instance_id}/dispatch")
+@bot_router.post("/{instance_id}/dispatch", status_code=201)
 async def dispatch(
     instance_id: str,
     payload: dict = Body(...),

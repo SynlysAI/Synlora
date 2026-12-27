@@ -900,6 +900,8 @@ async def test_business_v15_upgrades_to_v19_with_bot_tables() -> None:
         await manager.upgrade_bot_m5_schema()
         await manager.upgrade_bot_item_outcome_schema()
         await manager.upgrade_bot_item_outcome_schema()
+        await manager.upgrade_bot_item_start_error_schema()
+        await manager.upgrade_bot_item_start_error_schema()
 
         async with scoped_engine.connect() as connection:
             tables = {
@@ -916,14 +918,15 @@ async def test_business_v15_upgrades_to_v19_with_bot_tables() -> None:
                     text(
                         "SELECT count(*) FROM information_schema.columns "
                         "WHERE table_schema = current_schema() "
-                        "AND table_name = 'bot_items' AND column_name IN ('done_means', 'close_note')"
+                        "AND table_name = 'bot_items' "
+                        "AND column_name IN ('done_means', 'close_note', 'start_error_code')"
                     )
                 )
-                == 2
+                == 3
             )
             assert (
                 await connection.scalar(text("SELECT version FROM yuxi_schema_migrations WHERE domain = 'business'"))
-                == 19
+                == 20
             )
             assert await connection.scalar(text("SELECT count(*) FROM agents")) == 1
     finally:

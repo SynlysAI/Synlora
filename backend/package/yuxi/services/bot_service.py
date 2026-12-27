@@ -62,7 +62,7 @@ from yuxi.services.bot_config import (
     UNATTENDED_ITEM_SOURCES,
     bots_enabled,
 )
-from yuxi.services.bot_errors import BotError
+from yuxi.services.bot_errors import BotError, BotStartFailed
 from yuxi.storage.postgres.models_business import Agent, BotAutomation, BotInstance, BotItem, User
 from yuxi.utils.datetime_utils import format_utc_datetime, utc_now_naive
 from yuxi.utils.logging_config import logger
@@ -332,6 +332,9 @@ def serialize_item(item: BotItem) -> dict[str, Any]:
         payload["closed_at"] = format_utc_datetime(item.closed_at)
         payload["closed_reason"] = item.closed_reason
         payload["close_note"] = item.close_note
+    if item.start_error_code:
+        payload["start_failed"] = True
+        payload["error_code"] = item.start_error_code
     return payload
 
 
@@ -1589,6 +1592,7 @@ async def _close(
     summary: str | None = None,
     source_key: str | None = None,
     close_note: str | None = None,
+    request_id: str | None = None,
 ) -> None:
     item.closed_reason = reason
     item.closed_at = utc_now_naive()
@@ -1606,6 +1610,7 @@ async def _close(
             "closed_reason": reason,
             "evidence_refs": list(item.evidence_refs or []),
             **({"close_note": item.close_note} if item.close_note else {}),
+            **({"request_id": request_id} if request_id else {}),
         },
         source_key=f"{source_key}:closed" if source_key else None,
     )
@@ -1758,6 +1763,7 @@ async def cancel_item(
     run: Any | None = None,
     source_key: str | None = None,
     close_note: str | None = None,
+    request_id: str | None = None,
 ) -> None:
     """运行取消终态。"""
     item.run_status = "cancelled"
@@ -1769,7 +1775,14 @@ async def cancel_item(
             payload={"run_id": str(run.id)},
             source_key=f"{source_key}:cancelled" if source_key else None,
         )
-    await _close(db, item=item, reason="cancelled", source_key=source_key, close_note=close_note)
+    await _close(
+        db,
+        item=item,
+        reason="cancelled",
+        source_key=source_key,
+        close_note=close_note,
+        request_id=request_id,
+    )
 
 
 async def get_item_for_user(db: AsyncSession, *, user: User, item_id: str) -> BotItem:
@@ -1970,26 +1983,39 @@ async def _start_run_for_item(
             parent_run_id=parent_run_id,
             approval_mode=approval_mode,
         )
-    except BotError:
-        await _close(db, item=item, reason="failed", summary="运行创建失败，本次没有运行")
-        await _enqueue_grant_settle(db, instance=instance, item=item, grant=grant, run_uid=run_uid)
-        await db.commit()
-        raise
     except Exception as exc:
-        # 模型、配置或会话创建失败：事项必须收敛，不能留在计划中悬挂。
-        detail = str(getattr(exc, "detail", "") or type(exc).__name__)
-        await _close(db, item=item, reason="failed", summary=f"运行创建失败：{detail}"[:SUMMARY_LIMIT])
+        # 模型、配置或会话创建失败：事项按 failed 收敛并随结果返回，不能只抛错留下悬挂事项。
+        code, message, status_code = _run_start_failure(exc)
+        item.start_error_code = code
+        await _close(db, item=item, reason="failed", summary=f"运行创建失败：{message}"[:SUMMARY_LIMIT])
         await _enqueue_grant_settle(db, instance=instance, item=item, grant=grant, run_uid=run_uid)
         await db.commit()
-        if isinstance(exc, HTTPException):
-            raise BotError("bot_invalid_request", str(exc.detail)) from exc
-        raise
+        if not isinstance(exc, (BotError, HTTPException)):
+            logger.exception("bot run start failed: item=%s instance=%s", item.id, instance.id)
+        details = exc.details if isinstance(exc, BotError) else None
+        raise BotStartFailed(code, message, item=item, details=details, status_code=status_code) from exc
     await mark_item_in_progress(db, item=item, run_id=str(run.id), thread_id=str(run.conversation_thread_id))
     await db.commit()
     if created:
         from yuxi.services.agent_run_service import enqueue_agent_run
 
         await enqueue_agent_run(str(run.id))
+
+
+def _run_start_failure(exc: Exception) -> tuple[str, str, int]:
+    """把起跑异常归一为稳定错误码、用户可读消息与 HTTP 状态。"""
+    if isinstance(exc, BotError):
+        return exc.code, exc.message, int(exc.status_code)
+    if isinstance(exc, HTTPException):
+        detail = exc.detail
+        if isinstance(detail, dict):
+            return (
+                str(detail.get("code") or "bot_invalid_request"),
+                str(detail.get("message") or "运行创建失败"),
+                int(exc.status_code),
+            )
+        return "bot_invalid_request", str(detail), int(exc.status_code)
+    return "bot_run_start_failed", "运行创建失败，请稍后重试", 500
 
 
 async def dispatch(
@@ -2054,18 +2080,21 @@ async def dispatch(
         params=params,
         context={"source": "dispatch"},
     )
-    await _start_run_for_item(
-        db,
-        instance=instance,
-        item=item,
-        agent=agent,
-        run_uid=str(user.uid),
-        kind="dispatch",
-        request_id=request_id,
-        parent_run_id=parent_run_id,
-        envelope=envelope,
-        intent=intent_text,
-    )
+    try:
+        await _start_run_for_item(
+            db,
+            instance=instance,
+            item=item,
+            agent=agent,
+            run_uid=str(user.uid),
+            kind="dispatch",
+            request_id=request_id,
+            parent_run_id=parent_run_id,
+            envelope=envelope,
+            intent=intent_text,
+        )
+    except BotStartFailed as exc:
+        return exc.item
     return item
 
 
@@ -2165,17 +2194,28 @@ async def close_item_action(
     if not can_manage_instance(instance, user):
         raise BotError("bot_forbidden", "只有启用者或管理员可以关闭事项")
     if item.status == "CLOSED":
-        return item
+        # 同一 request_id 的重放返回原事项；新的关闭请求必须显式冲突，不能悄悄丢弃 close_note。
+        events = await BotRepository(db).list_item_events(str(item.id), tail=True)
+        closed_event = next((row for row in reversed(events) if row.type == "item.closed"), None)
+        closed_payload = (closed_event.payload if closed_event else None) or {}
+        closed_request_id = str(closed_payload.get("request_id") or "")
+        if closed_request_id == str(request_id):
+            if str(closed_payload.get("closed_reason") or "") != str(reason) or (
+                closed_payload.get("close_note") or None
+            ) != close_note_text:
+                raise BotError("bot_request_conflict", "request_id 已被不同载荷复用")
+            return item
+        raise BotError("bot_item_already_closed", "事项已关闭，请刷新后查看")
     if reason == "dismissed" and item.status != "SUGGESTED":
         raise BotError("bot_invalid_request", "只有建议事项可以忽略")
     run_service = _bot_run_service()
     if item.run_id and item.status in ("PLANNED", "IN_PROGRESS", "NEEDS_YOU"):
         run_uid = await _run_uid_for_item(db, item=item)
         await run_service.cancel_bot_run(db, item=item, run_uid=run_uid)
-        await cancel_item(db, item=item, close_note=close_note_text)
+        await cancel_item(db, item=item, close_note=close_note_text, request_id=request_id)
         await db.commit()
         return item
-    await _close(db, item=item, reason=reason, close_note=close_note_text)
+    await _close(db, item=item, reason=reason, close_note=close_note_text, request_id=request_id)
     await db.commit()
     return item
 
@@ -2238,18 +2278,21 @@ async def rerun_item(
         params=params,
         context={"source": "rerun", "rerun_of": str(item.id)},
     )
-    await _start_run_for_item(
-        db,
-        instance=instance,
-        item=new_item,
-        agent=agent,
-        run_uid=str(instance.owner_uid) if kind != "dispatch" else str(user.uid),
-        kind=kind,
-        request_id=request_id,
-        target=target,
-        envelope=envelope,
-        intent=intent_text if kind == "dispatch" else None,
-    )
+    try:
+        await _start_run_for_item(
+            db,
+            instance=instance,
+            item=new_item,
+            agent=agent,
+            run_uid=str(instance.owner_uid) if kind != "dispatch" else str(user.uid),
+            kind=kind,
+            request_id=request_id,
+            target=target,
+            envelope=envelope,
+            intent=intent_text if kind == "dispatch" else None,
+        )
+    except BotStartFailed as exc:
+        return exc.item
     return new_item
 
 
@@ -2273,17 +2316,20 @@ async def accept_suggestion(db: AsyncSession, *, user: User, item: BotItem, requ
         params={},
         context={"source": "suggestion", "suggestion": item.summary or ""},
     )
-    await _start_run_for_item(
-        db,
-        instance=instance,
-        item=item,
-        agent=agent,
-        run_uid=str(user.uid),
-        kind="dispatch",
-        request_id=request_id,
-        envelope=envelope,
-        intent=item.title,
-    )
+    try:
+        await _start_run_for_item(
+            db,
+            instance=instance,
+            item=item,
+            agent=agent,
+            run_uid=str(user.uid),
+            kind="dispatch",
+            request_id=request_id,
+            envelope=envelope,
+            intent=item.title,
+        )
+    except BotStartFailed as exc:
+        return exc.item
     return item
 
 
@@ -2890,12 +2936,19 @@ async def run_automation_now(
             raise BotError("bot_quota_exceeded", "已超出实例当日无值守上限")
         raise BotError("bot_automation_invalid", f"当前不能运行：{reason}")
     stable_request_id = "botnow-" + hashlib.sha256(f"{automation.id}:{request_id}".encode()).hexdigest()[:47]
-    item = await start_unattended_run(
-        db,
-        instance=instance,
-        automation=automation,
-        request_id=stable_request_id,
-    )
+    try:
+        item = await start_unattended_run(
+            db,
+            instance=instance,
+            automation=automation,
+            request_id=stable_request_id,
+        )
+    except BotStartFailed as exc:
+        automation.last_status = exc.code
+        automation.last_item_id = str(exc.item.id)
+        automation.last_run_at = utc_now_naive()
+        await db.commit()
+        return exc.item
     automation.last_status = "started"
     automation.last_item_id = str(item.id)
     automation.last_run_at = utc_now_naive()

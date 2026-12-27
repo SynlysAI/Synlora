@@ -327,7 +327,9 @@ const dispatch = async () => {
     )
     intent.value = ''
     doneMeans.value = ''
-    notice.value = { kind: 'success', text: `已创建事项：${item?.title || text.slice(0, 40)}` }
+    notice.value = item?.start_failed
+      ? { kind: 'error', text: `事项已创建，但运行未能启动：${item.error_code || '未知错误'}` }
+      : { kind: 'success', text: `已创建事项：${item?.title || text.slice(0, 40)}` }
     activeTab.value = 'items'
     await refresh()
     await itemsRef.value?.reload?.()

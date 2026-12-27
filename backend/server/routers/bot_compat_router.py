@@ -327,7 +327,7 @@ async def list_items(
     return {"items": items, "next_cursor": next_cursor}
 
 
-@bot_compat.post("/bots/{instance_id}/dispatch")
+@bot_compat.post("/bots/{instance_id}/dispatch", status_code=201)
 async def dispatch(
     instance_id: str,
     payload: dict = Body(...),

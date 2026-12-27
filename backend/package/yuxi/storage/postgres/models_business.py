@@ -1642,6 +1642,7 @@ class BotItem(Base):
     creation_request_id = Column(String(64), nullable=False)
     closed_reason = Column(String(24), nullable=True)
     closed_at = Column(DateTime, nullable=True)
+    start_error_code = Column(String(64), nullable=True, comment="运行创建失败的稳定错误码；成功起跑后为空")
     created_at = Column(DateTime, default=utc_now_naive, nullable=False)
     updated_at = Column(DateTime, default=utc_now_naive, onupdate=utc_now_naive, nullable=False)
 
