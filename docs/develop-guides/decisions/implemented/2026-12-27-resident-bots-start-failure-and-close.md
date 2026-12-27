@@ -38,3 +38,4 @@ Owner：backend/package/yuxi/services/bot_service.py
 - Synlora 真实 PostgreSQL：`test_bot_ledger.py` 覆盖起跑失败返回事项、错误码透传、同键重放、重复关闭与自动化 `run-now`；`test_schema_migration_version.py` 覆盖 v15 → v20 与重复执行。
 - 契约：Synlora 快照与 Plane `docs/contracts/agent-integration/schemas/bot-item.v1.json` 同步新增可选字段。
 - 92：business `19 → 20` 停机迁移成功；真实 HTTP 派发返回 `201 + CLOSED/failed` 事项与 `chat_model_not_found`，同键重放幂等；重复关闭 `200/200/409`，既有实例 `15052384-c788-4fe4-9a47-10d732cdaeb6` 保持 `ACTIVE`。
+- 93：备份后停机迁移 business `19 → 20`，`0.25.0.dev1` 就绪；只读核对 289 用户、1 个 `INVALID` 实例、0 事项、697 运行，未创建演练数据。
