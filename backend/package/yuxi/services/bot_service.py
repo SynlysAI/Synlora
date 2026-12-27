@@ -2200,9 +2200,10 @@ async def close_item_action(
         closed_payload = (closed_event.payload if closed_event else None) or {}
         closed_request_id = str(closed_payload.get("request_id") or "")
         if closed_request_id == str(request_id):
-            if str(closed_payload.get("closed_reason") or "") != str(reason) or (
-                closed_payload.get("close_note") or None
-            ) != close_note_text:
+            if (
+                str(closed_payload.get("closed_reason") or "") != str(reason)
+                or (closed_payload.get("close_note") or None) != close_note_text
+            ):
                 raise BotError("bot_request_conflict", "request_id 已被不同载荷复用")
             return item
         raise BotError("bot_item_already_closed", "事项已关闭，请刷新后查看")
