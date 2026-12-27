@@ -84,7 +84,13 @@ BOT_EVENT_KEYS = (
     "reagent.alert_created",
 )
 # 内置自动化角色只留给可信预置；自建 Bot 不能占用。
-BUILTIN_ROLE_PREFIXES = ("research_alert.", "reagent.", "research.topic_patrol", "research.experiment_watch")
+BUILTIN_ROLE_PREFIXES = (
+    "research_alert.",
+    "reagent.",
+    "research.topic_patrol",
+    "research.experiment_watch",
+    "research.weekly_report",
+)
 
 AUTOMATION_STATE_NONE = "none"
 AUTOMATION_STATE_PENDING = "pending_approval"

@@ -43,6 +43,7 @@ Yuxi 只交付完整知识能力路径。API 始终注册 `external_kb`、`knowl
 - `workspace` 是持久化 UserWorkspace Owner。`paths.py` 拥有 uid、宿主根和数据库 `projects/<managed-name>` 映射，`filesystem.py` 拥有 no-follow 文件原语，`workdir.py` 提供以一个 Project 为根的持久化视图，`preview.py` 拥有 UserWorkspace 文件预览和 runtime 本地 Office 缓存。Agent Backend 单独拥有 `/home/gem/...` runtime 路径。
 - `services` 是用例层。智能体主链路重点分为请求接入与排队、Run 生命周期、运行时配置、worker 执行和 SubAgent 调用；聊天历史、附件、工作区、文件预览、评估、认证和观测等跨模块流程也从这里找入口。`services/skills` 拥有 Skill 草稿生命周期、远程获取、个人与共享安装、编辑和投影；`catalog.py` 组合个人与共享查询，`package.py` 集中包解析、快照复制与包内 slug 改写，`resolved.py` 保存最终来源描述；Agent 工具通过个人 service 执行安装。
 - 常驻 Bot 的声明归 `agents/bot_manifest.py`，实例、事项、自动化、记忆、旧计划迁移和观测由 `services/bot_*` 拥有，持久化在 `bot_instances`、`bot_items`（含完成标准 `done_means`、关闭说明 `close_note` 与起跑失败码 `start_error_code`）、`bot_automations`、`bot_memories` 与 M5 映射/抽检/告警表。Plane 保留绑定、grant、事件投递与结果落地；`plane_projection_loop` 同时执行 Bot 观测采样。
+- `presets/plane_automation/weekly_report.py` 拥有专用周报 Bot 的人设与声明，只发布人工派发。`plane_mcp_client.py` 把 Plane 单次周报令牌保存在带 TTL 的 Redis，并只装配上下文、提案、执行与恢复工具；`tool_approval.py` 强制执行提案进入人工审批，`bot_run_service.py` 不把令牌写入运行元数据。
 - `repositories` 是 PostgreSQL 访问边界，封装业务对象、知识库元数据、AgentRun、请求队列、Task 和扩展配置查询；`skill_repository.py` 持有共享 Skill 索引查询。路由不应绕过 repository 直接拼装持久化逻辑。
 - `storage/postgres` 管理 SQLAlchemy 模型、业务连接池和 LangGraph checkpoint 连接池。
 - `storage/redis` 管理同步/异步 Redis 客户端和 ARQ 连接参数；业务 key、事件格式和缓存语义留在各自服务中。

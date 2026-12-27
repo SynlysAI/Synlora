@@ -40,6 +40,7 @@ def test_preset_discovery_includes_shipping_roles():
         "plane-topic-patrol",
         "plane-experiment-watch",
         "plane-data-analyst",
+        "plane-weekly-report",
     }
     assert found["deep-research"].context["subagents"] == ["research-explorer", "fact-verifier"]
     assert found["general-purpose"].context == {"tools": [], "skills": []}

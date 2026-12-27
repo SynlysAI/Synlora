@@ -38,7 +38,9 @@ def create_tool_approval_middleware(
     if plane_bound:
         from yuxi.services.plane_auth_service import plane_config
         from yuxi.services.plane_context_service import DATA_PROPOSAL_TOOL
-        from yuxi.services.plane_mcp_client import PLANE_WRITE_TOOL_NAMES
+        from yuxi.services.plane_mcp_client import PLANE_WEEKLY_REPORT_EXECUTE_TOOL, PLANE_WRITE_TOOL_NAMES
+
+        interrupt_on[PLANE_WEEKLY_REPORT_EXECUTE_TOOL] = {"allowed_decisions": _ALLOWED_DECISIONS}
 
         if getattr(plane_config, "plane_write_tools_enabled", False):
             # Data Agent 的提案只创建不可变提案、不改业务数据：确认在提案卡上完成，

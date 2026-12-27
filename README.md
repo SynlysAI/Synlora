@@ -6,7 +6,7 @@ Synlora 是面向科研团队的可私有部署智能体工作台。它把科研
 
 [SynlysAI 官网](https://synlysai.xmuzc.com/) · [AI4MS 统一门户](https://ai4ms.xmuzc.com/) · [快速开始](docs/intro/quick-start.md) · [文档](docs/intro/project-overview.md) · [GitHub](https://github.com/SynlysAI/Synlora) · [English](README.en.md)
 
-[![Version](https://img.shields.io/badge/version-0.25.0.dev2-1f6feb.svg)](backend/package/pyproject.toml)
+[![Version](https://img.shields.io/badge/version-0.26.0.dev1-1f6feb.svg)](backend/package/pyproject.toml)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Docker](https://img.shields.io/badge/Docker-2496ED?style=flat&logo=docker&logoColor=ffffff)](docker-compose.yml)
 
@@ -97,15 +97,15 @@ docker compose --profile public up -d --build web-prod
 
 ## 技术栈
 
-| 层 | 技术 | 主要职责 |
-| --- | --- | --- |
-| 前端 | Vue 3、Vite、Pinia、Ant Design Vue、G6 | 工作区、配置界面、知识导图与实时运行展示 |
-| API 与运行时 | FastAPI、LangGraph、ARQ | 请求接入、智能体编排和后台执行 |
-| 持久化 | PostgreSQL | 业务状态、知识库元数据和 LangGraph checkpoint |
-| 缓存与事件 | Redis | 投递、短期事件、取消和缓存 |
-| 对象与检索 | MinIO、Milvus、Neo4j | 文件对象、向量索引和知识图谱 |
-| 文档处理 | MinerU、PaddleX、docling、RapidOCR | 文档解析、版面分析和 OCR |
-| 部署 | Docker Compose | 开发与单机部署拓扑 |
+| 层           | 技术                                   | 主要职责                                      |
+| ------------ | -------------------------------------- | --------------------------------------------- |
+| 前端         | Vue 3、Vite、Pinia、Ant Design Vue、G6 | 工作区、配置界面、知识导图与实时运行展示      |
+| API 与运行时 | FastAPI、LangGraph、ARQ                | 请求接入、智能体编排和后台执行                |
+| 持久化       | PostgreSQL                             | 业务状态、知识库元数据和 LangGraph checkpoint |
+| 缓存与事件   | Redis                                  | 投递、短期事件、取消和缓存                    |
+| 对象与检索   | MinIO、Milvus、Neo4j                   | 文件对象、向量索引和知识图谱                  |
+| 文档处理     | MinerU、PaddleX、docling、RapidOCR     | 文档解析、版面分析和 OCR                      |
+| 部署         | Docker Compose                         | 开发与单机部署拓扑                            |
 
 各组件在运行链路中的职责见[项目介绍](docs/intro/project-overview.md)与[机制详解](docs/mechanisms/index.md)。
 
@@ -113,16 +113,16 @@ docker compose --profile public up -d --build web-prod
 
 Synlora 把科研上下文、知识、Agent 执行和团队治理放在一条完整链路中。以下按八个核心模块介绍系统能力：
 
-| 模块 | 解决的问题 | 代表能力 |
-| --- | --- | --- |
-| MetaWorkSpace 科研元工作空间 | 把实验、数据与课题连接到同一上下文 | 科研空间树、课题全景、`@` 引用、批量引用、原件预览、常驻 Agent |
-| 统一智能体工作台 | 在一个界面完成提问、执行与交付 | 多轮对话、知识库检索、任务状态、人工审批 |
-| 接入 Plane 的智能体清单 | 让 Plane 发现并调用合适的智能体 | 清单声明入口与任务角色、`@` 切换、定时运行、只读工具装配 |
-| 知识库与 RAG | 为回答提供检索内容 | 多格式入库、Embedding/Rerank、检索测试、RAG 评估 |
-| 知识图谱与知识导图 | 发现实体关系并浏览知识库文件结构 | 图谱构建、子图浏览、节点详情、文件元数据导图 |
-| 多智能体与扩展生态 | 把复杂任务拆给不同角色和工具 | SubAgents、Skills、MCP、Tools、Agent 配置 |
-| 沙盒工作区与文件产物 | 把对话结果变成可继续使用的文件 | 隔离文件系统、全部对话产物、在线预览、下载 |
-| 团队治理与运行管理 | 在多人环境中管理能力、权限和运行状态 | 多租户、用户与部门权限、扁平化模型列表、上下文自动压缩、Dashboard |
+| 模块                         | 解决的问题                           | 代表能力                                                          |
+| ---------------------------- | ------------------------------------ | ----------------------------------------------------------------- |
+| MetaWorkSpace 科研元工作空间 | 把实验、数据与课题连接到同一上下文   | 科研空间树、课题全景、`@` 引用、批量引用、原件预览、常驻 Agent    |
+| 统一智能体工作台             | 在一个界面完成提问、执行与交付       | 多轮对话、知识库检索、任务状态、人工审批                          |
+| 接入 Plane 的智能体清单      | 让 Plane 发现并调用合适的智能体      | 清单声明入口与任务角色、`@` 切换、定时运行、只读工具装配          |
+| 知识库与 RAG                 | 为回答提供检索内容                   | 多格式入库、Embedding/Rerank、检索测试、RAG 评估                  |
+| 知识图谱与知识导图           | 发现实体关系并浏览知识库文件结构     | 图谱构建、子图浏览、节点详情、文件元数据导图                      |
+| 多智能体与扩展生态           | 把复杂任务拆给不同角色和工具         | SubAgents、Skills、MCP、Tools、Agent 配置                         |
+| 沙盒工作区与文件产物         | 把对话结果变成可继续使用的文件       | 隔离文件系统、全部对话产物、在线预览、下载                        |
+| 团队治理与运行管理           | 在多人环境中管理能力、权限和运行状态 | 多租户、用户与部门权限、扁平化模型列表、上下文自动压缩、Dashboard |
 
 ### 01 · MetaWorkSpace：Always on Agent，连接实验与研究
 
@@ -277,12 +277,12 @@ Plane 不写死任何智能体。Synlora 的 `GET /api/agent` 为每个可见智
 
 **内置领域智能体**：顶层智能体在智能体列表直接选择对话；子智能体由主智能体经 `subagents` 配置引用（派发前主智能体先向用户收齐输入参数，输入不完整时子智能体返回缺失清单）。对应能力同时以内置技能形式提供，可挂到任意智能体；上游未配置时工具返回明确的未配置错误，不影响其他能力。
 
-| 智能体 | 形态 | 能力 | 依赖配置 |
-| --- | --- | --- | --- |
-| academic-research 学术研究助手 | 顶层智能体 | 研究→写作→评审→修订→定稿全流程方法论（ARS 技能套件） | `web_search`（可选） |
-| spec-agent 谱图解析专家 | 子智能体 | 核磁正/反向预测与库检索；NMR/IR/GPC/Raman/LC-MS 五类谱图文件解析（同步等待） | `SPEC_AGENT_BASE_URL` + AI4MS 账号（可选 `SPEC_TASK_MAX_WAIT_SECONDS`） |
-| poly-agent 高分子性能预测专家 | 子智能体 | 聚酰亚胺 Tg、氟基电解质配方、Raman 解析、竞聚率拟合、硅键评分 | `POLY_AGENT_BASE_URL` + AI4MS 账号 |
-| sciverse 科技文献检索专家 | 子智能体 | 语义检索、结构化筛选、全文分页、附件下载 | `SCIVERSE_BASE_URL` + `SCIVERSE_API_TOKEN` |
+| 智能体                         | 形态       | 能力                                                                         | 依赖配置                                                                |
+| ------------------------------ | ---------- | ---------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| academic-research 学术研究助手 | 顶层智能体 | 研究→写作→评审→修订→定稿全流程方法论（ARS 技能套件）                         | `web_search`（可选）                                                    |
+| spec-agent 谱图解析专家        | 子智能体   | 核磁正/反向预测与库检索；NMR/IR/GPC/Raman/LC-MS 五类谱图文件解析（同步等待） | `SPEC_AGENT_BASE_URL` + AI4MS 账号（可选 `SPEC_TASK_MAX_WAIT_SECONDS`） |
+| poly-agent 高分子性能预测专家  | 子智能体   | 聚酰亚胺 Tg、氟基电解质配方、Raman 解析、竞聚率拟合、硅键评分                | `POLY_AGENT_BASE_URL` + AI4MS 账号                                      |
+| sciverse 科技文献检索专家      | 子智能体   | 语义检索、结构化筛选、全文分页、附件下载                                     | `SCIVERSE_BASE_URL` + `SCIVERSE_API_TOKEN`                              |
 
 子智能体默认不全选工具或共享 Skill：通用任务不预选专用能力；网页检索和事实核查仅选择 `web_search`，调研探索同时选择 `web_search` 与 `knowledge-base`；领域专家只选择各自的 Skill。网页检索工具需要配置可用的搜索供应商。预置子智能体初始化只补齐已有配置中缺失的工具与 Skill 字段，保留管理员显式保存的选择；个人 Skill 仍按用户身份可用。
 

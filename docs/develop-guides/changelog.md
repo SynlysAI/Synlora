@@ -4,6 +4,17 @@
 
 同一版本的多次更新按功能归并。后续修复某项功能引入的问题时，直接更新原条目，避免同一问题在多个位置重复出现。当前版本的条目优先说明用户影响、操作变化和验证边界；实现细节只保留对升级、排障或贡献有帮助的部分。
 
+## v0.26.0.dev1
+
+### 专用个人周报 Bot
+
+- 模板库新增「个人周报」：只发布人工派发，默认 `save_draft`，`read` 只读，显式 `submit` 才正式提交；周期只限本周与上周。
+- Plane 的单次周报令牌只进入带 TTL 的 Redis，不进入 `origin_metadata`、事项或日志；工具面固定为上下文、准备、执行与恢复，执行强制经过工具审批。
+- 周报正文继续由 Plane 的 revision、不可变提案、正式快照和审计拥有；模型只能使用用户工作说明与本次授权材料，材料不足时提问。
+- `authorize-run` 新增可选 `weekly_report` 契约块；旧 Plane 与旧 Synlora 不受影响。本版本无数据库迁移。
+- 93 已按授权备份并部署，配合 Plane `15.4.1` 完成默认草稿与显式正式提交：正式快照 `SUBMITTED/v1`，两次真实工具审批均 `readback=verified`，同键重放不重复，授权与连接全部结算。真实链路 `34/34`、浏览器 `103/103`、控制台错误 `0`；完整证据见 Plane `docs/verification/weekly-report-bot-93-20261227/README.md`，M4 一周观察窗口仍未结束。
+- 决策见 [专用周报 Bot 接入既有周报 MCP](./decisions/implemented/2026-12-27-weekly-report-bot.md)。
+
 ## v0.25.0.dev2
 
 ### 常驻 Bot 取消后的授权结算修复
@@ -338,7 +349,6 @@ v0.7.2.beta1 包含不可逆的数据与文件布局迁移，主要影响历史�
 
 - 清理测试套件冗余：删除 5 个自证式/假绿/重复覆盖的测试文件（`test_hash_utils`、`test_skills_backend_error_handling`、`test_graph_router_list`、`test_agent_sync_e2e`、`test_viewer_filesystem_e2e`），合并约 50 个文件的重复场景与参数转发断言，抽取 eval 与 e2e 共享 helper；净减约 2,900 行测试代码，真实回归覆盖不变。
 
-
 - 完善 Agent Token 用量统计：state 同时保留近似上下文与主 Agent 模型返回的 Provider `usage_metadata`，实际用量拆分为最近调用、当前 Run 和线程累计；前端只读取 state，终态 chunk 不传递用量，worker 在 Run 终态时将父线程中 Run ID 匹配的 state 快照写入 AgentRun。支持 OpenAI priority/flex 缓存明细；L2 摘要内部调用暂未计入完整账单口径。
 - 对话输入草稿按线程保存：输入内容实时写入 localStorage（按线程 ID 区分），切换对话时保存旧线程草稿并还原新线程草稿，新建对话使用独立草稿、发送创建线程后自动清理，刷新页面后草稿仍可还原，删除对话时同步清理对应草稿。
 - Agent 侧边栏文件面板与工作区新增文件搜索：按文件名递归匹配（Agent 面板限当前对话 viewer 命名空间，工作区限个人工作区），弹窗样式与对话搜索一致，支持关键词高亮与键盘操作，命中文件可直接打开预览；侧边栏 outputs/uploads 目录为空时不再展示，workspace 目录默认展开。
@@ -396,7 +406,6 @@ v0.7.2.beta1 包含不可逆的数据与文件布局迁移，主要影响历史�
 - QA 分块重写 `_extract_pairs_by_prefix`：接收完整 markdown 文本并识别 ` ``` ` 与 `~~~` 代码围栏（同标记成对），围栏块内形似 `Q:`/`A:`/标题的行不切边界；标题行先剥 `#` 再按 Q/A 前缀判断，`# Q:`、`## 问题:` 与裸 `Q:` 走同一前缀路径，纯 `#` 标题仅作分节符、不进答案；问题出现前的孤儿 `A:`/`Answer:` 行直接忽略，不再拼入后续问答对。`.md/.markdown/.mdx/.docx` 合并分支：前缀提取优先 → 标题提取兜底 → 表格叠加；`.txt` 改为分隔符优先 + 前缀兜底。新增超长 chunk 切分（>4000 字符）：保留问题按段落/行逐级切分答案（行切分保留代码缩进），问答分隔定位紧邻答案前缀的 tab（问题本身含 tab 不被截断），问题本身超限时整条硬切。
 - embed.py 在 `encode`/`aencode` 请求前以 `logger.warning` 记录超过 4000 字符输入的 index 与长度，便于定位具体哪条 chunk 超长触发 embedding 失败；日志不输出 chunk 内容，避免知识库文本进入应用日志。
 
-
 ## v0.7.1 (2026-07-17)
 
 ### 安全
@@ -405,7 +414,6 @@ v0.7.2.beta1 包含不可逆的数据与文件布局迁移，主要影响历史�
 - 修复沙箱执行边界：每个动态 Docker 沙箱使用只与 provisioner 相连的独立网络，沙箱之间不能互访，也不再加入业务 `app-network` 或发布随机宿主机端口；provisioner 重启后会重新接入已有沙箱网络，清理时只删除自身创建且标签匹配的网络。API/worker 使用至少 32 字符的 `SANDBOX_PROVISIONER_TOKEN` 调用 provisioner，并通过认证代理访问沙箱文件与命令接口，代理在应用生命周期内复用 HTTP 连接池。生产 Compose 同时移除 PostgreSQL 和解析服务的宿主机端口，阻断沙箱对其他租户、业务数据库、对象存储和无鉴权 provisioner 的横向访问。
 - 公开头像和 Agent 图片改用同源 `/minio/public/...` 地址，由开发 Vite 和生产 Nginx 只读代理 `public` bucket；MinIO `9000` 对象 API 与 `9001` 管理控制台无需对外开放，私有 bucket 不进入前端代理。
 - Markdown 渲染兼容历史 PDF 解析结果中的 `http(s)://<host>:9000/public/...` 图片链接，在展示时转换为同源 `/minio/public/...`，无需批量重写 MinIO 中已有的 `.md` 文件或重新解析文档。
-
 
 ### 破坏性变更
 
@@ -640,8 +648,8 @@ v0.7.2.beta1 包含不可逆的数据与文件布局迁移，主要影响历史�
 
 ## v0.6.0 (2026-04-01)
 
-
 ### 新增
+
 - 重构后端代码 src -> backend/package/yuxi
 - 重构文档解析，统一文档解析体验，并新增 Parser 类
 - 新增 LITE 模式启动，启动时不加载知识库、知识图谱相关模块，可以使用 make up-lite 快捷启动
@@ -694,9 +702,7 @@ v0.7.2.beta1 包含不可逆的数据与文件布局迁移，主要影响历史�
 
 <!-- 添加到这里 -->
 
-
 ---
-
 
 ## v0.5
 
@@ -732,6 +738,7 @@ v0.7.2.beta1 包含不可逆的数据与文件布局迁移，主要影响历史�
 ## v0.4
 
 ### 新增
+
 - 新增对于上传附件的智能体中间件，详见[智能体配置文档](https://xerrors.github.io/Yuxi/agents/agents-config)
 - 新增多模态模型支持（当前仅支持图片），详见[智能体配置文档](https://xerrors.github.io/Yuxi/agents/agents-config)
 - 新建 DeepAgents 智能体（深度分析智能体），支持 todo，files 等渲染，支持文件的下载。
@@ -749,6 +756,7 @@ v0.7.2.beta1 包含不可逆的数据与文件布局迁移，主要影响历史�
 - 优化 知识库详情页面，更加简洁清晰，增强文件下载功能
 
 ### 修复
+
 - 修复 GitHub Actions 的 Ruff CI 在仓库根目录执行 `uv sync` 导致找不到 `backend/pyproject.toml` 的问题，同时统一检查路径为 `backend/package`
 - 修复重排序模型实际未生效的问题
 - 修复消息中断后消息消失的问题，并改善异常效果
@@ -766,9 +774,10 @@ v0.7.2.beta1 包含不可逆的数据与文件布局迁移，主要影响历史�
 - 移除 Chroma 的支持，当前版本标记为移除
 - 移除模型配置预设的 TogetherAI
 
-
 ## v0.3
+
 ### Added
+
 - 添加测试脚本，覆盖最常见的功能（已覆盖API）
 - 新建 tasker 模块，用来管理所有的后台任务，UI 上使用侧边栏管理。Tasker 中获取历史任务的时候，仅获取 top100 个 task。
 - 优化对文档信息的检索展示（检索结果页、详情页）
@@ -780,6 +789,7 @@ v0.7.2.beta1 包含不可逆的数据与文件布局迁移，主要影响历史�
 - LightRAG 知识库应该可以支持修改 LLM
 
 ### Fixed
+
 - 修复本地知识库的 metadata 和 向量数据库中不一致的情况。
 - v1 版本的 LangGraph 的工具渲染有问题
 - upload 接口会阻塞主进程

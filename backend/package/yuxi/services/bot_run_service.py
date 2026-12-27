@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import select
@@ -27,13 +27,13 @@ from yuxi.services.bot_config import (
 )
 from yuxi.services.bot_errors import BotError
 from yuxi.services.input_message_service import build_chat_input_message
-from yuxi.services.plane_mcp_client import store_plane_mcp_token
+from yuxi.services.plane_mcp_client import store_plane_mcp_token, store_plane_weekly_report_token
 from yuxi.services.project_service import create_implicit_project
 from yuxi.services.run_queue_service import list_run_stream_events, publish_cancel_signals
 from yuxi.services.workdir_service import resolve_conversation_workdir_binding
 from yuxi.storage.postgres.manager import pg_manager
 from yuxi.storage.postgres.models_business import Agent, AgentRun, BotInstance, BotItem, Message, User
-from yuxi.utils.datetime_utils import format_utc_datetime, utc_now_naive
+from yuxi.utils.datetime_utils import coerce_any_to_utc_datetime, format_utc_datetime, utc_now_naive
 from yuxi.utils.logging_config import logger
 from yuxi.workspace.paths import ensure_bound_user_workdir
 
@@ -88,7 +88,25 @@ def bot_plane_runtime(*, instance: BotInstance, grant: dict[str, Any] | None) ->
     plane_mcp = grant.get("plane_mcp")
     if isinstance(plane_mcp, dict):
         runtime["plane_mcp"] = plane_mcp
+    weekly_report = grant.get("weekly_report")
+    if weekly_report is not None:
+        if not isinstance(weekly_report, dict):
+            raise BotError("plane_mcp_error", "周报授权格式无效")
+        runtime["weekly_report"] = {
+            key: weekly_report.get(key)
+            for key in ("url", "grant_id", "allowed_actions", "allowed_tools", "expires_at")
+            if key in weekly_report
+        }
     return runtime
+
+
+def _weekly_report_grant_expiry(run: AgentRun) -> datetime | None:
+    """读取周报 grant 的实际到期时间，用于收敛决策窗口。"""
+    try:
+        plane = (getattr(run, "origin_metadata", None) or {}).get("plane") or {}
+        return coerce_any_to_utc_datetime((plane.get("weekly_report") or {}).get("expires_at"))
+    except (AttributeError, TypeError, ValueError):
+        return None
 
 
 async def start_bot_run(
@@ -129,6 +147,12 @@ async def start_bot_run(
     user = await db.scalar(select(User).where(User.uid == str(run_uid), User.is_deleted == 0))
     if user is None:
         raise BotError("bot_instance_invalid", "运行身份不存在或已停用")
+    weekly_report = (grant or {}).get("weekly_report")
+    if weekly_report is not None and not isinstance(weekly_report, dict):
+        raise BotError("plane_mcp_error", "周报授权格式无效")
+    weekly_token = str(weekly_report.get("token") or "") if isinstance(weekly_report, dict) else ""
+    if isinstance(weekly_report, dict) and not weekly_token:
+        raise BotError("plane_mcp_error", "周报 MCP 凭证缺失")
     thread_id = str(uuid.uuid4())
     project = await create_implicit_project(uid=str(user.uid), db=db, idempotency_key=f"bot:{item.id}")
     conversation = await ConversationRepository(db).add_conversation(
@@ -158,6 +182,8 @@ async def start_bot_run(
     backend = get_agent_backend(agent.backend_id)
     # 无值守运行固定完全信任（只读装配下没有可审批的写工具）。
     requested_mode = "always_trust" if kind in UNATTENDED_RUN_KINDS else approval_mode
+    if weekly_report is not None:
+        requested_mode = "default"
     model_spec, tool_approval_mode = await agent_run_service.resolve_agent_run_config(
         None,
         requested_mode,
@@ -217,6 +243,8 @@ async def start_bot_run(
         mcp_token = str(grant.get("mcp_token") or "")
         if mcp_token:
             await store_plane_mcp_token(thread_id, mcp_token)
+        if weekly_token:
+            await store_plane_weekly_report_token(thread_id, weekly_token)
     return run, created
 
 
@@ -290,10 +318,12 @@ async def cancel_bot_run(db: AsyncSession, *, item: BotItem, run_uid: str) -> bo
     return True
 
 
-def build_decision_from_interrupt(chunk: dict[str, Any], *, run_id: str) -> dict[str, Any] | None:
+def build_decision_from_interrupt(
+    chunk: dict[str, Any], *, run_id: str, expires_at: datetime | None = None
+) -> dict[str, Any] | None:
     """把运行中断块转换为协议里的决策对象。"""
     now = utc_now_naive()
-    expires_at = now + timedelta(hours=DECISION_TTL_HOURS)
+    default_expiry = now + timedelta(hours=DECISION_TTL_HOURS)
     status = str(chunk.get("status") or "")
     approval = chunk.get("approval") if isinstance(chunk.get("approval"), dict) else {}
     requests = approval.get("action_requests") or []
@@ -316,6 +346,8 @@ def build_decision_from_interrupt(chunk: dict[str, Any], *, run_id: str) -> dict
             )
         if not normalized_requests:
             return None
+        if any(request["name"] == "execute_weekly_report_operation" for request in normalized_requests):
+            default_expiry = now + timedelta(hours=1)
         action_count = len(normalized_requests)
         first = normalized_requests[0]
         if action_count == 1:
@@ -331,7 +363,9 @@ def build_decision_from_interrupt(chunk: dict[str, Any], *, run_id: str) -> dict
             "kind": "approval",
             "run_id": run_id,
             "created_at": format_utc_datetime(now),
-            "expires_at": format_utc_datetime(expires_at),
+            "expires_at": format_utc_datetime(
+                min(default_expiry, expires_at.replace(tzinfo=None)) if expires_at is not None else default_expiry
+            ),
             "tool": {"name": tool_name, "args_preview": args_preview, "resource": first["resource"][:500]},
             "action_request_count": action_count,
         }
@@ -367,7 +401,9 @@ def build_decision_from_interrupt(chunk: dict[str, Any], *, run_id: str) -> dict
                 "kind": "question",
                 "run_id": run_id,
                 "created_at": format_utc_datetime(now),
-                "expires_at": format_utc_datetime(expires_at),
+                "expires_at": format_utc_datetime(
+                    min(default_expiry, expires_at.replace(tzinfo=None)) if expires_at is not None else default_expiry
+                ),
                 "questions": normalized,
             }
     return None
@@ -389,6 +425,24 @@ def extract_result_envelope(text: str) -> dict[str, Any] | None:
     if not isinstance(payload, dict) or payload.get("schema") != RESULT_ENVELOPE_SCHEMA:
         return None
     return payload
+
+
+def valid_weekly_report_envelope(envelope: dict[str, Any] | None, *, item: BotItem) -> bool:
+    """校验专用周报 Bot 的最终信封，避免缺报告仍收敛为完成。"""
+    if not isinstance(envelope, dict):
+        return False
+    report = envelope.get("report")
+    return (
+        set(envelope) == {"schema", "task", "run_id", "summary", "report"}
+        and envelope.get("task") == "research.weekly_report"
+        and envelope.get("run_id") == f"bot:{item.id}"
+        and isinstance(envelope.get("summary"), str)
+        and bool(envelope["summary"].strip())
+        and isinstance(report, dict)
+        and set(report) == {"markdown"}
+        and isinstance(report.get("markdown"), str)
+        and bool(report["markdown"].strip())
+    )
 
 
 def envelope_evidence_refs(envelope: dict[str, Any]) -> list[str]:
@@ -419,6 +473,7 @@ async def project_bot_run(db: AsyncSession, *, item: BotItem) -> None:
     """
     if not item.run_id or item.status == "CLOSED":
         return
+    instance = await BotRepository(db).get_instance(str(item.instance_id))
     run = await AgentRunRepository(db).get_run(item.run_id)
     if run is None:
         return
@@ -427,7 +482,10 @@ async def project_bot_run(db: AsyncSession, *, item: BotItem) -> None:
     if run.status == "interrupted":
         if item.status == "NEEDS_YOU":
             return
-        decision = await _decision_from_stream(run_id=str(run.id))
+        decision = await _decision_from_stream(
+            run_id=str(run.id),
+            expires_at=_weekly_report_grant_expiry(run),
+        )
         if decision is None:
             # worker 先提交 interrupted，再写入中断事件流；轮询投影可能落在两步之间。
             # 给事件落盘留出短暂窗口，避免把仍可恢复的决策误判为不可恢复。
@@ -460,6 +518,20 @@ async def project_bot_run(db: AsyncSession, *, item: BotItem) -> None:
         if run.status == "completed":
             text = await _load_output_text(db, run)
             envelope = extract_result_envelope(text)
+            roles = (instance.manifest_snapshot or {}).get("capabilities", {}).get("roles") or []
+            if "research.weekly_report" in roles:
+                if not valid_weekly_report_envelope(envelope, item=item):
+                    await service.fail_item(
+                        db,
+                        item=item,
+                        run=run,
+                        error_code="bot_result_invalid",
+                        error_message="周报结果信封无效",
+                        source_key=f"run:{run.id}:result",
+                    )
+                    await enqueue_settle(db, item=item, run=run, status="failed")
+                    await db.commit()
+                    return
             await service.complete_item(
                 db,
                 item=item,
@@ -529,7 +601,7 @@ async def project_progress(db: AsyncSession, *, item: BotItem) -> None:
     await db.commit()
 
 
-async def _decision_from_stream(*, run_id: str) -> dict[str, Any] | None:
+async def _decision_from_stream(*, run_id: str, expires_at: datetime | None = None) -> dict[str, Any] | None:
     """从运行事件流里恢复中断负载（钩子失败或投影延迟时的兜底）。"""
     try:
         envelopes = await list_run_stream_events(run_id, after_seq="0-0", limit=200)
@@ -540,7 +612,7 @@ async def _decision_from_stream(*, run_id: str) -> dict[str, Any] | None:
             continue
         inner = (row.get("payload") or {}).get("payload") or {}
         chunk = inner.get("chunk") if isinstance(inner.get("chunk"), dict) else {}
-        decision = build_decision_from_interrupt(chunk, run_id=run_id)
+        decision = build_decision_from_interrupt(chunk, run_id=run_id, expires_at=expires_at)
         if decision is not None:
             return decision
     return None
@@ -576,7 +648,12 @@ async def notify_bot_run_interrupt(*, run_id: str, chunk: dict[str, Any]) -> Non
             item = await db.scalar(select(BotItem).where(BotItem.run_id == str(run_id)))
             if item is None or item.status == "CLOSED":
                 return
-            decision = build_decision_from_interrupt(chunk, run_id=str(run_id))
+            run = await AgentRunRepository(db).get_run(str(run_id))
+            decision = build_decision_from_interrupt(
+                chunk,
+                run_id=str(run_id),
+                expires_at=_weekly_report_grant_expiry(run) if run is not None else None,
+            )
             service = _bot_service()
             await service.mark_item_needs_you(
                 db,

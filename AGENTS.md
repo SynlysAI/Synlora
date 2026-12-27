@@ -30,6 +30,7 @@ Yuxi 是基于 LangGraph、FastAPI、Vue 和多种持久化服务构建的知识
 8. 常驻 Bot 的声明回填只补缺失字段并保留原值；旧计划迁移按单项幂等映射，回滚只暂停实例、停用自动化，不删除源计划、映射或历史。`config_json.market` 不参与运行，旧市场接口固定返回 410。
 9. 常驻 Bot 事项的 `done_means` 在创建时写入、`close_note` 在关闭时写入，随 `item.created` / `item.closed` 事件投影到 Plane；两者都是可选字段，旧消费端可忽略。
 10. 常驻 Bot 运行创建失败时事项按 `failed` 收敛并随响应返回，带 `start_failed: true` 与稳定 `error_code`；已关闭事项的新关闭请求返回 `bot_item_already_closed`，同 `request_id` 重放返回原事项。
+11. 专用周报 Bot 只发布人工派发，默认 `save_draft`，显式 `submit` 才正式提交；周报 MCP 令牌只进入带 TTL 的 Redis，不进入 `origin_metadata`、事项、事件或日志。`execute_weekly_report_operation` 必须进入工具审批，无值守运行不得获得周报授权。
 
 ## 不能破坏的系统事实
 
@@ -62,13 +63,13 @@ docker compose exec api uv run --group test pytest test/unit -m "not slow"
 
 改动面按下表选择最低证据，并按升级条件扩大；不要用低层级结果替代高风险语义。
 
-| 改动面 | 最低证据 | 何时升级 |
-|---|---|---|
-| 纯 Python / JS 逻辑 | 相关 unit，断言业务结果 | 触及数据库、缓存或文件副作用时补 integration |
-| API / 权限 / 持久化 | 真实 HTTP integration | 跨 worker、队列或用户主链路时补 E2E |
-| Run / FIFO / SSE / 沙盒 / 恢复 | E2E，验证最终状态与产物 | 依赖外部可选服务时记录环境与未验证范围 |
-| 前端交互 | lint + unit（[web/AGENTS.md](web/AGENTS.md)） | 行为关键时补 build 与真实页面验证 |
-| 文档与导航 | 相对链接检查 + docs build | 公开行为变化时与代码验证一起执行 |
+| 改动面                         | 最低证据                                      | 何时升级                                     |
+| ------------------------------ | --------------------------------------------- | -------------------------------------------- |
+| 纯 Python / JS 逻辑            | 相关 unit，断言业务结果                       | 触及数据库、缓存或文件副作用时补 integration |
+| API / 权限 / 持久化            | 真实 HTTP integration                         | 跨 worker、队列或用户主链路时补 E2E          |
+| Run / FIFO / SSE / 沙盒 / 恢复 | E2E，验证最终状态与产物                       | 依赖外部可选服务时记录环境与未验证范围       |
+| 前端交互                       | lint + unit（[web/AGENTS.md](web/AGENTS.md)） | 行为关键时补 build 与真实页面验证            |
+| 文档与导航                     | 相对链接检查 + docs build                     | 公开行为变化时与代码验证一起执行             |
 
 完整命令由 [测试规范](docs/develop-guides/testing-guidelines.md) 维护。
 

@@ -198,6 +198,8 @@ def test_approval_middleware_includes_plane_write_tools(monkeypatch):
     assert "plane_prepare_file_upload" in middleware.interrupt_on
     assert "plane_upload_markdown" in middleware.interrupt_on
     assert "present_artifacts" in middleware.interrupt_on
+    assert "execute_weekly_report_operation" in middleware.interrupt_on
+    assert "prepare_weekly_report_operation" not in middleware.interrupt_on
     assert middleware.interrupt_on["plane_prepare_file_upload"] == {
         "allowed_decisions": tool_approval._ALLOWED_DECISIONS
     }
@@ -302,6 +304,57 @@ async def test_build_tools_keeps_uuid_constraint_hint(monkeypatch):
 async def test_build_tools_empty_without_token(monkeypatch):
     monkeypatch.setattr(client_mod, "load_plane_mcp_token", lambda _t: _async(""))
     assert await client_mod.build_plane_runtime_tools("t1", {"url": "x"}) == []
+
+
+@pytest.mark.asyncio
+async def test_weekly_report_tools_use_dedicated_header_and_allowlist(monkeypatch):
+    tool_defs = [
+        {"name": "get_weekly_report_context", "description": "读取周报上下文", "inputSchema": {}},
+        {"name": "prepare_weekly_report_operation", "description": "准备周报提案", "inputSchema": {}},
+        {"name": "execute_weekly_report_operation", "description": "执行周报提案", "inputSchema": {}},
+        {"name": "get_weekly_report_operation", "description": "恢复周报操作", "inputSchema": {}},
+        {"name": "prepare_weekly_report_attachment", "description": "不应装配", "inputSchema": {}},
+    ]
+    captured = {}
+
+    class FakeClient:
+        def __init__(self, url, token, timeout=30.0, token_header="Authorization"):
+            captured.update(url=url, token=token, token_header=token_header)
+
+        async def list_tools(self):
+            return tool_defs
+
+    monkeypatch.setattr(client_mod, "load_plane_weekly_report_token", lambda _t: _async("pwr_secret"))
+    monkeypatch.setattr(client_mod, "PlaneUnifiedMcpClient", FakeClient)
+    config = {
+        "url": "https://plane.test/weekly-report-agent/mcp/",
+        "allowed_tools": [tool["name"] for tool in tool_defs[:4]],
+    }
+
+    tools = await client_mod.build_plane_weekly_report_tools("thread-weekly", config)
+
+    assert captured["token"] == "pwr_secret"
+    assert captured["token_header"] == "X-Weekly-Report-Token"
+    assert [tool.name for tool in tools] == config["allowed_tools"]
+    assert [tool.metadata["requires_approval"] for tool in tools] == [False, False, True, False]
+
+
+@pytest.mark.asyncio
+async def test_weekly_report_tools_fail_closed_without_token(monkeypatch):
+    monkeypatch.setattr(client_mod, "load_plane_weekly_report_token", lambda _t: _async(""))
+    with pytest.raises(client_mod.PlaneMcpError, match="周报 MCP 凭证缺失"):
+        await client_mod.build_plane_weekly_report_tools(
+            "thread-weekly", {"url": "https://plane.test/weekly-report-agent/mcp/"}
+        )
+
+
+@pytest.mark.asyncio
+async def test_weekly_report_tools_reject_invalid_url(monkeypatch):
+    monkeypatch.setattr(client_mod, "load_plane_weekly_report_token", lambda _t: _async("pwr_secret"))
+    with pytest.raises(client_mod.PlaneMcpError, match="地址无效"):
+        await client_mod.build_plane_weekly_report_tools(
+            "thread-weekly", {"url": "file:///tmp/weekly-report-agent/mcp/"}
+        )
 
 
 @pytest.mark.asyncio

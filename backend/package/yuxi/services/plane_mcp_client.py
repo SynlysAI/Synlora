@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 from langchain_core.tools import StructuredTool
@@ -22,6 +23,14 @@ from yuxi.utils.logging_config import logger
 MCP_PROTOCOL_VERSION = "2025-03-26"
 CALL_TIMEOUT_SECONDS = 120.0
 TOKEN_TTL_SECONDS = 90 * 60
+PLANE_WEEKLY_REPORT_TOKEN_HEADER = "X-Weekly-Report-Token"
+WEEKLY_REPORT_BOT_TOOL_NAMES = (
+    "get_weekly_report_context",
+    "prepare_weekly_report_operation",
+    "execute_weekly_report_operation",
+    "get_weekly_report_operation",
+)
+PLANE_WEEKLY_REPORT_EXECUTE_TOOL = "execute_weekly_report_operation"
 # 只读工具名前缀：与老平台 Permission.ALLOW 集合对齐。
 PLANE_READ_ONLY_PREFIXES = (
     "plane_list_",
@@ -71,12 +80,24 @@ def _token_key(thread_id: str) -> str:
     return f"plane:mcp:{thread_id}"
 
 
+def _weekly_report_token_key(thread_id: str) -> str:
+    return f"plane:weekly-report:{thread_id}"
+
+
 async def store_plane_mcp_token(thread_id: str, token: str) -> None:
     """缓存会话级 MCP 短期凭证（TTL 覆盖 Plane 侧 60 分钟有效期）。"""
     if not token:
         return
     redis = await get_redis_client()
     await redis.set(_token_key(thread_id), token, ex=TOKEN_TTL_SECONDS)
+
+
+async def store_plane_weekly_report_token(thread_id: str, token: str) -> None:
+    """缓存单次 Bot 运行的周报令牌；只写 Redis，不进入运行或事项持久化。"""
+    if not token:
+        return
+    redis = await get_redis_client()
+    await redis.set(_weekly_report_token_key(thread_id), token, ex=TOKEN_TTL_SECONDS)
 
 
 async def load_plane_mcp_token(thread_id: str) -> str:
@@ -88,23 +109,42 @@ async def load_plane_mcp_token(thread_id: str) -> str:
     return raw.decode() if isinstance(raw, bytes) else str(raw)
 
 
+async def load_plane_weekly_report_token(thread_id: str) -> str:
+    """读取当前运行的短期周报令牌；无或过期时返回空串。"""
+    redis = await get_redis_client()
+    raw = await redis.get(_weekly_report_token_key(thread_id))
+    if raw is None:
+        return ""
+    return raw.decode() if isinstance(raw, bytes) else str(raw)
+
+
 class PlaneUnifiedMcpClient:
     """Plane `/api/mcp/` 无状态 JSON-RPC 客户端。"""
 
-    def __init__(self, url: str, token: str, timeout: float = 30.0, *, context_hash: str = ""):
+    def __init__(
+        self,
+        url: str,
+        token: str,
+        timeout: float = 30.0,
+        *,
+        context_hash: str = "",
+        token_header: str = "Authorization",
+    ):
         self.url = url
         self.token = token
         self.timeout = timeout
         self.context_hash = context_hash
+        self.token_header = token_header
         self._request_id = 0
 
     def _post(self, method: str, params: dict[str, Any] | None = None) -> httpx.Request:
         self._request_id += 1
-        auth = (
-            {"X-Research-Context-Token": self.token, "X-Research-Context-Hash": self.context_hash}
-            if self.context_hash
-            else {"Authorization": f"Bearer {self.token}"}
-        )
+        if self.context_hash:
+            auth = {"X-Research-Context-Token": self.token, "X-Research-Context-Hash": self.context_hash}
+        elif self.token_header == "Authorization":
+            auth = {"Authorization": f"Bearer {self.token}"}
+        else:
+            auth = {self.token_header: self.token}
         return httpx.Request(
             "POST",
             self.url,
@@ -355,10 +395,53 @@ async def build_plane_runtime_tools(
     return tools
 
 
-def _make_tool(client: PlaneUnifiedMcpClient, tool_def: dict[str, Any], *, strict: bool = False) -> StructuredTool:
+async def build_plane_weekly_report_tools(thread_id: str, weekly_report: dict[str, Any]) -> list[StructuredTool]:
+    """按单次周报授权装配固定工具面；缺令牌或目录不完整时失败关闭。"""
+    token = await load_plane_weekly_report_token(thread_id)
+    if not token:
+        raise PlaneMcpError("周报 MCP 凭证缺失")
+    if token != token.strip() or not token.isascii() or "\n" in token or "\r" in token:
+        raise PlaneMcpError("周报 MCP 凭证格式无效")
+    url = str(weekly_report.get("url") or "")
+    parsed = urlsplit(url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise PlaneMcpError("周报 MCP 地址无效")
+    allowed = [
+        str(name) for name in weekly_report.get("allowed_tools") or [] if str(name) in WEEKLY_REPORT_BOT_TOOL_NAMES
+    ]
+    if not allowed or len(allowed) != len(set(allowed)):
+        raise PlaneMcpError("周报 MCP 工具授权不完整")
+    client = PlaneUnifiedMcpClient(
+        url=url,
+        token=token,
+        timeout=CALL_TIMEOUT_SECONDS,
+        token_header=PLANE_WEEKLY_REPORT_TOKEN_HEADER,
+    )
+    tool_defs = await client.list_tools()
+    by_name = {str(tool_def.get("name") or ""): tool_def for tool_def in tool_defs}
+    if not set(allowed) <= set(by_name):
+        raise PlaneMcpError("周报 MCP 未提供全部授权工具")
+    return [
+        _make_tool(
+            client,
+            by_name[name],
+            strict=True,
+            requires_approval=name == PLANE_WEEKLY_REPORT_EXECUTE_TOOL,
+        )
+        for name in allowed
+    ]
+
+
+def _make_tool(
+    client: PlaneUnifiedMcpClient,
+    tool_def: dict[str, Any],
+    *,
+    strict: bool = False,
+    requires_approval: bool | None = None,
+) -> StructuredTool:
     name = str(tool_def.get("name") or "")
     description = str(tool_def.get("description") or "")[:1000]
-    needs_approval = _requires_approval(name)
+    needs_approval = _requires_approval(name) if requires_approval is None else requires_approval
     if needs_approval:
         description = f"{description} 该工具会写入 Plane，执行前需要用户确认。"
     elif name == DATA_PROPOSAL_TOOL:

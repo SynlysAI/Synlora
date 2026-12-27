@@ -78,10 +78,14 @@ async def _build_middlewares(context, backend, *, bot_run: bool = False):
             TokenUsageMiddleware(),
         ]
     )
+    approval_mode = normalize_tool_approval_mode(getattr(context, "tool_approval_mode", "default"))
+    plane_runtime = getattr(context, "plane_runtime", None) or {}
+    if plane_runtime.get("weekly_report"):
+        approval_mode = "default"
     approval_middleware = create_tool_approval_middleware(
-        normalize_tool_approval_mode(getattr(context, "tool_approval_mode", "default")),
+        approval_mode,
         current_project_path=runtime_workdir_path(context.workdir_relative_path),
-        plane_bound=bool((getattr(context, "plane_runtime", None) or {}).get("plane_mcp")),
+        plane_bound=bool(plane_runtime.get("plane_mcp") or plane_runtime.get("weekly_report")),
     )
     if approval_middleware:
         middlewares.append(approval_middleware)
@@ -133,6 +137,14 @@ class ChatbotAgent(BaseAgent):
             await sync_agent_context_skills(context)
             backend = create_agent_composite_backend(context)
             tools = await resolve_configured_runtime_tools(context)
+            weekly_report = plane_runtime.get("weekly_report") if isinstance(plane_runtime, dict) else None
+            if isinstance(weekly_report, dict):
+                from yuxi.services.plane_mcp_client import build_plane_weekly_report_tools
+
+                weekly_tools = await build_plane_weekly_report_tools(context.thread_id, weekly_report)
+                if {tool.name for tool in weekly_tools} & {tool.name for tool in tools}:
+                    raise ValueError("周报 MCP 工具名与已配置工具冲突")
+                tools = [*tools, *weekly_tools]
             middlewares = await _build_middlewares(context, backend, bot_run=True)
         else:
             await sync_agent_context_skills(context)
