@@ -156,6 +156,8 @@ def test_item_serialization_matches_contract():
             )
         ),
     )
+
+
     _validate(
         "bot-item.v1",
         bot_service.serialize_item(
@@ -201,6 +203,24 @@ def test_item_serialization_matches_contract():
             )
         ),
     )
+
+
+def test_item_serialization_matches_contract_with_start_failure():
+    """起跑失败的事项带 start_failed 与稳定错误码，仍符合 bot-item.v1。"""
+    payload = bot_service.serialize_item(
+        _item(
+            status="CLOSED",
+            run_id=None,
+            thread_id=None,
+            run_status=None,
+            closed_reason="failed",
+            closed_at=utc_now_naive(),
+            start_error_code="chat_model_not_found",
+        )
+    )
+    assert payload["start_failed"] is True
+    assert payload["error_code"] == "chat_model_not_found"
+    _validate("bot-item.v1", payload)
 
 
 def test_event_and_automation_serialization_match_contract():

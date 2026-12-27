@@ -1,6 +1,6 @@
 # 常驻 Bot M5 迁移与观测
 
-本页用于 Synlora `0.24.0.dev2` 的声明回填、旧计划导入、市场退场和观测操作。执行前先备份 PostgreSQL、`.env`、Compose 与 Git 状态，并用 `pg_restore --list` 验证 dump 可读。
+本页用于 Synlora `0.25.0.dev1` 的声明回填、旧计划导入、市场退场和观测操作。执行前先备份 PostgreSQL、`.env`、Compose 与 Git 状态，并用 `pg_restore --list` 验证 dump 可读。
 
 ## 声明回填
 
@@ -25,6 +25,10 @@ Plane 调用 `POST /api/v1/bots/import-plans`。每个计划带稳定 `plan_id`�
 - 回滚调用 `POST /api/v1/bots/import-plans/rollback`，只把实例置为 `PAUSED`、自动化停用并标 `ROLLED_BACK`，不删除源计划、映射、自动化、事项或运行。再次导入复用原记录恢复。
 - 回滚同步 `PAUSED` 绑定失败进入既有 outbox 重试；即使重试耗尽也保持暂停态，不把原实例改成 `INVALID`，因此恢复 apply 始终复用同一实例。
 
+## 起跑失败与重复关闭
+
+运行创建失败时，派发、接受建议、重跑与自动化 `run-now` 返回 `201` 与 `CLOSED/failed` 事项，并在响应与事项读取上带 `start_failed: true` 与稳定 `error_code`；同一 `request_id` 重放返回同一事项。模型错误保留上游 code（如 `chat_model_not_found`），未知内部错误使用 `bot_run_start_failed`。对已关闭事项发起新的关闭请求返回 `409 bot_item_already_closed`，首次 `close_note` 不被覆盖；同一 `request_id` 的重放仍返回原事项。
+
 ## 观测与告警
 
 平台管理员可读取 `GET /api/bots/observability`，服务端可用 GET `/api/v1/bots/observability`。报告包含事项状态、运行失败率、决策响应时长、`PENDING_BINDING`、人工派发抽检和按实例、来源及是否无值守分类的模型用量。
@@ -44,7 +48,7 @@ Plane 调用 `POST /api/v1/bots/import-plans`。每个计划带稳定 `plan_id`�
 
 ## 数据库与回滚
 
-business schema 从 v17 升到 v19：v18 新增计划导入请求/映射、人工抽检与告警状态表，v19 为 `bot_items` 补 `done_means` 与 `close_note`。迁移重复执行幂等；旧表、旧计划和历史不删除。数据库回滚按发布前备份恢复，再回到上一发布安装包；不能用删除映射或关闭告警来替代回滚。
+business schema 从 v17 升到 v20：v18 新增计划导入请求/映射、人工抽检与告警状态表，v19 为 `bot_items` 补 `done_means` 与 `close_note`，v20 补 `start_error_code`。迁移重复执行幂等；旧表、旧计划和历史不删除。数据库回滚按发布前备份恢复，再回到上一发布安装包；不能用删除映射或关闭告警来替代回滚。
 
 Plane 的 `bot_observability_report` 与工作区观测接口默认读取 `/api/v1/bots/observability`，和 Plane 本地授权、投递、grant 指标组成统一只读视图；`--no-synlora` 只看 Plane 本地段。
 

@@ -749,6 +749,48 @@ async def test_automation_schedule_claim_skip_and_run_now(env):
 
 
 @pytest.mark.asyncio
+async def test_run_automation_now_returns_failed_item_when_start_fails(env, monkeypatch):
+    """自动化立即运行起跑失败：返回失败事项，自动化记录稳定错误码。"""
+    async with env.factory() as db:
+        instance = await _create_instance(db, env)
+        user = await _user(db, env)
+        automation = await bot_service.create_automation(
+            db,
+            user=user,
+            instance=instance,
+            payload={
+                "request_id": f"auto-fail-{uuid.uuid4().hex[:16]}",
+                "kind": "SCHEDULE",
+                "schedule": {"every": "daily", "at": "08:00", "timezone": "Asia/Shanghai"},
+                "params": {"lookback_days": 3},
+                "enabled": True,
+            },
+        )
+
+        async def _failing_start(*args, **kwargs):
+            from fastapi import HTTPException
+
+            raise HTTPException(
+                status_code=422,
+                detail={"code": "chat_model_not_found", "message": "未找到可用聊天模型"},
+            )
+
+        monkeypatch.setattr(bot_run_service, "start_bot_run", _failing_start)
+        item = await bot_service.run_automation_now(
+            db,
+            user=user,
+            instance=instance,
+            automation=automation,
+            request_id=f"now-fail-{uuid.uuid4().hex[:16]}",
+        )
+        assert item.status == "CLOSED"
+        assert item.start_error_code == "chat_model_not_found"
+        await db.refresh(automation)
+        assert automation.last_status == "chat_model_not_found"
+        assert automation.last_item_id == str(item.id)
+
+
+@pytest.mark.asyncio
 async def test_memory_is_instance_scoped_and_owner_only(env):
     async with env.factory() as db:
         instance = await _create_instance(db, env)
@@ -1015,11 +1057,12 @@ async def test_event_dedup_window_and_memory_isolation(env):
 
 
 @pytest.mark.asyncio
-async def test_run_creation_failure_closes_item(env, monkeypatch):
-    """模型或会话创建失败：事项立即关闭为失败，不停在计划中悬挂。"""
+async def test_run_creation_failure_returns_failed_item(env, monkeypatch):
+    """模型或会话创建失败：派发返回已关闭的失败事项，不停在计划中悬挂。"""
     async with env.factory() as db:
         instance = await _create_instance(db, env)
         user = await _user(db, env)
+        request_id = f"dispatch-failed-{uuid.uuid4().hex[:16]}"
 
         async def _failing_start(*args, **kwargs):
             from fastapi import HTTPException
@@ -1027,22 +1070,65 @@ async def test_run_creation_failure_closes_item(env, monkeypatch):
             raise HTTPException(status_code=422, detail="未找到可用聊天模型")
 
         monkeypatch.setattr(bot_run_service, "start_bot_run", _failing_start)
-        with pytest.raises(BotError) as excinfo:
-            await bot_service.dispatch(
-                db,
-                user=user,
-                instance=instance,
-                intent="会失败的派发",
-                request_id=f"dispatch-{uuid.uuid4().hex[:16]}",
-            )
-        assert excinfo.value.code == "bot_invalid_request"
+        item = await bot_service.dispatch(
+            db,
+            user=user,
+            instance=instance,
+            intent="会失败的派发",
+            request_id=request_id,
+        )
+        assert item.status == "CLOSED"
+        assert item.closed_reason == "failed"
+        assert item.run_id is None
+        assert item.start_error_code == "bot_invalid_request"
+        assert "未找到可用聊天模型" in (item.summary or "")
+        payload = bot_service.serialize_item(item)
+        assert payload["start_failed"] is True
+        assert payload["error_code"] == "bot_invalid_request"
 
         items = await BotRepository(db).list_items(instance_ids=[str(instance.id)])
         assert len(items) == 1
-        assert items[0].status == "CLOSED"
-        assert items[0].closed_reason == "failed"
-        assert items[0].run_id is None
-        assert "未找到可用聊天模型" in (items[0].summary or "")
+        assert str(items[0].id) == str(item.id)
+
+        replay = await bot_service.dispatch(
+            db,
+            user=user,
+            instance=instance,
+            intent="会失败的派发",
+            request_id=request_id,
+        )
+        assert str(replay.id) == str(item.id)
+        assert replay.start_error_code == "bot_invalid_request"
+
+
+@pytest.mark.asyncio
+async def test_run_creation_failure_preserves_model_error_code(env, monkeypatch):
+    """模型错误带稳定 code 时原样透出，不再拍扁成 bot_invalid_request。"""
+    async with env.factory() as db:
+        instance = await _create_instance(db, env)
+        user = await _user(db, env)
+
+        async def _failing_start(*args, **kwargs):
+            from fastapi import HTTPException
+
+            raise HTTPException(
+                status_code=422,
+                detail={"code": "chat_model_not_found", "message": "未找到可用聊天模型: 'missing/model'"},
+            )
+
+        monkeypatch.setattr(bot_run_service, "start_bot_run", _failing_start)
+        item = await bot_service.dispatch(
+            db,
+            user=user,
+            instance=instance,
+            intent="模型缺失的派发",
+            request_id=f"dispatch-model-{uuid.uuid4().hex[:16]}",
+        )
+        assert item.start_error_code == "chat_model_not_found"
+        assert item.status == "CLOSED"
+        payload = bot_service.serialize_item(item)
+        assert payload["start_failed"] is True
+        assert payload["error_code"] == "chat_model_not_found"
 
 
 @pytest.mark.asyncio
@@ -1084,6 +1170,67 @@ async def test_item_done_means_and_close_note_are_persisted_and_projected(env):
         payload = bot_service.serialize_item(closed)
         assert payload["done_means"] == "输出一份可核对的巡检摘要"
         assert payload["close_note"] == "本周无新增事件，人工取消"
+
+
+@pytest.mark.asyncio
+async def test_close_item_rejects_duplicate_close_and_keeps_first_note(env):
+    """重复关闭：同一 request_id 重放返回原事项，新请求返回 409 且不覆盖关闭说明。"""
+    async with env.factory() as db:
+        instance = await _create_instance(db, env)
+        user = await _user(db, env)
+        item = await bot_service.create_item(
+            db,
+            instance=instance,
+            source="DISPATCH",
+            title="重复关闭的事项",
+            intent="核对重复关闭",
+            requester={"kind": "user", "uid": env.uid, "plane_user_id": None, "label": env.uid},
+            request_id=f"dup-close-{uuid.uuid4().hex[:16]}",
+        )
+        await db.commit()
+
+        first = await bot_service.close_item_action(
+            db,
+            user=user,
+            item=item,
+            request_id="close-first",
+            reason="cancelled",
+            close_note="第一次说明",
+        )
+        assert first.close_note == "第一次说明"
+
+        replay = await bot_service.close_item_action(
+            db,
+            user=user,
+            item=item,
+            request_id="close-first",
+            reason="cancelled",
+            close_note="第一次说明",
+        )
+        assert replay.close_note == "第一次说明"
+
+        with pytest.raises(BotError) as excinfo:
+            await bot_service.close_item_action(
+                db,
+                user=user,
+                item=item,
+                request_id="close-second",
+                reason="cancelled",
+                close_note="第二次说明",
+            )
+        assert excinfo.value.code == "bot_item_already_closed"
+        assert excinfo.value.status_code == 409
+        assert item.close_note == "第一次说明"
+
+        with pytest.raises(BotError) as conflict:
+            await bot_service.close_item_action(
+                db,
+                user=user,
+                item=item,
+                request_id="close-first",
+                reason="dismissed",
+            )
+        assert conflict.value.code == "bot_request_conflict"
 
 
 @pytest.mark.asyncio

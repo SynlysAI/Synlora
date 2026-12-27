@@ -29,6 +29,7 @@ Yuxi 是基于 LangGraph、FastAPI、Vue 和多种持久化服务构建的知识
 7. 只修改验收标准需要的范围；不顺手重构、格式化或添加想象中的配置、兼容层和扩展点。
 8. 常驻 Bot 的声明回填只补缺失字段并保留原值；旧计划迁移按单项幂等映射，回滚只暂停实例、停用自动化，不删除源计划、映射或历史。`config_json.market` 不参与运行，旧市场接口固定返回 410。
 9. 常驻 Bot 事项的 `done_means` 在创建时写入、`close_note` 在关闭时写入，随 `item.created` / `item.closed` 事件投影到 Plane；两者都是可选字段，旧消费端可忽略。
+10. 常驻 Bot 运行创建失败时事项按 `failed` 收敛并随响应返回，带 `start_failed: true` 与稳定 `error_code`；已关闭事项的新关闭请求返回 `bot_item_already_closed`，同 `request_id` 重放返回原事项。
 
 ## 不能破坏的系统事实
 

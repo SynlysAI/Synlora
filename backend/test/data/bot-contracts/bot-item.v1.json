@@ -71,12 +71,25 @@
       "type": ["string", "null"],
       "maxLength": 2000,
       "description": "Human-readable closure note; optional and only meaningful when CLOSED."
+    },
+    "start_failed": {
+      "type": "boolean",
+      "description": "True when the item was created but its run could not start; the item is CLOSED with closed_reason=failed."
+    },
+    "error_code": {
+      "type": "string",
+      "maxLength": 128,
+      "description": "Stable error code for a failed start; present only when start_failed is true."
     }
   },
   "allOf": [
     {
       "if": { "properties": { "status": { "const": "CLOSED" } }, "required": ["status"] },
       "then": { "required": ["closed_at", "closed_reason"] }
+    },
+    {
+      "if": { "properties": { "start_failed": { "const": true } }, "required": ["start_failed"] },
+      "then": { "required": ["error_code"] }
     },
     {
       "if": { "properties": { "status": { "const": "NEEDS_YOU" } }, "required": ["status"] },

@@ -12,6 +12,7 @@ ERROR_STATUS: dict[str, int] = {
     "bot_instance_pending_binding": 409,
     "bot_not_askable": 403,
     "bot_item_not_found": 404,
+    "bot_item_already_closed": 409,
     "bot_decision_expired": 409,
     "bot_decision_already_answered": 409,
     "bot_run_busy": 429,
@@ -45,13 +46,21 @@ class BotError(Exception):
         code: 协议错误码。
         message: 面向用户的说明，不含凭据。
         details: 可选的补充字段（如授权拒绝原因）。
+        status_code: 可选的 HTTP 状态覆盖；运行层的业务错误沿用上游状态。
     """
 
-    def __init__(self, code: str, message: str, *, details: dict[str, Any] | None = None):
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        *,
+        details: dict[str, Any] | None = None,
+        status_code: int | None = None,
+    ):
         super().__init__(message)
         self.code = code
         self.message = message
-        self.status_code = ERROR_STATUS.get(code, 400)
+        self.status_code = int(status_code) if status_code else ERROR_STATUS.get(code, 400)
         self.details = details or {}
 
     def to_payload(self) -> dict[str, Any]:
@@ -60,3 +69,27 @@ class BotError(Exception):
         if self.details:
             payload.update(self.details)
         return payload
+
+
+class BotStartFailed(BotError):
+    """运行创建失败：事项已按 ``failed`` 收敛并提交，调用方可返回事项而不是只抛错。
+
+    Args:
+        code: 稳定错误码。
+        message: 面向用户的说明，不含凭据。
+        item: 已关闭的事项；同一 ``request_id`` 重放会返回它。
+        details: 可选的补充字段。
+        status_code: 可选的 HTTP 状态覆盖。
+    """
+
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        *,
+        item: Any,
+        details: dict[str, Any] | None = None,
+        status_code: int | None = None,
+    ):
+        super().__init__(code, message, details=details, status_code=status_code)
+        self.item = item

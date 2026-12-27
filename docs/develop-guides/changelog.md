@@ -4,6 +4,18 @@
 
 同一版本的多次更新按功能归并。后续修复某项功能引入的问题时，直接更新原条目，避免同一问题在多个位置重复出现。当前版本的条目优先说明用户影响、操作变化和验证边界；实现细节只保留对升级、排障或贡献有帮助的部分。
 
+## v0.25.0.dev1
+
+### 常驻 Bot 起跑失败与关闭语义修复
+
+- 起跑失败：`dispatch`、`accept`、`rerun` 与自动化 `run-now` 在运行创建失败时不再只返回 422 并留下看不见的已关闭事项；改为 `201` 返回该事项，事项为 `CLOSED/failed`，并在响应与事项读取上带 `start_failed: true` 与稳定 `error_code`。同一 `request_id` 重放仍返回同一失败事项。
+- 错误码：`chat_model_not_found`、`model_not_accessible` 等上游带 `code` 的业务错误原样保留并沿用其 HTTP 状态，不再拍扁成 `bot_invalid_request`；未知内部错误使用 `bot_run_start_failed` 并只记录服务端日志。
+- 重复关闭：对已关闭事项发起新的关闭请求返回 `409 bot_item_already_closed`，首次 `close_note` 不被覆盖；同一 `request_id` 的重放仍返回原事项。
+- 契约：`bot-item.v1` 新增可选 `start_failed` 与 `error_code`；`item.closed` 事件在关闭动作带 `request_id` 时携带该字段，用于区分重放与新请求。
+- 升级：business schema v19 → v20，为 `bot_items` 补 `start_error_code`；真实 PostgreSQL 迁移测试覆盖 v15 → v20，重复执行幂等。
+- 边界：M4 一周观察窗口仍在进行，本版本不宣称观察通过。
+- 决策见 [常驻 Bot 起跑失败与重复关闭](./decisions/implemented/2026-12-27-resident-bots-start-failure-and-close.md)。
+
 ## v0.24.0.dev2
 
 ### 常驻 Bot M5 收尾
