@@ -52,6 +52,7 @@ async def test_discovered_presets_creates_orchestrator_and_subagents(monkeypatch
         "plane-alert-judge",
         "plane-topic-patrol",
         "plane-experiment-watch",
+        "plane-gfz-patrol",
         "plane-data-analyst",
         "plane-weekly-report",
     }

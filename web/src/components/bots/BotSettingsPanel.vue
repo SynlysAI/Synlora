@@ -545,6 +545,7 @@ const emit = defineEmits(['updated'])
 const toolTiers = [
   'research.read',
   'research.experiment_read',
+  'administrative.read',
   'workspace.read',
   'workspace.propose',
   'research.propose'

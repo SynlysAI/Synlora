@@ -84,6 +84,17 @@ def _item(**changes) -> BotItem:
     return BotItem(**values)
 
 
+def test_gfz_patrol_requires_plane_binding_for_schedule():
+    """GFZ 行政巡检缺少 Plane 工作区时不能启用定时自动化。"""
+    instance = _instance(
+        bot_slug="plane-gfz-patrol",
+        manifest_snapshot={"capabilities": {"roles": ["administrative.gfz_patrol"]}},
+    )
+    with pytest.raises(BotError) as failure:
+        bot_service._require_automation_plane_binding(instance, "SCHEDULE")
+    assert failure.value.code == "bot_plane_binding_required"
+
+
 def test_validate_schedule_normalizes_and_rejects():
     assert bot_service.validate_schedule({"every": "weekly", "at": "09:00", "weekdays": [3, 1], "timezone": "UTC"}) == {
         "every": "weekly",

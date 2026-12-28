@@ -39,6 +39,7 @@ def test_preset_discovery_includes_shipping_roles():
         "plane-alert-judge",
         "plane-topic-patrol",
         "plane-experiment-watch",
+        "plane-gfz-patrol",
         "plane-data-analyst",
         "plane-weekly-report",
     }
@@ -104,6 +105,24 @@ def test_preset_discovery_includes_shipping_roles():
     assert experiment.bot.notification_defaults is not None
     assert experiment.bot.notification_defaults.recipients.roles == ["mentor", "main_pi"]
     assert all(not preset.superseded_system_prompts for slug, preset in found.items() if slug != "plane-alert-judge")
+    gfz = found["plane-gfz-patrol"]
+    assert gfz.bot is not None
+    assert gfz.bot.capabilities is not None
+    assert gfz.bot.capabilities.roles == ["administrative.gfz_patrol"]
+    assert gfz.bot.capabilities.requires_tools == ["administrative.read"]
+    assert gfz.bot.surfaces == ["dispatch", "automation"]
+    assert gfz.bot.automation_defaults is not None
+    assert gfz.bot.automation_defaults.schedule.every == "daily"
+    assert set(gfz.bot.automation_defaults.params_schema["properties"]) == {
+        "project_query",
+        "lookback_days",
+        "grace_days",
+        "max_projects",
+        "max_tasks_per_project",
+    }
+    assert gfz.manifest is not None
+    assert gfz.manifest.task.roles == ["administrative.gfz_patrol"]
+    assert gfz.manifest.task.requires_tools == ["administrative.read"]
     analyst = found["plane-data-analyst"]
     assert analyst.backend_id == "ChatbotAgent"
     assert analyst.context["tools"] == []

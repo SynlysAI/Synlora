@@ -71,6 +71,7 @@ BOT_SURFACES = ("dispatch", "automation")
 BOT_TOOL_TIERS = (
     "research.read",
     "research.experiment_read",
+    "administrative.read",
     "workspace.read",
     "workspace.propose",
     "research.propose",
@@ -90,6 +91,7 @@ BUILTIN_ROLE_PREFIXES = (
     "research.topic_patrol",
     "research.experiment_watch",
     "research.weekly_report",
+    "administrative.gfz_patrol",
 )
 
 AUTOMATION_STATE_NONE = "none"
