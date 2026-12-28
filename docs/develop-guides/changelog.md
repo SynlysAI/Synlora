@@ -4,6 +4,15 @@
 
 同一版本的多次更新按功能归并。后续修复某项功能引入的问题时，直接更新原条目，避免同一问题在多个位置重复出现。当前版本的条目优先说明用户影响、操作变化和验证边界；实现细节只保留对升级、排障或贡献有帮助的部分。
 
+## v0.29.0.dev1
+
+### 常驻 Bot 定义修订历史
+
+- 新增 `bot_definition_revisions` 表（business schema v22）：按 Agent 记录每次已发布声明的修订哈希、快照与来源；创建实例、修改自建 Bot 定义时幂等落库，查询修订列表时对尚未落库的当前发布补记一次。
+- 新增 `GET /api/v1/bots/definitions/{bot_slug}/revisions`、`GET /api/v1/bots/definitions/{bot_slug}/revisions/{revision}` 与 `POST /api/v1/bots/{instance_id}/definition/upgrade`：实例可钉住到某个已发布修订（升级或回滚），按 `request_id` 幂等、按实例 `revision` 乐观并发，未知修订返回 `bot_definition_revision_not_found`。
+- 实例详情新增 `latest_manifest_revision`（目录当前发布修订）与 `definition_pinned`（实例是否停在旧修订）；旧消费端可忽略这两个字段。
+- 迁移：启动时自动应用 business v22（新增定义修订表），不修改既有实例快照；配套 Plane 15.14.0。
+
 ## v0.28.0.dev2
 
 ### 常驻 Bot 幂等并发与总览空态修复

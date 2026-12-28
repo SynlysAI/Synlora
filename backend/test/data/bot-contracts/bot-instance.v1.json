@@ -92,6 +92,14 @@
       "format": "date-time",
       "description": "When the owner removed this instance. Archived rows stay hidden from default lists while history is retained."
     },
+    "latest_manifest_revision": {
+      "type": "string",
+      "description": "SHA-256 of the bot's currently published declaration; empty when the definition is unavailable."
+    },
+    "definition_pinned": {
+      "type": "boolean",
+      "description": "True when this instance is pinned to a definition revision other than latest_manifest_revision."
+    },
     "approval_mode": { "enum": ["default", "always_trust"] },
     "memory_enabled": { "type": "boolean" },
     "look_around_enabled": { "type": "boolean" },

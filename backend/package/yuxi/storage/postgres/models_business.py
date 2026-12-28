@@ -1607,6 +1607,24 @@ class BotInstance(Base):
     updated_at = Column(DateTime, default=utc_now_naive, onupdate=utc_now_naive, nullable=False)
 
 
+class BotDefinitionRevision(Base):
+    """Bot 定义（Agent 已发布声明）的一份修订快照，供实例钉住、升级与回滚。"""
+
+    __tablename__ = "bot_definition_revisions"
+    __table_args__ = (
+        UniqueConstraint("agent_slug", "revision", name="uq_bot_definition_revision"),
+        Index("ix_bot_definition_revision_slug_published", "agent_slug", "published_at"),
+    )
+
+    id = Column(String(64), primary_key=True, comment="修订记录 UUID")
+    agent_slug = Column(String(64), nullable=False, index=True)
+    revision = Column(String(64), nullable=False, comment="声明内容哈希")
+    declaration = Column(JSON_VALUE, nullable=False, default=dict)
+    source = Column(String(32), nullable=False, default="publish")
+    published_by = Column(String(64), nullable=True)
+    published_at = Column(DateTime, default=utc_now_naive, nullable=False)
+
+
 class BotItem(Base):
     """实例的一本账：一次运行对应一条事项。"""
 

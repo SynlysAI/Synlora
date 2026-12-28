@@ -317,6 +317,31 @@ async def get_bot(
     return await _serialize_instance(db, instance, user=user)
 
 
+@bot_compat.get("/bots/definitions/{bot_slug}/revisions")
+async def list_bot_definition_revisions(
+    bot_slug: str,
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Bot 定义已发布修订列表。"""
+    bot_service.require_enabled()
+    _require_user(user)
+    return await bot_service.list_definition_revisions(db, user=user, bot_slug=bot_slug)
+
+
+@bot_compat.get("/bots/definitions/{bot_slug}/revisions/{revision}")
+async def get_bot_definition_revision(
+    bot_slug: str,
+    revision: str,
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """读取一份 Bot 定义修订的完整声明。"""
+    bot_service.require_enabled()
+    _require_user(user)
+    return await bot_service.get_definition_revision(db, user=user, bot_slug=bot_slug, revision=revision)
+
+
 @bot_compat.patch("/bots/{instance_id}")
 async def patch_bot(
     instance_id: str,
@@ -328,6 +353,20 @@ async def patch_bot(
     _require_user(user)
     instance = await bot_service.get_instance(db, user=user, instance_id=instance_id, for_manage=True)
     instance = await bot_service.update_instance(db, user=user, instance=instance, payload=payload)
+    return await _serialize_instance(db, instance, user=user)
+
+
+@bot_compat.post("/bots/{instance_id}/definition/upgrade")
+async def upgrade_bot_definition(
+    instance_id: str,
+    payload: dict = Body(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """把实例钉住到 Bot 定义的一个已发布修订（升级或回滚）。"""
+    _require_user(user)
+    instance = await bot_service.get_instance(db, user=user, instance_id=instance_id, for_manage=True)
+    instance = await bot_service.upgrade_instance_definition(db, user=user, instance=instance, payload=payload)
     return await _serialize_instance(db, instance, user=user)
 
 

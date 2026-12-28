@@ -23,7 +23,7 @@ from yuxi.utils import logger
 from yuxi.utils.singleton import SingletonMeta
 
 AGENT_RUN_TERMINAL_STATUS_SQL = ", ".join(f"'{status}'" for status in AGENT_RUN_TERMINAL_STATUSES)
-BUSINESS_SCHEMA_VERSION = 21
+BUSINESS_SCHEMA_VERSION = 22
 KNOWLEDGE_SCHEMA_VERSION = 2
 SCHEMA_VERSION_TABLE = "yuxi_schema_migrations"
 # 常驻 Bot 账本表：迁移时按模型定义创建，避免手写 DDL 与模型漂移。
@@ -42,6 +42,7 @@ BOT_M5_TABLES = (
     "bot_dispatch_samples",
     "bot_alert_states",
 )
+BOT_DEFINITION_TABLES = ("bot_definition_revisions",)
 AGENT_RUN_LEASE_SCHEMA_STATEMENTS = (
     "ALTER TABLE IF EXISTS agent_runs ADD COLUMN IF NOT EXISTS worker_id VARCHAR(128)",
     "ALTER TABLE IF EXISTS agent_runs ADD COLUMN IF NOT EXISTS heartbeat_at TIMESTAMP WITHOUT TIME ZONE",
@@ -867,6 +868,30 @@ class PostgresManager(metaclass=SingletonMeta):
                     "ALTER TABLE IF EXISTS bot_instances "
                     "ADD COLUMN IF NOT EXISTS binding_error VARCHAR(48) NOT NULL DEFAULT ''"
                 )
+            )
+            await conn.execute(
+                text(f"""
+                    INSERT INTO {SCHEMA_VERSION_TABLE} (domain, version, applied_at)
+                    VALUES ('business', {BUSINESS_SCHEMA_VERSION}, CURRENT_TIMESTAMP)
+                    ON CONFLICT (domain) DO UPDATE
+                    SET version = {BUSINESS_SCHEMA_VERSION}, applied_at = EXCLUDED.applied_at
+                """)
+            )
+
+    async def upgrade_bot_definition_revisions_schema(self) -> None:
+        """为 Bot 定义增加修订历史表，并原子记录 business v22。"""
+        self._check_initialized()
+        async with self.async_engine.begin() as conn:
+            version = await conn.scalar(
+                text(f"SELECT version FROM {SCHEMA_VERSION_TABLE} WHERE domain = 'business' FOR UPDATE")
+            )
+            if version == BUSINESS_SCHEMA_VERSION:
+                return
+            if version not in (None, 21):
+                raise RuntimeError(f"Unsupported business schema version: {version}")
+            tables = [BusinessBase.metadata.tables[name] for name in BOT_DEFINITION_TABLES]
+            await conn.run_sync(
+                lambda sync_conn: BusinessBase.metadata.create_all(sync_conn, tables=tables, checkfirst=True)
             )
             await conn.execute(
                 text(f"""

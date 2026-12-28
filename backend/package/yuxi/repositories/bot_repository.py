@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from yuxi.storage.postgres.models_business import (
     AgentRun,
     BotAutomation,
+    BotDefinitionRevision,
     BotInstance,
     BotItem,
     BotItemEvent,
@@ -88,6 +89,32 @@ class BotRepository:
         self.db.add(instance)
         await self.db.flush()
         return instance
+
+    # ------------------------------------------------------------ 定义修订
+    async def get_definition_revision(self, agent_slug: str, revision: str) -> BotDefinitionRevision | None:
+        """按 Agent 与修订哈希读取一份定义快照。"""
+        return await self.db.scalar(
+            select(BotDefinitionRevision).where(
+                BotDefinitionRevision.agent_slug == str(agent_slug),
+                BotDefinitionRevision.revision == str(revision),
+            )
+        )
+
+    async def list_definition_revisions(self, agent_slug: str, *, limit: int = 100) -> list[BotDefinitionRevision]:
+        """按发布时间倒序列出 Agent 的已发布修订。"""
+        rows = await self.db.execute(
+            select(BotDefinitionRevision)
+            .where(BotDefinitionRevision.agent_slug == str(agent_slug))
+            .order_by(BotDefinitionRevision.published_at.desc(), BotDefinitionRevision.id.desc())
+            .limit(limit)
+        )
+        return list(rows.scalars().all())
+
+    async def add_definition_revision(self, row: BotDefinitionRevision) -> BotDefinitionRevision:
+        """把一条修订快照加入当前事务并 flush。"""
+        self.db.add(row)
+        await self.db.flush()
+        return row
 
     async def list_instances_by_ids(self, instance_ids: list[str]) -> list[BotInstance]:
         if not instance_ids:

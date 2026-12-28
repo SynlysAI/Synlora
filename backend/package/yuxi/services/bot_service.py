@@ -64,7 +64,14 @@ from yuxi.services.bot_config import (
     bots_enabled,
 )
 from yuxi.services.bot_errors import BotError, BotStartFailed
-from yuxi.storage.postgres.models_business import Agent, BotAutomation, BotInstance, BotItem, User
+from yuxi.storage.postgres.models_business import (
+    Agent,
+    BotAutomation,
+    BotDefinitionRevision,
+    BotInstance,
+    BotItem,
+    User,
+)
 from yuxi.utils.datetime_utils import format_utc_datetime, utc_now_naive
 from yuxi.utils.logging_config import logger
 
@@ -349,13 +356,94 @@ async def serialize_instance_detail(
     """序列化单个实例，补齐目录声明与自动化批准状态。"""
     metadata = await bot_metadata_for_instances(db, [instance])
     bot, state = metadata[str(instance.id)]
-    return serialize_instance(
+    payload = serialize_instance(
         instance,
         counts=counts,
         can_manage=can_manage_instance(instance, user),
         bot=bot,
         automation_state=state,
     )
+    latest = declaration_revision(bot) if isinstance(bot, dict) and bot else ""
+    payload["latest_manifest_revision"] = latest
+    payload["definition_pinned"] = bool(latest and instance.manifest_revision and instance.manifest_revision != latest)
+    return payload
+
+
+def _present_definition_revision(row: BotDefinitionRevision, *, latest: str = "") -> dict[str, Any]:
+    """序列化一条定义修订摘要（不含声明正文）。"""
+    return {
+        "revision": row.revision,
+        "source": row.source,
+        "published_at": format_utc_datetime(row.published_at),
+        "published_by": row.published_by,
+        "is_latest": bool(latest and row.revision == latest),
+    }
+
+
+async def record_definition_revision(
+    db: AsyncSession,
+    *,
+    agent: Agent,
+    published: dict[str, Any] | None,
+    source: str,
+    user_uid: str | None = None,
+) -> BotDefinitionRevision | None:
+    """幂等记录 Agent 当前已发布声明的修订快照。"""
+    if not published:
+        return None
+    revision = declaration_revision(published)
+    repository = BotRepository(db)
+    existing = await repository.get_definition_revision(agent.slug, revision)
+    if existing is not None:
+        return existing
+    row = BotDefinitionRevision(
+        id=str(uuid.uuid4()),
+        agent_slug=agent.slug,
+        revision=revision,
+        declaration=json.loads(json.dumps(published, ensure_ascii=False)),
+        source=source,
+        published_by=user_uid,
+        published_at=utc_now_naive(),
+    )
+    try:
+        async with db.begin_nested():
+            return await repository.add_definition_revision(row)
+    except IntegrityError:
+        return await repository.get_definition_revision(agent.slug, revision)
+
+
+async def list_definition_revisions(db: AsyncSession, *, user: User, bot_slug: str) -> dict[str, Any]:
+    """列出 Bot 定义的已发布修订；当前发布修订未落库时补记一次。"""
+    agent, published, _state = await resolve_bot(db, bot_slug=bot_slug, user=user)
+    latest = declaration_revision(published) if published else ""
+    repository = BotRepository(db)
+    rows = await repository.list_definition_revisions(agent.slug)
+    if published and all(row.revision != latest for row in rows):
+        await record_definition_revision(db, agent=agent, published=published, source="publish")
+        await db.commit()
+        rows = await repository.list_definition_revisions(agent.slug)
+    return {
+        "bot_slug": agent.slug,
+        "latest_revision": latest,
+        "revisions": [_present_definition_revision(row, latest=latest) for row in rows],
+    }
+
+
+async def get_definition_revision(db: AsyncSession, *, user: User, bot_slug: str, revision: str) -> dict[str, Any]:
+    """读取一份 Bot 定义修订的完整声明快照。"""
+    agent, published, _state = await resolve_bot(db, bot_slug=bot_slug, user=user)
+    latest = declaration_revision(published) if published else ""
+    row = await BotRepository(db).get_definition_revision(agent.slug, revision)
+    if row is None:
+        raise BotError("bot_definition_revision_not_found", "Bot 定义修订不存在")
+    return {
+        "bot_slug": agent.slug,
+        "latest_revision": latest,
+        "revision": {
+            **_present_definition_revision(row, latest=latest),
+            "declaration": row.declaration,
+        },
+    }
 
 
 def serialize_item(item: BotItem) -> dict[str, Any]:
@@ -1041,6 +1129,9 @@ async def create_instance(
     request_id = _require_request_id(payload.get("request_id"))
     bot_slug = _require_text(payload.get("bot_slug"), "bot_slug", 64)
     agent, published, automation_state = await resolve_bot(db, bot_slug=bot_slug, user=user)
+    await record_definition_revision(
+        db, agent=agent, published=published, source="instance_create", user_uid=str(user.uid)
+    )
     visibility = str(payload.get("visibility") or "personal")
     if visibility not in ("personal", "team", "workspace"):
         raise BotError("bot_invalid_request", "visibility 只能是 personal、team 或 workspace")
@@ -1720,6 +1811,46 @@ async def reactivate_instance(
     return instance
 
 
+async def upgrade_instance_definition(
+    db: AsyncSession, *, user: User, instance: BotInstance, payload: dict[str, Any]
+) -> BotInstance:
+    """把实例钉住到 Bot 定义的一个已发布修订（升级或回滚）。"""
+    require_enabled()
+    request_id = _require_request_id(payload.get("request_id"))
+    target_revision = str(payload.get("target_revision") or "").strip()
+    if not target_revision or len(target_revision) > 64:
+        raise BotError("bot_invalid_request", "target_revision 不能为空且不超过 64 字")
+    intent_hash = _intent_hash({"action": "definition", "target_revision": target_revision})
+    if instance.last_request_id == request_id:
+        if instance.last_intent_hash != intent_hash:
+            raise BotError("bot_request_conflict", "request_id 已被不同载荷复用")
+        return instance
+    if "revision" in payload and int(payload["revision"]) != int(instance.revision):
+        raise BotError("bot_revision_conflict", "实例版本已变化，请刷新后重试")
+    if getattr(instance, "archived_at", None):
+        raise BotError("bot_instance_archived", "该 Bot 已移除，不能切换定义")
+    row = await BotRepository(db).get_definition_revision(instance.bot_slug, target_revision)
+    if row is None:
+        raise BotError("bot_definition_revision_not_found", "Bot 定义修订不存在")
+    instance.manifest_snapshot = json.loads(json.dumps(row.declaration, ensure_ascii=False))
+    instance.manifest_revision = row.revision
+    instance.revision = int(instance.revision or 1) + 1
+    instance.last_request_id = request_id
+    instance.last_intent_hash = intent_hash
+    instance.updated_at = utc_now_naive()
+    await db.commit()
+    logger.info(
+        "bot instance definition set: instance=%s user=%s revision=%s target=%s",
+        instance.id,
+        user.uid,
+        instance.revision,
+        target_revision,
+    )
+    if instance.plane_workspace_id:
+        await sync_instance_subscriptions(db, instance=instance)
+    return instance
+
+
 ADVANCED_CONTEXT_KEYS = (
     "model",
     "max_execution_steps",
@@ -1917,6 +2048,9 @@ async def update_bot_definition(
 
     published, _state = published_bot(agent)
     if published is not None:
+        await record_definition_revision(
+            db, agent=agent, published=published, source="definition_update", user_uid=str(user.uid)
+        )
         instance.manifest_snapshot = published
         instance.manifest_revision = declaration_revision(published)
     instance.revision = int(instance.revision) + 1
