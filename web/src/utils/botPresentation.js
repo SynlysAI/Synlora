@@ -1,3 +1,7 @@
+import dayjs from './time.js'
+
+const BOT_TIMESTAMP_TIMEZONE = 'Asia/Shanghai'
+
 export const BOT_ITEM_GROUPS = [
   { status: 'NEEDS_YOU', label: '待你处理' },
   { status: 'IN_PROGRESS', label: '进行中' },
@@ -243,35 +247,20 @@ export const botStatusDetail = (instance) => {
   return botStatusLabel(instance)
 }
 
-/** 将时间格式化为紧凑的本地时间。 */
+/** 将时间格式化为紧凑的上海时间。 */
 export const formatBotTimestamp = (value, now = Date.now()) => {
   if (!value) return ''
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return ''
-  const current = new Date(now)
-  const sameDay =
-    date.getFullYear() === current.getFullYear() &&
-    date.getMonth() === current.getMonth() &&
-    date.getDate() === current.getDate()
-  const time = new Intl.DateTimeFormat('zh-CN', {
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false
-  }).format(date)
-  if (date.getFullYear() !== current.getFullYear()) {
-    return `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日 ${time}`
+  const parsed = dayjs(value)
+  if (!parsed.isValid()) return ''
+  const date = parsed.utc().tz(BOT_TIMESTAMP_TIMEZONE)
+  const current = dayjs(now).utc().tz(BOT_TIMESTAMP_TIMEZONE)
+  const time = date.format('HH:mm')
+  if (date.year() !== current.year()) {
+    return `${date.format('YYYY年M月D日')} ${time}`
   }
-  if (sameDay) return time
-  const yesterday = new Date(current)
-  yesterday.setDate(current.getDate() - 1)
-  if (
-    date.getFullYear() === yesterday.getFullYear() &&
-    date.getMonth() === yesterday.getMonth() &&
-    date.getDate() === yesterday.getDate()
-  ) {
-    return `昨天 ${time}`
-  }
-  return `${date.getMonth() + 1}月${date.getDate()}日 ${time}`
+  if (date.isSame(current, 'day')) return time
+  if (date.isSame(current.subtract(1, 'day'), 'day')) return `昨天 ${time}`
+  return `${date.format('M月D日')} ${time}`
 }
 
 /** 页头的最近活动说明。 */
