@@ -190,6 +190,30 @@ class BotRepository:
         result = await self.db.execute(stmt)
         return list(result.scalars().all())
 
+    async def list_chat_items(
+        self,
+        *,
+        instance_id: str,
+        requester_uid: str,
+        limit: int = 50,
+        completed_only: bool = False,
+    ) -> list[BotItem]:
+        """按时间正序读取某个提问者在实例主对话中的派发事项。"""
+        stmt = select(BotItem).where(
+            BotItem.instance_id == str(instance_id),
+            BotItem.source == "DISPATCH",
+            BotItem.requester["uid"].as_string() == str(requester_uid),
+        )
+        if completed_only:
+            stmt = stmt.where(
+                BotItem.status == "CLOSED",
+                BotItem.closed_reason == "completed",
+            )
+        result = await self.db.execute(
+            stmt.order_by(BotItem.created_at.desc(), BotItem.id.desc()).limit(min(max(1, limit), MAX_PAGE_SIZE))
+        )
+        return list(reversed(result.scalars().all()))
+
     async def find_recent_dedup_item(self, *, instance_id: str, dedup_key: str, since: datetime) -> BotItem | None:
         """同一实例内 24 小时去重窗口中是否已有同键事项。"""
         # 四处看看的去重键在完成时写入，用完成时间（updated_at）判断窗口；

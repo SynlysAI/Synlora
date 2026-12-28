@@ -31,18 +31,15 @@
 
         <template v-if="group.status !== 'CLOSED' || closedOpen">
           <div v-if="!groupedItems[group.status].length" class="group-empty">无</div>
-          <article
-            v-for="item in groupedItems[group.status]"
-            :key="item.item_id"
-            class="item"
-          >
+          <article v-for="item in groupedItems[group.status]" :key="item.item_id" class="item">
             <div class="item-head">
               <div class="item-copy">
                 <h3>{{ item.title }}</h3>
                 <p v-if="item.summary">{{ item.summary }}</p>
                 <p v-if="item.done_means" class="item-meta">完成标准：{{ item.done_means }}</p>
                 <p class="item-meta">
-                  {{ sourceLabel(item.source) }} · {{ formatTime(item.updated_at || item.created_at) }}
+                  {{ sourceLabel(item.source) }} ·
+                  {{ formatTime(item.updated_at || item.created_at) }}
                   <template v-if="item.status === 'CLOSED' && item.closed_reason">
                     · {{ closedLabel(item.closed_reason) }}
                   </template>
@@ -62,103 +59,12 @@
               </button>
             </div>
 
-            <p v-if="item.status === 'NEEDS_YOU' && decisionExpired(item)" class="decision-note" role="status">
-              决策已过期，等待系统关闭后重新发起。
-            </p>
-
-            <div
-              v-if="item.status === 'NEEDS_YOU' && !decisionExpired(item) && decisionKind(item) === 'question'"
-              class="decision decision--question"
-            >
-              <div
-                v-for="question in decisionQuestions(item)"
-                :key="question.question_id"
-                class="question"
-              >
-                <div class="question-head">
-                  <p>
-                    {{ question.multi_select ? '多选题' : question.options.length ? '单选题' : '问答题' }}：
-                    {{ question.question }}
-                  </p>
-                  <button
-                    type="button"
-                    class="text-btn"
-                    :disabled="answeringId === item.item_id"
-                    @click="toggleQuestionSkip(item.item_id, question.question_id)"
-                  >
-                    {{ isQuestionSkipped(item.item_id, question.question_id) ? '取消跳过' : '跳过' }}
-                  </button>
-                </div>
-                <label v-for="option in question.options" :key="option.key" class="option">
-                  <input
-                    :type="question.multi_select ? 'checkbox' : 'radio'"
-                    :name="`${item.item_id}-${question.question_id}`"
-                    :checked="selectedOptions(item.item_id, question).includes(option.key)"
-                    :disabled="answeringId === item.item_id"
-                    @change="toggleOption(item.item_id, question, option.key, $event.target.checked)"
-                  />
-                  <span>{{ option.label }}</span>
-                </label>
-                <input
-                  v-if="question.allow_other"
-                  v-model="questionDraft(item.item_id, question.question_id).text"
-                  type="text"
-                  class="other-input"
-                  placeholder="其他（可选）"
-                  :aria-label="`${question.question}的其他回答`"
-                  :disabled="answeringId === item.item_id"
-                />
-              </div>
-              <button
-                type="button"
-                class="primary-btn"
-                :disabled="!questionAnswersReady(item) || answeringId === item.item_id"
-                @click="submitQuestion(item)"
-              >
-                <Loader2 v-if="answeringId === item.item_id" :size="14" class="spinning" />
-                提交回答
-              </button>
-            </div>
-
-            <div
-              v-else-if="item.status === 'NEEDS_YOU' && !decisionExpired(item) && decisionKind(item) === 'approval'"
-              class="decision"
-            >
-              <p>{{ item.decision.tool?.name || '工具审批' }}</p>
-              <small>
-                {{
-                  item.decision.tool?.resource ||
-                  item.decision.tool?.args_preview ||
-                  '允许 Bot 执行这一步？'
-                }}
-              </small>
-              <div class="decision-actions">
-                <button
-                  type="button"
-                  class="btn"
-                  :disabled="Boolean(answeringId)"
-                  @click="answer(item, { approved: false })"
-                >
-                  拒绝
-                </button>
-                <button
-                  type="button"
-                  class="primary-btn"
-                  :disabled="Boolean(answeringId)"
-                  @click="answer(item, { approved: true })"
-                >
-                  允许
-                </button>
-              </div>
-            </div>
-
-            <div
-              v-else-if="item.status === 'NEEDS_YOU' && !decisionExpired(item) && decisionKind(item) === 'proposal'"
-              class="decision"
-            >
-              <p>{{ proposalSummary(item) }}</p>
-              <a v-if="proposalHref(item)" :href="proposalHref(item)" class="inline-link">去审批</a>
-            </div>
+            <BotDecisionCard
+              v-if="item.status === 'NEEDS_YOU'"
+              :item="item"
+              :busy="answeringId === item.item_id"
+              @answer="answer(item, $event)"
+            />
 
             <div v-if="canManage" class="item-actions">
               <template v-if="item.status === 'SUGGESTED'">
@@ -190,7 +96,9 @@
                 取消
               </button>
               <button
-                v-if="item.status === 'CLOSED' && ['failed', 'expired'].includes(item.closed_reason)"
+                v-if="
+                  item.status === 'CLOSED' && ['failed', 'expired'].includes(item.closed_reason)
+                "
                 type="button"
                 class="text-btn"
                 :disabled="Boolean(rerunningId)"
@@ -213,7 +121,12 @@
               />
               <div class="close-draft-actions">
                 <button type="button" class="btn" @click="closeDraft = null">返回</button>
-                <button type="button" class="primary-btn" :disabled="Boolean(actingId)" @click="confirmClose(item)">
+                <button
+                  type="button"
+                  class="primary-btn"
+                  :disabled="Boolean(actingId)"
+                  @click="confirmClose(item)"
+                >
                   确认关闭
                 </button>
               </div>
@@ -261,6 +174,7 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { ChevronDown, ChevronRight, Loader2, RotateCcw } from '@lucide/vue'
 import { botApi } from '@/apis/bot_api'
+import BotDecisionCard from '@/components/bots/BotDecisionCard.vue'
 
 const props = defineProps({
   instance: { type: Object, required: true },
@@ -279,8 +193,6 @@ const rerunningId = ref('')
 const actingId = ref('')
 const closeDraft = ref(null)
 const runDetail = reactive({})
-const drafts = reactive({})
-const skippedQuestions = reactive({})
 let requestVersion = 0
 
 const groupDefinitions = [
@@ -324,75 +236,6 @@ const formatTime = (value) => {
   return date.toLocaleString()
 }
 
-const decisionKind = (item) => String(item.decision?.kind || '')
-const decisionExpired = (item) => {
-  const expiresAt = Date.parse(String(item.decision?.expires_at || ''))
-  return Number.isFinite(expiresAt) && expiresAt <= Date.now()
-}
-
-const proposalSummary = (item) => {
-  const proposal = item.decision?.proposal || {}
-  return String(
-    proposal.summary || item.decision?.summary || item.decision?.title || 'Bot 需要你审批一项提案'
-  )
-}
-const proposalHref = (item) => String(item.decision?.proposal?.href || item.decision?.url || '')
-
-const decisionQuestions = (item) =>
-  (Array.isArray(item.decision?.questions) ? item.decision.questions : []).map((question, index) => ({
-    question_id: String(question.question_id || `q-${index + 1}`),
-    question: String(question.question || ''),
-    multi_select: Boolean(question.multi_select),
-    allow_other: question.allow_other !== false,
-    options: (Array.isArray(question.options) ? question.options : []).map((option) => ({
-      key: String(option.key ?? option.value ?? option.label ?? ''),
-      label: String(option.label ?? option.value ?? option.key ?? '')
-    }))
-  }))
-
-const questionDraft = (itemId, questionId) => {
-  if (!drafts[itemId]) drafts[itemId] = {}
-  if (!drafts[itemId][questionId]) drafts[itemId][questionId] = { selected: [], text: '' }
-  return drafts[itemId][questionId]
-}
-
-const selectedOptions = (itemId, question) => questionDraft(itemId, question.question_id).selected
-
-const toggleOption = (itemId, question, key, checked) => {
-  const draft = questionDraft(itemId, question.question_id)
-  if (question.multi_select) {
-    draft.selected = checked
-      ? Array.from(new Set([...draft.selected, key]))
-      : draft.selected.filter((value) => value !== key)
-  } else {
-    draft.selected = checked ? [key] : []
-  }
-}
-
-const isQuestionSkipped = (itemId, questionId) => Boolean(skippedQuestions[itemId]?.[questionId])
-const toggleQuestionSkip = (itemId, questionId) => {
-  if (!skippedQuestions[itemId]) skippedQuestions[itemId] = {}
-  skippedQuestions[itemId][questionId] = !skippedQuestions[itemId][questionId]
-}
-
-const answerFor = (itemId, question) => {
-  const draft = questionDraft(itemId, question.question_id)
-  const text = draft.text.trim()
-  if (question.options.length && question.allow_other && text) {
-    return { type: 'other', text, selected: [...draft.selected] }
-  }
-  if (!question.options.length) return text
-  if (question.multi_select) return [...draft.selected]
-  return draft.selected[0] || ''
-}
-
-const questionAnswersReady = (item) =>
-  decisionQuestions(item).every((question) => {
-    if (isQuestionSkipped(item.item_id, question.question_id)) return true
-    const value = answerFor(item.item_id, question)
-    return Array.isArray(value) ? value.length > 0 : Boolean(value)
-  })
-
 const loadItems = async () => {
   const requestedInstanceId = props.instance.instance_id
   const version = ++requestVersion
@@ -409,8 +252,7 @@ const loadItems = async () => {
     }
   } catch (failure) {
     if (version !== requestVersion) return
-    error.value =
-      failure?.response?.data?.detail?.message || failure?.message || '无法读取事项'
+    error.value = failure?.response?.data?.detail?.message || failure?.message || '无法读取事项'
   } finally {
     if (version === requestVersion) loading.value = false
   }
@@ -430,20 +272,10 @@ const answer = async (item, payload) => {
     replaceItem(await botApi.answer(item.item_id, payload))
     emit('changed')
   } catch (failure) {
-    error.value =
-      failure?.response?.data?.detail?.message || failure?.message || '回答未提交'
+    error.value = failure?.response?.data?.detail?.message || failure?.message || '回答未提交'
   } finally {
     answeringId.value = ''
   }
-}
-
-const submitQuestion = (item) => {
-  const answers = {}
-  for (const question of decisionQuestions(item)) {
-    if (isQuestionSkipped(item.item_id, question.question_id)) continue
-    answers[question.question_id] = answerFor(item.item_id, question)
-  }
-  void answer(item, { answers })
 }
 
 const acceptSuggestion = async (item) => {
@@ -454,8 +286,7 @@ const acceptSuggestion = async (item) => {
     replaceItem(await botApi.acceptItem(item.item_id))
     emit('changed')
   } catch (failure) {
-    error.value =
-      failure?.response?.data?.detail?.message || failure?.message || '接受建议失败'
+    error.value = failure?.response?.data?.detail?.message || failure?.message || '接受建议失败'
   } finally {
     actingId.value = ''
   }
@@ -480,8 +311,7 @@ const closeItem = async (item, reason, note = '') => {
     replaceItem(await botApi.closeItem(item.item_id, reason, note))
     emit('changed')
   } catch (failure) {
-    error.value =
-      failure?.response?.data?.detail?.message || failure?.message || '关闭事项失败'
+    error.value = failure?.response?.data?.detail?.message || failure?.message || '关闭事项失败'
   } finally {
     actingId.value = ''
   }
@@ -496,8 +326,7 @@ const rerun = async (item) => {
     items.value = [next, ...items.value.filter((entry) => entry.item_id !== next.item_id)]
     emit('changed')
   } catch (failure) {
-    error.value =
-      failure?.response?.data?.detail?.message || failure?.message || '重新发起失败'
+    error.value = failure?.response?.data?.detail?.message || failure?.message || '重新发起失败'
   } finally {
     rerunningId.value = ''
   }
@@ -685,64 +514,6 @@ defineExpose({ reload: loadItems })
   opacity: 0.5;
 }
 
-.inline-link {
-  color: var(--main-color);
-  font-size: 12px;
-  text-decoration: none;
-}
-
-.decision {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-top: 10px;
-  padding: 10px;
-  border: 1px solid var(--gray-150);
-  border-radius: 9px;
-  background: var(--gray-50);
-}
-
-.decision-note {
-  padding: 8px 10px;
-  border-radius: 8px;
-  background: var(--color-warning-50);
-  color: var(--color-warning-700) !important;
-}
-
-.question {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.question-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.question p {
-  margin: 0;
-  color: var(--color-text);
-}
-
-.option {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  font-size: 12px;
-}
-
-.other-input {
-  height: 30px;
-  padding: 0 8px;
-  border: 1px solid var(--gray-200);
-  border-radius: 6px;
-  font-size: 12px;
-}
-
-.decision-actions,
 .item-actions {
   display: flex;
   flex-wrap: wrap;

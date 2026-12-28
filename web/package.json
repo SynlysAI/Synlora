@@ -1,6 +1,6 @@
 {
   "name": "yuxi-web",
-  "version": "0.26.0.dev1",
+  "version": "0.27.0.dev1",
   "private": true,
   "type": "module",
   "scripts": {

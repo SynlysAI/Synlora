@@ -463,6 +463,25 @@ async def list_items(
     return {"items": items, "next_cursor": next_cursor}
 
 
+@bot_router.get("/{instance_id}/chat")
+async def list_chat(
+    instance_id: str,
+    limit: int = Query(50, ge=1, le=100),
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """当前用户与实例的私密主对话。"""
+    _require_enabled()
+    return {
+        "items": await bot_service.list_chat(
+            db,
+            user=user,
+            instance_id=instance_id,
+            limit=limit,
+        )
+    }
+
+
 @bot_router.post("/{instance_id}/dispatch", status_code=201)
 async def dispatch(
     instance_id: str,

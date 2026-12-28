@@ -487,6 +487,78 @@ async def test_dispatch_creates_first_class_run_and_projects_completion(env):
 
 
 @pytest.mark.asyncio
+async def test_chat_history_is_private_and_reuses_only_completed_turns(env):
+    async with env.factory() as db:
+        instance = await _create_instance(db, env, concurrency_limit=2)
+        user = await _user(db, env)
+        first = await bot_service.dispatch(
+            db,
+            user=user,
+            instance=instance,
+            intent="整理本周实验进展",
+            request_id=f"chat-first-{uuid.uuid4().hex[:12]}",
+        )
+        run = await db.scalar(select(AgentRun).where(AgentRun.id == first.run_id))
+        output = Message(
+            conversation_id=run.conversation_id,
+            role="assistant",
+            content=json.dumps(
+                {
+                    "schema": "plane-agent-result.v1",
+                    "task": "research.topic_patrol",
+                    "run_id": f"bot:{first.id}",
+                    "summary": "已整理出三条实验进展。",
+                },
+                ensure_ascii=False,
+            ),
+            message_type="text",
+            run_id=run.id,
+        )
+        db.add(output)
+        await db.flush()
+        run.status = "completed"
+        run.output_message_id = output.id
+        run.finished_at = utc_now_naive()
+        await db.commit()
+        await bot_run_service.project_bot_run(db, item=first)
+
+        other = await bot_service.create_item(
+            db,
+            instance=instance,
+            source="DISPATCH",
+            title="另一个人的对话",
+            intent="不应进入我的主对话",
+            requester={"kind": "user", "uid": "another-user", "label": "另一名成员"},
+            request_id=f"chat-other-{uuid.uuid4().hex[:12]}",
+        )
+        await db.commit()
+
+        second = await bot_service.dispatch(
+            db,
+            user=user,
+            instance=instance,
+            intent="继续补充下周计划",
+            request_id=f"chat-second-{uuid.uuid4().hex[:12]}",
+        )
+        chat_items = await bot_service.list_chat(
+            db,
+            user=user,
+            instance_id=str(instance.id),
+            limit=20,
+        )
+        assert [item["item_id"] for item in chat_items] == [str(first.id), str(second.id)]
+        assert str(other.id) not in {item["item_id"] for item in chat_items}
+
+        second_run = await db.scalar(select(AgentRun).where(AgentRun.id == second.run_id))
+        input_message = await db.scalar(select(Message).where(Message.id == second_run.input_message_id))
+        assert input_message is not None
+        assert "整理本周实验进展" in input_message.content
+        assert "已整理出三条实验进展。" in input_message.content
+        assert "不应进入我的主对话" not in input_message.content
+        assert '"chat_history"' in input_message.content
+
+
+@pytest.mark.asyncio
 async def test_weekly_report_result_requires_valid_report_envelope(env):
     async with env.factory() as db:
         instance = await _create_instance(db, env, concurrency_limit=2)

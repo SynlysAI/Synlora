@@ -74,6 +74,10 @@ export const botApi = {
       })}`
     ),
 
+  /** 读取当前用户与实例的私密主对话。 */
+  listChat: (instanceId, limit = 50) =>
+    apiGet(`/api/bots/${encodeURIComponent(instanceId)}/chat${queryString({ limit })}`),
+
   getItem: (itemId) => apiGet(`/api/bots/items/${encodeURIComponent(itemId)}`),
 
   itemEvents: (itemId, params = {}) =>

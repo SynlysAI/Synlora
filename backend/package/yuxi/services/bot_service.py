@@ -101,6 +101,8 @@ LAST_RUN_STATUS_MAP = {
 }
 FILTER_KEYS = ("chain_ids", "project_ids", "statuses", "severity")
 LOOK_AROUND_TIMES = ("08:00", "12:00", "16:00", "20:00")
+CHAT_HISTORY_ITEMS = 6
+CHAT_HISTORY_TEXT_LIMIT = 1200
 
 
 def _bot_run_service():
@@ -1823,6 +1825,24 @@ async def list_items(
     return [serialize_item(item) for item in rows], next_cursor
 
 
+async def list_chat(
+    db: AsyncSession,
+    *,
+    user: User,
+    instance_id: str,
+    limit: int = 50,
+) -> list[dict[str, Any]]:
+    """读取当前用户与实例的私密主对话，返回按时间正序排列的派发事项。"""
+    instance = await get_instance(db, user=user, instance_id=instance_id)
+    rows = await BotRepository(db).list_chat_items(
+        instance_id=str(instance.id),
+        requester_uid=str(user.uid),
+        limit=min(max(1, limit), MAX_PAGE_SIZE),
+    )
+    await _project_items(db, rows)
+    return [serialize_item(item) for item in rows]
+
+
 async def _project_items(db: AsyncSession, items: list[BotItem]) -> None:
     """对仍有运行的事项做一次有界投影（进度与终态）。"""
     for item in items:
@@ -2056,6 +2076,7 @@ async def dispatch(
     active = await repo.count_active_runs(str(instance.id))
     if active >= int(instance.concurrency_limit):
         raise BotError("bot_run_busy", "该实例正在忙，请稍后再试")
+    chat_history = await _chat_history(db, instance=instance, user=user)
     requester = {
         "kind": "user",
         "uid": str(user.uid),
@@ -2078,7 +2099,7 @@ async def dispatch(
         run_id=f"bot:{item.id}",
         scope=_scope_for(instance),
         params=params,
-        context={"source": "dispatch"},
+        context={"source": "dispatch", **({"chat_history": chat_history} if chat_history else {})},
     )
     try:
         await _start_run_for_item(
@@ -2096,6 +2117,32 @@ async def dispatch(
     except BotStartFailed as exc:
         return exc.item
     return item
+
+
+async def _chat_history(
+    db: AsyncSession,
+    *,
+    instance: BotInstance,
+    user: User,
+) -> list[dict[str, str]]:
+    """从当前用户已完成的派发轮次构造有界可见历史，不携带工具过程。"""
+    rows = await BotRepository(db).list_chat_items(
+        instance_id=str(instance.id),
+        requester_uid=str(user.uid),
+        limit=CHAT_HISTORY_ITEMS,
+        completed_only=True,
+    )
+    history: list[dict[str, str]] = []
+    for item in rows:
+        if item.status != "CLOSED" or item.closed_reason != "completed":
+            continue
+        user_text = str(item.intent or item.title or "").strip()
+        assistant_text = str(item.summary or "").strip()
+        if not user_text or not assistant_text:
+            continue
+        history.append({"role": "user", "content": user_text[:CHAT_HISTORY_TEXT_LIMIT]})
+        history.append({"role": "assistant", "content": assistant_text[:CHAT_HISTORY_TEXT_LIMIT]})
+    return history[-CHAT_HISTORY_ITEMS * 2 :]
 
 
 async def answer_item(
