@@ -104,7 +104,11 @@
               />
               <h2>{{ emptyTitle }}</h2>
               <p>{{ emptyCopy }}</p>
-              <template v-if="activeTab === 'needs'">
+              <button v-if="nextCursor" type="button" class="btn" :disabled="loadingMore" @click="loadMore">
+                <Loader2 v-if="loadingMore" :size="13" class="spinning" />
+                {{ loadingMore ? '正在查找…' : '继续查找' }}
+              </button>
+              <template v-else-if="activeTab === 'needs'">
                 <button v-if="activeBots.length" type="button" class="btn" @click="focusTeam">
                   查看常驻 Bot 队伍
                 </button>
@@ -154,7 +158,7 @@
               </RouterLink>
             </div>
 
-            <footer v-if="nextCursor" class="overview-panel-footer">
+            <footer v-if="nextCursor && items.length" class="overview-panel-footer">
               <button
                 type="button"
                 class="btn"
@@ -309,14 +313,16 @@ const emptyAvatar = computed(
   () => activeBots.value[0]?.display?.avatar || instances.value[0]?.display?.avatar || {}
 )
 const emptyItemBot = computed(() => activeBots.value[0] || instances.value[0] || null)
-const emptyTitle = computed(() =>
-  activeTab.value === 'needs' ? '现在没有需要你决定的事。' : '没有正在处理的事项。'
-)
-const emptyCopy = computed(() =>
-  activeTab.value === 'needs'
+const emptyTitle = computed(() => {
+  if (nextCursor.value) return '前几页暂无可显示的事项。'
+  return activeTab.value === 'needs' ? '现在没有需要你决定的事。' : '没有正在处理的事项。'
+})
+const emptyCopy = computed(() => {
+  if (nextCursor.value) return '后面还有记录，可以继续查找；找到后会直接显示在这里。'
+  return activeTab.value === 'needs'
     ? '需要回答、审批或提案确认时，Bot 会把具体选择带到这里。'
     : '交给 Bot 的事项开始运行后，会在这里显示最新进度。'
-)
+})
 const syncLabel = computed(() => {
   if (syncWarning.value || itemsError.value) return '更新暂时中断'
   if (itemsLoading.value) return '正在刷新'

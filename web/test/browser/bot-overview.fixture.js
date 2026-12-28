@@ -142,6 +142,7 @@ const state = {
   failOverview: scenario === 'error',
   failOverviewOnce: false,
   overviewCalls: 0,
+  filteredCalls: 0,
   router: null
 }
 
@@ -168,6 +169,13 @@ botApi.listOverviewItems = async ({ status, cursor } = {}) => {
   if (state.failOverviewOnce) {
     state.failOverviewOnce = false
     throw { message: '跨 Bot 动态暂时不可用' }
+  }
+  if (scenario === 'filtered-empty' && status !== 'IN_PROGRESS') {
+    state.filteredCalls += 1
+    return {
+      items: [],
+      next_cursor: state.filteredCalls <= 6 ? `cursor-filtered-${state.filteredCalls}` : null
+    }
   }
   return pageOf(status === 'IN_PROGRESS' ? state.activeItems : state.needsItems, cursor)
 }

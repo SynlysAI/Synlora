@@ -212,3 +212,11 @@ Synlora 侧要回答：常驻 Bot 在侧栏怎么被看见、怎么进入它的�
 - 前端：完整 `pnpm run test:unit` 509 项通过；`pnpm run lint:check` 与 `pnpm run build` 通过。
 - 本地 Vite 浏览器夹具（`web/test/browser/bot-workspace.fixture.*`）使用真实 `BotsView` 与模拟 `botApi`：Playwright 46 项断言通过，覆盖 375 / 400 / 1440、深浅色、模板版本与规则、待审 diff、应用/退回、草稿保护、自动化阻塞与确认边界、可读依据与原始技术详情；控制台错误 0。截图保存在本机 `.playwright-cli/phase3/`，不入库。
 - 未验证：真实后端整页权限联动、92 部署后表现、Firefox / Safari、真实触屏与读屏设备；93 生产未部署。
+
+## 16. 补缺验收（2026-12-28）
+
+- 派发幂等键按调用方、实例与原载荷校验，其他成员不能复用同一个 `request_id` 读取旧事项；回答、接受建议和关闭使用事项行锁，回答重放不重复 resume，并发关闭只写一次 `item.closed`。
+- 接受建议、重跑与自动化立即运行遵守同一用户和实例并发上限。立即运行重放已结束事项时返回原事项，不重新起跑、不把终态改回 `IN_PROGRESS`，也不追加 `run.started`；派发与重跑在取得容量锁后再次检查幂等结果。
+- `/bots` 实例列表对多个工作区候选合并为有界 `authorize-ask`；列表读取只投影 `IN_PROGRESS` 事项。分页被权限过滤为空但仍有后续游标时，总览显示「继续查找」，不再同时显示终态空文案和「加载更多」。
+- 验证：`test_bot_ledger.py`、`test_bot_overview_api.py`、`test_bot_chat_api.py` 共 71 项通过；多轮对话历史投影原回归用例已复跑通过。前端完整 509 项单测、`lint:check` 与 `build` 通过；真实 Edge 浏览器夹具的 `filtered-empty` 场景验证了首屏「继续查找」、继续加载后切换终态空态，控制台错误为 0。
+- 未验证：真实整页跨仓库权限联调、92 / 93 部署、Firefox / Safari、真实触屏与读屏设备；本轮不修改运行实例。
