@@ -354,7 +354,7 @@ const runAction = async (action, payload = {}) => {
     await load()
     if (result?.instance) emit('updated', result.instance)
   } catch (failure) {
-    handleActionFailure(failure, action)
+    handleActionFailure(failure)
   } finally {
     actionBusy.value = ''
   }
@@ -367,7 +367,7 @@ const successText = (action) => {
   return '工作区绑定已更新。'
 }
 
-const handleActionFailure = (failure, action) => {
+const handleActionFailure = (failure) => {
   const code =
     failure?.response?.data?.code ||
     failure?.response?.data?.error_code ||
@@ -407,7 +407,7 @@ const runPublish = () => {
       await load()
       if (result?.instance) emit('updated', result.instance)
     })
-    .catch((failure) => handleActionFailure(failure, 'publish'))
+    .catch((failure) => handleActionFailure(failure))
     .finally(() => {
       actionBusy.value = ''
     })

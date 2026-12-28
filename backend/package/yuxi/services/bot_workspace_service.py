@@ -9,7 +9,6 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-
 from yuxi.repositories.bot_repository import BotRepository
 from yuxi.services import bot_service, plane_bot_client
 from yuxi.services.bot_errors import BotError
