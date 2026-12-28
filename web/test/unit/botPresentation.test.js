@@ -5,6 +5,9 @@ import {
   botApprovalLabel,
   botDispatchReceipt,
   botEntryHints,
+  botIsArchived,
+  botStatusDetail,
+  botStatusLabel,
   botTemplatePolicy,
   botTemplateVersion,
   botWorkAgreement,
@@ -278,4 +281,22 @@ test('记忆整理事件先显示待审，确认后才显示已生效', () => {
   assert.equal(timeline.entries[2].label, '记忆整理 v4 已退回')
   assert.equal(timeline.entries[2].detail, '当前生效记忆保持不变')
   assert.equal(timeline.entries[2].tone, 'muted')
+})
+
+test('生命周期状态区分归档、旧绑定失败与可重试接入', () => {
+  const archived = {
+    status: 'PAUSED',
+    archived_at: '2026-12-28T01:00:00Z'
+  }
+  assert.equal(botIsArchived(archived), true)
+  assert.equal(botStatusLabel(archived), '已移除')
+  assert.match(botStatusDetail(archived), /历史与记忆/)
+
+  const legacyInvalid = { status: 'INVALID', invalid_reason: 'binding_revoked' }
+  assert.equal(botStatusLabel(legacyInvalid), '接入失败')
+  assert.equal(botStatusDetail(legacyInvalid), 'Plane 接入未完成')
+
+  const retryable = { status: 'PENDING_BINDING', binding_error: 'binding_failed' }
+  assert.equal(botStatusLabel(retryable), '等待重试')
+  assert.equal(botStatusDetail(retryable), '上次接入失败，可以重新接入')
 })

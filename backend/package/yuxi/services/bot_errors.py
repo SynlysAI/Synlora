@@ -10,6 +10,7 @@ ERROR_STATUS: dict[str, int] = {
     "bot_instance_not_found": 404,
     "bot_instance_invalid": 409,
     "bot_instance_pending_binding": 409,
+    "bot_instance_archived": 409,
     "bot_not_askable": 403,
     "bot_item_not_found": 404,
     "bot_item_already_closed": 409,
@@ -30,6 +31,7 @@ ERROR_STATUS: dict[str, int] = {
     "bot_draft_not_found": 404,
     "bot_request_conflict": 409,
     "plane_authorize_denied": 403,
+    "plane_account_not_linked": 409,
     "plane_unavailable": 503,
     # M1 扩展：总开关关闭、管理动作越权与通用请求校验。
     "bot_disabled": 404,

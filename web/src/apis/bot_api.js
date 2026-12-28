@@ -20,7 +20,12 @@ export const botApi = {
   /** 列出当前用户可问的常驻 Bot 实例。 */
   listInstances: (params = {}) =>
     apiGet(
-      `/api/bots${queryString({ limit: 100, plane_workspace_id: params.plane_workspace_id, cursor: params.cursor })}`
+      `/api/bots${queryString({
+        limit: 100,
+        archived: params.archived,
+        plane_workspace_id: params.plane_workspace_id,
+        cursor: params.cursor
+      })}`
     ),
 
   /** 聚合当前用户可问实例的待处理 / 进行中事项。 */
@@ -52,6 +57,20 @@ export const botApi = {
     apiPatch(`/api/bots/${encodeURIComponent(instanceId)}`, {
       request_id: requestId('bot-update'),
       ...payload
+    }),
+
+  /** 停止并移除个人或团队实例；历史、运行与记忆保留。 */
+  archiveInstance: (instanceId, revision) =>
+    apiPost(`/api/bots/${encodeURIComponent(instanceId)}/archive`, {
+      request_id: requestId('bot-archive'),
+      revision
+    }),
+
+  /** 重新启用已移除或旧接入失败的实例，保留原历史。 */
+  reactivateInstance: (instanceId, revision) =>
+    apiPost(`/api/bots/${encodeURIComponent(instanceId)}/reactivate`, {
+      request_id: requestId('bot-reactivate'),
+      revision
     }),
 
   /** 模板库：目录里发布 Bot 声明的主智能体。 */

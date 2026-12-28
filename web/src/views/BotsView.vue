@@ -45,7 +45,7 @@
                   :class="`status-dot--${statusTone(instance)}`"
                   aria-hidden="true"
                 ></span>
-                <span>{{ statusLabel(instance) }}</span>
+                <span>{{ botStatusLabel(instance) }}</span>
                 <span aria-hidden="true">·</span>
                 <span>{{ botLastActivityLabel(instance) }}</span>
                 <span v-if="profileSyncWarning" class="sync-inline"
@@ -88,8 +88,19 @@
         {{ notice.text }}
       </p>
 
+      <div v-if="botIsArchived(instance)" class="notice notice--warning" role="status">
+        <span>该 Bot 已移除，历史、运行与记忆仍保留；再次启用会复用原实例。</span>
+        <RouterLink to="/bot-templates" class="btn">到模板库重新启用</RouterLink>
+      </div>
+
       <div
-        v-if="instance && botUsesPlane(instance) && !instance.plane_workspace && planeAccountLinked"
+        v-if="
+          instance &&
+          !botIsArchived(instance) &&
+          botUsesPlane(instance) &&
+          !instance.plane_workspace &&
+          planeAccountLinked
+        "
         class="notice notice--warning"
         role="status"
       >
@@ -297,9 +308,11 @@ import {
 } from '@/utils/botOverview'
 import {
   botApprovalLabel,
+  botIsArchived,
   botLastActivityLabel,
   botPurpose,
-  botPurposePending
+  botPurposePending,
+  botStatusLabel
 } from '@/utils/botPresentation'
 
 const route = useRoute()
@@ -331,6 +344,7 @@ const canAttachWorkspace = computed(() => {
     botUsesPlane(current) &&
     !current.plane_workspace &&
     current.visibility !== 'workspace' &&
+    !botIsArchived(current) &&
     current.status !== 'INVALID' &&
     String(current.owner_uid || '') === String(userStore.uid || '')
   )
@@ -371,14 +385,8 @@ const visibilityLabel = (bot) => {
   if (bot.visibility === 'team') return '团队'
   return '个人'
 }
-const statusLabel = (bot) =>
-  ({
-    ACTIVE: '可用',
-    PAUSED: '已暂停',
-    INVALID: '实例失效',
-    PENDING_BINDING: '等待接入'
-  })[bot.status] || bot.status
 const statusTone = (bot) => {
+  if (botIsArchived(bot)) return 'muted'
   if (bot.status === 'ACTIVE') return 'active'
   if (bot.status === 'INVALID') return 'danger'
   return 'warning'

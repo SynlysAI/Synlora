@@ -50,6 +50,8 @@ def _instance(**changes) -> BotInstance:
         "plane_ask_user_ids": [],
         "status": "ACTIVE",
         "invalid_reason": "",
+        "binding_error": "",
+        "archived_at": None,
         "approval_mode": None,
         "memory_enabled": True,
         "look_around_enabled": False,
@@ -121,6 +123,16 @@ def test_instance_serialization_matches_contract():
                 status="INVALID",
                 invalid_reason="binding_revoked",
                 approval_mode="always_trust",
+            )
+        ),
+    )
+    _validate(
+        "bot-instance.v1",
+        bot_service.serialize_instance(
+            _instance(
+                status="PAUSED",
+                archived_at=utc_now_naive(),
+                binding_error="binding_failed",
             )
         ),
     )

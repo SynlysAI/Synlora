@@ -49,7 +49,7 @@
             </span>
             <span class="bot-list-chip">{{ visibilityLabel(instance) }}</span>
             <span class="bot-list-chip" :class="`bot-list-chip--${statusTone(instance)}`">
-              {{ statusLabel(instance) }}
+              {{ botStatusLabel(instance) }}
             </span>
           </span>
         </RouterLink>
@@ -65,6 +65,11 @@ import { Loader2, Plus, Search } from '@lucide/vue'
 import BotAvatar from '@/components/BotAvatar.vue'
 import { useBotsStore } from '@/stores/bots'
 import { botUsesPlane } from '@/utils/botRuns'
+import {
+  botIsArchived,
+  botStatusDetail,
+  botStatusLabel
+} from '@/utils/botPresentation'
 
 const botsStore = useBotsStore()
 const { instances, isLoading, error, planeAccountLinked } = storeToRefs(botsStore)
@@ -90,21 +95,17 @@ const visibilityLabel = (instance) => {
   if (instance.visibility === 'team') return '团队'
   return '个人'
 }
-const statusLabel = (instance) =>
-  ({
-    ACTIVE: '可派发',
-    PAUSED: '已暂停',
-    INVALID: '实例失效',
-    PENDING_BINDING: '等待接入'
-  })[instance.status] || instance.status
 const statusTone = (instance) => {
+  if (botIsArchived(instance)) return 'muted'
   if (instance.status === 'ACTIVE') return 'active'
   if (instance.status === 'INVALID') return 'danger'
   return 'warning'
 }
 const botMeta = (instance) => {
+  if (botIsArchived(instance) || instance.status === 'INVALID' || instance.binding_error) {
+    return botStatusDetail(instance)
+  }
   if (instance.status === 'PENDING_BINDING') return '等待接入 Plane'
-  if (instance.status === 'INVALID') return '实例失效'
   if (instance.status === 'PAUSED') return '已暂停'
   if (botUsesPlane(instance) && !instance.plane_workspace && planeAccountLinked.value) {
     return '未接入 Plane 工作区'

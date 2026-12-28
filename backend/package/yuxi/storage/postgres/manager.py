@@ -23,7 +23,7 @@ from yuxi.utils import logger
 from yuxi.utils.singleton import SingletonMeta
 
 AGENT_RUN_TERMINAL_STATUS_SQL = ", ".join(f"'{status}'" for status in AGENT_RUN_TERMINAL_STATUSES)
-BUSINESS_SCHEMA_VERSION = 20
+BUSINESS_SCHEMA_VERSION = 21
 KNOWLEDGE_SCHEMA_VERSION = 2
 SCHEMA_VERSION_TABLE = "yuxi_schema_migrations"
 # 常驻 Bot 账本表：迁移时按模型定义创建，避免手写 DDL 与模型漂移。
@@ -829,12 +829,44 @@ class PostgresManager(metaclass=SingletonMeta):
             version = await conn.scalar(
                 text(f"SELECT version FROM {SCHEMA_VERSION_TABLE} WHERE domain = 'business' FOR UPDATE")
             )
-            if version == BUSINESS_SCHEMA_VERSION:
+            if version in (20, BUSINESS_SCHEMA_VERSION):
                 return
             if version not in (None, 19):
                 raise RuntimeError(f"Unsupported business schema version: {version}")
             await conn.execute(
                 text("ALTER TABLE IF EXISTS bot_items ADD COLUMN IF NOT EXISTS start_error_code VARCHAR(64)")
+            )
+            await conn.execute(
+                text(f"""
+                    INSERT INTO {SCHEMA_VERSION_TABLE} (domain, version, applied_at)
+                    VALUES ('business', 20, CURRENT_TIMESTAMP)
+                    ON CONFLICT (domain) DO UPDATE
+                    SET version = 20, applied_at = EXCLUDED.applied_at
+                """)
+            )
+
+    async def upgrade_bot_lifecycle_schema(self) -> None:
+        """为常驻 Bot 增加归档与精确接入错误字段，并原子记录 business v21。"""
+        self._check_initialized()
+        async with self.async_engine.begin() as conn:
+            version = await conn.scalar(
+                text(f"SELECT version FROM {SCHEMA_VERSION_TABLE} WHERE domain = 'business' FOR UPDATE")
+            )
+            if version == BUSINESS_SCHEMA_VERSION:
+                return
+            if version not in (None, 20):
+                raise RuntimeError(f"Unsupported business schema version: {version}")
+            await conn.execute(
+                text(
+                    "ALTER TABLE IF EXISTS bot_instances "
+                    "ADD COLUMN IF NOT EXISTS archived_at TIMESTAMP WITHOUT TIME ZONE"
+                )
+            )
+            await conn.execute(
+                text(
+                    "ALTER TABLE IF EXISTS bot_instances "
+                    "ADD COLUMN IF NOT EXISTS binding_error VARCHAR(48) NOT NULL DEFAULT ''"
+                )
             )
             await conn.execute(
                 text(f"""

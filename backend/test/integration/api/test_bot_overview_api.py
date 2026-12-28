@@ -52,6 +52,25 @@ async def _add_instance(integration, *, owner: User, slug: str = "plane-topic-pa
         }
         payload.update(overrides)
         has_workspace = bool(payload.get("plane_workspace"))
+        if has_workspace:
+            workspace_id = str(payload["plane_workspace"].get("workspace_id") or "")
+            existing_link = await db.scalar(
+                select(PlaneAccountLink).where(
+                    PlaneAccountLink.synlora_user_id == int(owner.id),
+                    PlaneAccountLink.plane_workspace_id == workspace_id,
+                )
+            )
+            if existing_link is None:
+                db.add(
+                    PlaneAccountLink(
+                        account_link_id=f"overview-owner-link-{uuid.uuid4().hex[:12]}",
+                        plane_workspace_id=workspace_id,
+                        plane_user_id=f"overview-user-{uuid.uuid4().hex[:12]}",
+                        synlora_user_id=int(owner.id),
+                        synlora_username=owner.username,
+                    )
+                )
+                await db.flush()
         instance = await bot_service.create_instance(
             db,
             user=owner,

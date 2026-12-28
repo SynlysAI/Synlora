@@ -101,8 +101,8 @@ async def test_native_list_reports_plane_account_linked(monkeypatch):
     """列表响应带上账号是否绑定 Plane，供前端显示未接入提示。"""
     router = _router()
 
-    async def fake_list_visible(db, *, user, plane_workspace_id=None, limit=50, cursor=None):
-        del db, user, plane_workspace_id, limit, cursor
+    async def fake_list_visible(db, *, user, plane_workspace_id=None, archived="exclude", limit=50, cursor=None):
+        del db, user, plane_workspace_id, archived, limit, cursor
         return [], None
 
     class _Repo:
@@ -243,6 +243,10 @@ def test_plane_workspace_admin_claim_grants_management_only_for_same_workspace()
     instance.visibility = "personal"
     assert bot_service.can_manage_instance(instance, admin) is False
     assert bot_memory_service.can_read_memory(instance, admin) is False
+    platform_admin = SimpleNamespace(uid="platform-admin", role="admin", plane_admin_workspace_id="")
+    instance.plane_workspace_id = workspace_id
+    assert bot_service.can_manage_instance(instance, platform_admin) is False
+    assert bot_memory_service.can_read_memory(instance, platform_admin) is False
     instance.visibility = "workspace"
     admin.plane_admin_workspace_id = other_workspace
     assert bot_service.can_manage_instance(instance, admin) is False

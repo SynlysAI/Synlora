@@ -203,14 +203,45 @@ export const botWorkAgreement = (instance) => [
   { label: '记忆', value: instance?.memory_enabled ? '已开启 · 修订需审阅' : '未开启' }
 ]
 
-/** 实例状态的用户语言。 */
-export const botStatusLabel = (status) =>
-  ({
-    ACTIVE: '可派发',
-    PENDING_BINDING: '等待接入 Plane',
-    PAUSED: '已暂停',
-    INVALID: '实例失效'
-  })[status] || status
+/** 是否已经从用户的常驻 Bot 列表移除并归档。 */
+export const botIsArchived = (instance) => Boolean(instance?.archived_at)
+
+/** 实例状态的用户语言；失效绑定的旧记录按接入失败说明。 */
+export const botStatusLabel = (value) => {
+  const instance = value && typeof value === 'object' ? value : null
+  if (botIsArchived(instance)) return '已移除'
+  const status = instance?.status || value
+  if (status === 'INVALID') {
+    return instance?.invalid_reason === 'binding_revoked' ? '接入失败' : '实例不可用'
+  }
+  if (status === 'PENDING_BINDING' && instance?.binding_error) return '等待重试'
+  return (
+    {
+      ACTIVE: '可派发',
+      PENDING_BINDING: '等待接入 Plane',
+      PAUSED: '已暂停'
+    }[status] || status
+  )
+}
+
+/** 解释实例为什么不能派发，以及当前可做的动作。 */
+export const botStatusDetail = (instance) => {
+  if (botIsArchived(instance)) return '已移除，历史与记忆仍保留'
+  if (instance?.binding_error === 'plane_account_not_linked') {
+    return '当前账号尚未关联该 Plane 工作区'
+  }
+  if (instance?.binding_error === 'binding_failed') return '上次接入失败，可以重新接入'
+  if (instance?.status === 'INVALID') {
+    if (instance?.invalid_reason === 'binding_revoked') return 'Plane 接入未完成'
+    if (instance?.invalid_reason === 'owner_inactive') return '启用者账号已不可用'
+    if (instance?.invalid_reason === 'unattended_revoked') return '无人值守授权已撤销'
+    return 'Bot 定义或目录状态不可用'
+  }
+  if (instance?.status === 'ACTIVE') return '可按当前授权派发和处理事项'
+  if (instance?.status === 'PENDING_BINDING') return '正在接入 Plane 工作区'
+  if (instance?.status === 'PAUSED') return '已暂停，可恢复使用'
+  return botStatusLabel(instance)
+}
 
 /** 将时间格式化为紧凑的本地时间。 */
 export const formatBotTimestamp = (value, now = Date.now()) => {

@@ -76,7 +76,12 @@ test('只有可派发实例参与总览计数，队伍摘要优先显示待你�
   const counts = overviewCountsFromInstances([
     { status: 'ACTIVE', counts: { needs_you: 2, in_progress: 1 } },
     { status: 'PAUSED', counts: { needs_you: 8, in_progress: 4 } },
-    { status: 'ACTIVE', counts: { needs_you: 0, in_progress: 3, suggested: 2 } }
+    { status: 'ACTIVE', counts: { needs_you: 0, in_progress: 3, suggested: 2 } },
+    {
+      status: 'ACTIVE',
+      archived_at: '2026-12-28T01:00:00Z',
+      counts: { needs_you: 9, in_progress: 9 }
+    }
   ])
   assert.deepEqual(counts, { needs_you: 2, in_progress: 4 })
   assert.deepEqual(overviewTeamSummary({ counts: { needs_you: 1, in_progress: 3 } }), {
@@ -91,6 +96,10 @@ test('只有可派发实例参与总览计数，队伍摘要优先显示待你�
     label: '等待接入',
     tone: 'warning'
   })
+  assert.deepEqual(
+    overviewBotStatus({ status: 'INVALID', invalid_reason: 'binding_revoked' }),
+    { label: '接入失败', tone: 'danger' }
+  )
 })
 
 test('返回总览保留页签、滚动位置和触发项', () => {

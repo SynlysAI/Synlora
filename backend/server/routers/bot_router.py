@@ -58,6 +58,7 @@ async def _instance_with_counts(db: AsyncSession, instance, *, user) -> dict[str
 @bot_router.get("")
 async def list_bots(
     plane_workspace_id: str | None = None,
+    archived: str = "exclude",
     limit: int = Query(50, ge=1, le=100),
     cursor: str | None = None,
     user: User = Depends(get_required_user),
@@ -69,6 +70,7 @@ async def list_bots(
         db,
         user=user,
         plane_workspace_id=plane_workspace_id,
+        archived=archived,
         limit=limit,
         cursor=cursor,
     )
@@ -487,6 +489,32 @@ async def attach_workspace(
         user=user,
         workspace_id=workspace_id,
     )
+    return await _instance_with_counts(db, instance, user=user)
+
+
+@bot_router.post("/{instance_id}/archive")
+async def archive_bot(
+    instance_id: str,
+    payload: dict = Body(...),
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """移除个人或团队实例；历史与记忆保留。"""
+    instance = await bot_service.get_instance(db, user=user, instance_id=instance_id, for_manage=True)
+    instance = await bot_service.archive_instance(db, user=user, instance=instance, payload=payload)
+    return await _instance_with_counts(db, instance, user=user)
+
+
+@bot_router.post("/{instance_id}/reactivate")
+async def reactivate_bot(
+    instance_id: str,
+    payload: dict = Body(...),
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """重新启用已移除或旧接入失败的实例，保留原历史。"""
+    instance = await bot_service.get_instance(db, user=user, instance_id=instance_id, for_manage=True)
+    instance = await bot_service.reactivate_instance(db, user=user, instance=instance, payload=payload)
     return await _instance_with_counts(db, instance, user=user)
 
 

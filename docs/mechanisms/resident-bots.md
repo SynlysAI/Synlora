@@ -6,7 +6,7 @@
 
 - `agents.config_json.bot` 是可发布声明；`bot_instances` 保存一次启用及可见性、配额和开关。
 - `bot_items` 一本账，保存完成标准 `done_means` 与关闭说明 `close_note`；`bot_item_events` 是按全局 `seq` 追加的事件流；`bot_automations` 保存定时、事件、四处看看与夜间整理。
-- `bot_memories` 保存当前生效记忆与生效修订号，`bot_memory_revisions` 追加保存全部修订；夜间整理只写入待审修订，确认前不更新生效正文。正文只给 owner 与管理员读写。
+- `bot_memories` 保存当前生效记忆与生效修订号，`bot_memory_revisions` 追加保存全部修订；夜间整理只写入待审修订，确认前不更新生效正文。正文只给 owner 与绑定同一工作区的 Plane 管理员读写。
 - `bot_plan_imports` 保存 Plane 旧计划到实例、自动化的稳定映射，`bot_plan_import_requests` 保存导入与回滚请求的幂等结果。
 - `bot_dispatch_samples` 只保存事项 ID、人工标签和稳定原因码；`bot_alert_states` 只保存告警状态、聚合值与阈值。
 - Plane 的绑定、授权、投递与收件箱仍是 Plane 侧数据，Synlora 不复制完整报告正文或用本地状态替代授权。
@@ -67,10 +67,21 @@ Plane 导出的每项旧计划带稳定 `plan_id`、`legacy-plan-<plan_id>` 幂�
 
 存量实例通过 `POST /api/bots/{instance_id}/attach-workspace/` 接入；多工作区账号用 `GET /api/bots/plane-workspaces/` 选择。绑定失败保留 `PENDING_BINDING` 并由 outbox 重试。
 
+## 生命周期与可见性
+
+个人实例只对 owner 可见，团队实例对指定部门或成员可见；Synlora 平台管理员不会因角色获得查看或管理他人个人、团队实例的权限。工作区实例由当前 Plane 工作区管理员按工作区管理，平台观测仍只读聚合指标，不返回个人实例内容。
+
+显式带 `plane_workspace` 启用或接入工作区前，服务先确认当前 Synlora 用户已有该工作区的 `plane_account_links` 映射；缺少映射返回 `plane_account_not_linked`，不先创建空实例。自动继承唯一工作区时映射已经由查询确认。临时绑定失败保持 `PENDING_BINDING` 并写入 `binding_error=binding_failed`；映射在重试期间消失时写入 `plane_account_not_linked`。绑定或撤绑 outbox 重试耗尽只记录失败，不再把实例改成 `INVALID(binding_revoked)`。
+
+个人与团队实例的 owner 可通过 `POST /api/bots/{instance_id}/archive` 移除实例：停止新派发、接受建议、重跑与调度，撤销 Plane 绑定、写入 `archived_at` 并把状态置为 `PAUSED`。归档实例保留只读历史；定义修改、记忆写入/撤销/审阅、自动化修改/删除以及归档后新产生的整理结果都按 `bot_instance_archived` 拒绝，已有事项仍可查看和关闭。`GET /api/bots` 与 `/api/v1/bots` 默认 `archived=exclude`，owner 可用 `include` 或 `only` 读取归档历史。再次调用 `POST /api/bots/{instance_id}/reactivate`（或同作用域重新启用）复用原实例并恢复历史，不创建同名副本；原实例带 Plane 工作区但账号映射已失效时拒绝恢复并保留归档状态。工作区实例不下架到个人作用域，仍由 Plane 工作区设置管理上下架。接口不提供物理删除，事项、运行、记忆与审计全部保留。
+
+归档后即使绑定或订阅同步仍有失败重试，列表可见性、调度领取、事件匹配、任务订阅和派发校验都会先排除 `archived_at`。数据库迁移 business schema v21 增加 `archived_at` 与 `binding_error`；历史 `INVALID(binding_revoked)` 仅作为旧数据保留并按接入失败展示，不再生成新记录。
+
 ## 失败与恢复
 
 - 导入的创建者未绑定、绑定歧义或用户停用时返回 `needs_attention`；Bot 缺失、未批准、作用域冲突或参数不合法也保留源计划并等重试或人工处理。
-- 对 Plane 的绑定、结算和订阅同步失败进入 `bot_outbox_calls` 重试；不会把未完成调用伪装成成功。
+- 对 Plane 的绑定、结算和订阅同步失败进入 `bot_outbox_calls` 重试；绑定失败保留等待状态并记录稳定原因，不会把未完成调用伪装成成功或失效撤销。
+- 运维清理失效实例使用 `backend/scripts/archive_invalid_bot_instances.py`，默认 dry-run，仅接受 `INVALID` ID，显式 `--apply` 才调用标准归档用例。
 - 调度用事务锁和唯一幂等键保证同一自动化、事项或事件只消费一次；并发与每日无值守额度不足时记录跳过，不排队。
 - `SYNLORA_BOTS_ENABLED=false` 停止下发、接收触发和 Bot 端点，但保留账本、映射与数据，供独立回滚。
 
@@ -80,6 +91,7 @@ Plane 导出的每项旧计划带稳定 `plan_id`、`legacy-plan-<plan_id>` 幂�
 - 账本、调度与迁移：`backend/package/yuxi/services/bot_service.py`、`bot_scheduler.py`、`bot_plan_import.py`、`backend/package/yuxi/repositories/bot_*.py`。
 - 记忆审阅与自动化边界：`backend/package/yuxi/services/bot_memory_service.py` 的 `read_memory` / `read_memory_revision` / `apply_upkeep_output` / `acknowledge_memory_review`、`backend/package/yuxi/services/bot_service.py` 的 `update_automation`、`web/src/components/bots/BotMemoryPanel.vue`、`web/src/components/bots/BotAutomationsPanel.vue`。
 - 主对话投影：`backend/server/routers/bot_router.py`、`backend/package/yuxi/services/bot_service.py` 的 `list_chat` / `_chat_history`、`web/src/components/bots/BotChatPanel.vue`。
+- 生命周期：`backend/package/yuxi/services/bot_service.py` 的 `archive_instance` / `reactivate_instance`、`backend/scripts/archive_invalid_bot_instances.py`、`web/src/components/bots/BotLifecyclePanel.vue`、`web/src/views/BotTemplatesView.vue`。
 - 跨 Bot 总览：`backend/package/yuxi/services/bot_service.py` 的 `list_overview_items` / `_askable_instances`、`backend/server/routers/bot_router.py`、`backend/server/routers/bot_compat_router.py`、`web/src/views/BotsView.vue`、`web/src/components/bots/BotOverview.vue`。
 - 观测与告警：`backend/package/yuxi/services/bot_observability_service.py`、`backend/package/yuxi/services/plane_projection_loop.py`。
 - 周报 Bot：`backend/package/yuxi/agents/presets/plane_automation/weekly_report.py`、`backend/package/yuxi/services/plane_mcp_client.py`、`backend/package/yuxi/agents/tool_approval.py`、`backend/test/unit/agents/test_weekly_report_bot.py`。

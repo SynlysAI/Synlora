@@ -21,7 +21,7 @@
           <span class="sr-only">搜索模板</span>
           <input v-model="keyword" type="search" placeholder="搜索名称或职责" />
         </label>
-        <span class="muted">共 {{ filteredTemplates.length }} 个模板</span>
+        <span class="muted">共 {{ visibleTemplates.length }} 个模板</span>
       </div>
 
       <p v-if="notice" class="notice" role="status" :class="`notice--${notice.kind}`">
@@ -36,13 +36,13 @@
         <span>{{ loadError }}</span>
         <button type="button" @click="load">重试</button>
       </div>
-      <div v-else-if="!filteredTemplates.length" class="empty">
+      <div v-else-if="!visibleTemplates.length" class="empty">
         <Search :size="24" aria-hidden="true" />
         <h2>{{ keyword ? '没有匹配的模板' : '暂无可用模板' }}</h2>
         <p>可以回主对话一句话创建一个自建 Bot。</p>
       </div>
       <div v-else class="grid">
-        <article v-for="template in filteredTemplates" :key="template.slug" class="card">
+        <article v-for="template in visibleTemplates" :key="template.slug" class="card">
           <div class="card-head">
             <BotAvatar :avatar="template.bot?.avatar" :name="template.name" :size="40" />
             <div class="card-title-wrap">
@@ -91,6 +91,48 @@
           </div>
         </article>
       </div>
+
+      <section v-if="archivedInstances.length" class="archived-section" aria-label="已移除的 Bot">
+        <button
+          type="button"
+          class="archived-toggle"
+          :aria-expanded="showArchived"
+          @click="showArchived = !showArchived"
+        >
+          <span>已移除的 Bot（{{ archivedInstances.length }}）</span>
+          <span>{{ showArchived ? '收起' : '查看' }}</span>
+        </button>
+        <ul v-if="showArchived" class="archived-list">
+          <li v-for="instance in archivedInstances" :key="instance.instance_id">
+            <BotAvatar
+              :avatar="instance.display?.avatar"
+              :name="instanceName(instance)"
+              :size="28"
+            />
+            <span class="archived-copy">
+              <strong>{{ instanceName(instance) }}</strong>
+              <small>
+                {{ visibilityOf(instance) }} · 移除于
+                {{ formatBotTimestamp(instance.archived_at) || '较早时间' }}
+              </small>
+            </span>
+            <RouterLink
+              :to="`/bots/${instance.instance_id}/settings/lifecycle`"
+              class="btn"
+            >
+              查看
+            </RouterLink>
+            <button
+              type="button"
+              class="btn btn-primary"
+              :disabled="reactivatingId === instance.instance_id"
+              @click="reactivateArchived(instance)"
+            >
+              重新启用
+            </button>
+          </li>
+        </ul>
+      </section>
     </div>
 
     <a-drawer
@@ -292,6 +334,7 @@ import BotAvatar from '@/components/BotAvatar.vue'
 import { botApi } from '@/apis/bot_api'
 import { useBotsStore } from '@/stores/bots'
 import {
+  formatBotTimestamp,
   botPurpose,
   botPurposePending,
   botTemplatePolicy,
@@ -303,6 +346,9 @@ const botsStore = useBotsStore()
 const planeAccountLinked = computed(() => botsStore.planeAccountLinked)
 
 const templates = ref([])
+const archivedInstances = ref([])
+const showArchived = ref(false)
+const reactivatingId = ref('')
 const loading = ref(false)
 const loadError = ref('')
 const keyword = ref('')
@@ -322,6 +368,14 @@ const filteredTemplates = computed(() => {
       .includes(needle)
   )
 })
+
+const visibleTemplates = computed(() =>
+  filteredTemplates.value.filter((template) => {
+    if (template.origin !== 'custom' || !botsStore.hasLoaded) return true
+    const archived = archivedInstances.value.some((instance) => instance.bot_slug === template.slug)
+    return !archived || instancesFor(template).length > 0
+  })
+)
 
 const filteredMembers = computed(() => {
   const needle = String(enableState.value?.memberQuery || '')
@@ -345,6 +399,12 @@ const enableBoundary = computed(() => {
 })
 
 const originLabel = (template) => (template.origin === 'preset' ? '官方模板' : '自建模板')
+const instanceName = (instance) => instance.display?.name || instance.bot_slug || 'Bot'
+const visibilityOf = (instance) => {
+  if (instance.visibility === 'workspace') return '工作区'
+  if (instance.visibility === 'team') return '团队'
+  return '个人'
+}
 
 const toolTiers = (template) =>
   Array.isArray(template.bot?.capabilities?.requires_tools)
@@ -418,10 +478,44 @@ const load = async () => {
     const templateResponse = await botApi.listTemplates()
     templates.value = Array.isArray(templateResponse?.templates) ? templateResponse.templates : []
     await botsStore.loadInstances({ force: true }).catch(() => undefined)
+    const archivedResponse = await botApi
+      .listInstances({ archived: 'only' })
+      .catch(() => ({ instances: [] }))
+    archivedInstances.value = Array.isArray(archivedResponse?.instances)
+      ? archivedResponse.instances
+      : []
   } catch (error) {
     loadError.value = error?.response?.data?.detail?.message || error?.message || '模板加载失败'
   } finally {
     loading.value = false
+  }
+}
+
+const reactivateArchived = async (instance) => {
+  if (reactivatingId.value) return
+  reactivatingId.value = instance.instance_id
+  notice.value = null
+  try {
+    const restored = await botApi.reactivateInstance(
+      instance.instance_id,
+      instance.revision
+    )
+    await botsStore.loadInstances({ force: true }).catch(() => undefined)
+    archivedInstances.value = archivedInstances.value.filter(
+      (entry) => entry.instance_id !== instance.instance_id
+    )
+    notice.value = { kind: 'success', text: '已恢复原实例，历史与记忆继续保留。' }
+    if (restored?.instance_id) await router.push(`/bots/${restored.instance_id}`)
+  } catch (error) {
+    notice.value = {
+      kind: 'error',
+      text:
+        error?.response?.data?.detail?.message ||
+        error?.message ||
+        '重新启用失败，请先在 Plane 完成账号关联后重试'
+    }
+  } finally {
+    reactivatingId.value = ''
   }
 }
 
@@ -602,6 +696,65 @@ h1 {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
   gap: 12px;
+}
+
+.archived-section {
+  margin-top: 8px;
+  border-top: 1px solid var(--gray-150);
+}
+
+.archived-toggle {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 0 8px;
+  border: 0;
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.archived-toggle:hover {
+  color: var(--color-text);
+}
+
+.archived-list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.archived-list li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--gray-150);
+}
+
+.archived-copy {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.archived-copy strong {
+  overflow: hidden;
+  font-size: 12px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.archived-copy small {
+  color: var(--color-text-tertiary);
+  font-size: 10px;
 }
 
 .card {
@@ -1048,6 +1201,14 @@ h1 {
   .toolbar {
     align-items: flex-start;
     flex-direction: column;
+  }
+
+  .archived-list li {
+    flex-wrap: wrap;
+  }
+
+  .archived-copy {
+    flex-basis: calc(100% - 40px);
   }
 }
 </style>

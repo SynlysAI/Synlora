@@ -177,3 +177,63 @@ async def test_memory_api_keeps_upkeep_revision_pending_until_confirmed(integrat
     assert kept.json()["content"] == "新记忆"
     assert kept.json()["revision"] == 2
     assert kept.json()["pending_review_revision"] == 0
+
+
+@pytest.mark.asyncio
+async def test_bot_lifecycle_api_archives_hides_and_reactivates_same_instance(integration):
+    """HTTP 生命周期：归档后默认列表隐藏，显式筛选可见，重新启用复用实例。"""
+    created = await integration.client.post(
+        "/api/bots",
+        headers=integration.member,
+        json={
+            "request_id": f"lifecycle-api-create-{uuid.uuid4().hex[:12]}",
+            "bot_slug": "plane-topic-patrol",
+            "visibility": "personal",
+            "memory_enabled": True,
+        },
+    )
+    assert created.status_code == 201, created.text
+    instance_id = created.json()["instance_id"]
+    revision = created.json()["revision"]
+
+    archived = await integration.client.post(
+        f"/api/bots/{instance_id}/archive",
+        headers=integration.member,
+        json={"request_id": f"lifecycle-api-archive-{uuid.uuid4().hex[:12]}", "revision": revision},
+    )
+    assert archived.status_code == 200, archived.text
+    assert archived.json()["status"] == "PAUSED"
+    assert archived.json()["archived_at"]
+
+    default_list = await integration.client.get("/api/bots", headers=integration.member)
+    archived_list = await integration.client.get(
+        "/api/bots",
+        headers=integration.member,
+        params={"archived": "only"},
+    )
+    assert instance_id not in {item["instance_id"] for item in default_list.json()["instances"]}
+    assert instance_id in {item["instance_id"] for item in archived_list.json()["instances"]}
+
+    restored = await integration.client.post(
+        f"/api/bots/{instance_id}/reactivate",
+        headers=integration.member,
+        json={
+            "request_id": f"lifecycle-api-reactivate-{uuid.uuid4().hex[:12]}",
+            "revision": archived.json()["revision"],
+        },
+    )
+    assert restored.status_code == 200, restored.text
+    assert restored.json()["instance_id"] == instance_id
+    assert restored.json()["status"] == "ACTIVE"
+    assert restored.json().get("archived_at") is None
+
+    compat_archived = await integration.client.post(
+        f"/api/v1/bots/{instance_id}/archive",
+        headers=integration.member,
+        json={
+            "request_id": f"lifecycle-compat-archive-{uuid.uuid4().hex[:12]}",
+            "revision": restored.json()["revision"],
+        },
+    )
+    assert compat_archived.status_code == 200, compat_archived.text
+    assert compat_archived.json()["status"] == "PAUSED"

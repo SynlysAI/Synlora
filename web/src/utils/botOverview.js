@@ -1,4 +1,4 @@
-import { formatBotTimestamp, itemSourceLabel } from './botPresentation.js'
+import { botIsArchived, botStatusLabel, formatBotTimestamp, itemSourceLabel } from './botPresentation.js'
 
 export const OVERVIEW_TABS = [
   { id: 'needs', status: 'NEEDS_YOU', label: '需要你处理' },
@@ -77,7 +77,7 @@ export const overviewItemMetaLabel = (item, instance, now = Date.now()) => {
 /** 页签计数只汇总当前可派发实例的真实事项计数。 */
 export const overviewCountsFromInstances = (instances = []) =>
   instances
-    .filter((instance) => instance?.status === 'ACTIVE')
+    .filter((instance) => instance?.status === 'ACTIVE' && !botIsArchived(instance))
     .reduce(
       (counts, instance) => {
         counts.needs_you += Number(instance?.counts?.needs_you || 0)
@@ -103,6 +103,13 @@ export const overviewTeamSummary = (instance) => {
 
 /** 队伍卡片的状态文字与语气。 */
 export const overviewBotStatus = (instance) => {
+  if (botIsArchived(instance)) return { label: '已移除', tone: 'muted' }
+  if (instance?.status === 'INVALID') {
+    return { label: botStatusLabel(instance), tone: 'danger' }
+  }
+  if (instance?.status === 'PENDING_BINDING' && instance?.binding_error) {
+    return { label: '等待重试', tone: 'warning' }
+  }
   if (instance?.status === 'ACTIVE') return { label: '可派发', tone: 'active' }
   if (instance?.status === 'PENDING_BINDING') return { label: '等待接入', tone: 'warning' }
   if (instance?.status === 'PAUSED') return { label: '已暂停', tone: 'warning' }

@@ -1584,6 +1584,8 @@ class BotInstance(Base):
     status = Column(String(24), nullable=False, default="PENDING_BINDING")
     pending_binding_since = Column(DateTime, nullable=True, comment="最近一次进入 PENDING_BINDING 的时间")
     invalid_reason = Column(String(32), nullable=False, default="")
+    binding_error = Column(String(48), nullable=False, default="", comment="最近一次接入失败原因")
+    archived_at = Column(DateTime, nullable=True, comment="用户移除实例的时间；历史与记忆继续保留")
     approval_mode = Column(String(24), nullable=True)
     memory_enabled = Column(Boolean, nullable=False, default=False)
     look_around_enabled = Column(Boolean, nullable=False, default=False)

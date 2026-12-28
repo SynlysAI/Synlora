@@ -52,9 +52,17 @@
             <h2>{{ activeModule.label }}</h2>
             <span>{{ activeModule.description }}</span>
           </header>
-          <BotSettingsPanel
+          <BotLifecyclePanel
+            v-if="activeSection === 'lifecycle'"
             :instance="instance"
             :can-manage="instance.can_manage === true"
+            @updated="onUpdated"
+            @archived="onArchived"
+          />
+          <BotSettingsPanel
+            v-else
+            :instance="instance"
+            :can-manage="instance.can_manage === true && !botIsArchived(instance)"
             :section="activeSection"
             @updated="onUpdated"
           />
@@ -67,20 +75,23 @@
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import {
   CalendarClock,
   CircleUserRound,
   ListChecks,
   Loader2,
   MessageSquare,
+  Power,
   ShieldCheck,
   SlidersHorizontal
 } from '@lucide/vue'
 import BotAvatar from '@/components/BotAvatar.vue'
+import BotLifecyclePanel from '@/components/bots/BotLifecyclePanel.vue'
 import BotSettingsPanel from '@/components/bots/BotSettingsPanel.vue'
 import { botApi } from '@/apis/bot_api'
 import { useBotsStore } from '@/stores/bots'
+import { botIsArchived } from '@/utils/botPresentation'
 
 const modules = [
   {
@@ -118,10 +129,17 @@ const modules = [
     label: '高级运行',
     description: '模型、步数与上下文限额',
     icon: SlidersHorizontal
+  },
+  {
+    id: 'lifecycle',
+    label: '实例管理',
+    description: '暂停、恢复与移除',
+    icon: Power
   }
 ]
 
 const route = useRoute()
+const router = useRouter()
 const botsStore = useBotsStore()
 const { hasLoaded } = storeToRefs(botsStore)
 
@@ -160,6 +178,12 @@ const onUpdated = (updated) => {
   instance.value = updated
   const index = botsStore.instances.findIndex((entry) => entry.instance_id === updated.instance_id)
   if (index >= 0) botsStore.instances.splice(index, 1, updated)
+}
+
+const onArchived = (updated) => {
+  const index = botsStore.instances.findIndex((entry) => entry.instance_id === updated.instance_id)
+  if (index >= 0) botsStore.instances.splice(index, 1)
+  void router.push('/bots')
 }
 
 watch(
@@ -393,10 +417,13 @@ onMounted(async () => {
 
   .settings-nav {
     position: static;
+    align-self: stretch;
     flex-direction: row;
     gap: 2px;
-    margin: 0 -14px;
-    padding: 0 14px 8px;
+    width: 100%;
+    max-width: 100%;
+    margin: 0;
+    padding: 0 0 8px;
     overflow-x: auto;
     border-bottom: 1px solid var(--gray-150);
   }

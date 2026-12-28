@@ -151,6 +151,7 @@ async def _serialize_instance(db: AsyncSession, instance, *, user: User) -> dict
 @bot_compat.get("/bots")
 async def list_bots(
     plane_workspace_id: str | None = None,
+    archived: str = "exclude",
     limit: int = Query(50, ge=1, le=100),
     cursor: str | None = None,
     authorization: str | None = Header(None),
@@ -165,6 +166,7 @@ async def list_bots(
         db,
         user=user,
         plane_workspace_id=plane_workspace_id,
+        archived=archived,
         limit=limit,
         cursor=cursor,
     )
@@ -326,6 +328,34 @@ async def patch_bot(
     _require_user(user)
     instance = await bot_service.get_instance(db, user=user, instance_id=instance_id, for_manage=True)
     instance = await bot_service.update_instance(db, user=user, instance=instance, payload=payload)
+    return await _serialize_instance(db, instance, user=user)
+
+
+@bot_compat.post("/bots/{instance_id}/archive")
+async def archive_bot(
+    instance_id: str,
+    payload: dict = Body(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """移除个人或团队实例；历史与记忆保留。"""
+    _require_user(user)
+    instance = await bot_service.get_instance(db, user=user, instance_id=instance_id, for_manage=True)
+    instance = await bot_service.archive_instance(db, user=user, instance=instance, payload=payload)
+    return await _serialize_instance(db, instance, user=user)
+
+
+@bot_compat.post("/bots/{instance_id}/reactivate")
+async def reactivate_bot(
+    instance_id: str,
+    payload: dict = Body(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """重新启用已移除或旧接入失败的实例，保留原历史。"""
+    _require_user(user)
+    instance = await bot_service.get_instance(db, user=user, instance_id=instance_id, for_manage=True)
+    instance = await bot_service.reactivate_instance(db, user=user, instance=instance, payload=payload)
     return await _serialize_instance(db, instance, user=user)
 
 

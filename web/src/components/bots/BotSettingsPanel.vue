@@ -3,8 +3,11 @@
     <p v-if="notice" class="notice" role="status" :class="`notice--${notice.kind}`">
       {{ notice.text }}
     </p>
-    <p v-if="!canManage" class="blocked-note" role="status">
-      只有启用者与管理员可以修改设置；当前页面保留只读查看。
+    <p v-if="botIsArchived(instance)" class="blocked-note" role="status">
+      该 Bot 已移除；历史与记忆继续保留，重新启用后再修改设置。
+    </p>
+    <p v-else-if="!canManage" class="blocked-note" role="status">
+      只有启用者与对应工作区管理员可以修改设置；当前页面保留只读查看。
     </p>
 
     <div v-if="loading" class="state" role="status">
@@ -548,7 +551,7 @@ import {
   cloneBotNotification,
   sanitizeBotNotification
 } from '@/utils/botSettings'
-import { botPurposePending } from '@/utils/botPresentation'
+import { botIsArchived, botPurposePending } from '@/utils/botPresentation'
 
 const props = defineProps({
   instance: { type: Object, required: true },

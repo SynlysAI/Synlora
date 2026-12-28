@@ -71,6 +71,19 @@ class BotRepository:
     async def get_instance_by_creation_request(self, request_id: str) -> BotInstance | None:
         return await self.db.scalar(select(BotInstance).where(BotInstance.creation_request_id == str(request_id)))
 
+    async def list_archived_instances_for_scope(self, *, bot_slug: str, scope_key: str) -> list[BotInstance]:
+        """列出同一作用域内已移除的实例，供再次启用时复用原历史。"""
+        result = await self.db.execute(
+            select(BotInstance)
+            .where(
+                BotInstance.bot_slug == bot_slug,
+                BotInstance.scope_key == scope_key,
+                BotInstance.archived_at.is_not(None),
+            )
+            .order_by(BotInstance.archived_at.desc(), BotInstance.id.desc())
+        )
+        return list(result.scalars().all())
+
     async def add_instance(self, instance: BotInstance) -> BotInstance:
         self.db.add(instance)
         await self.db.flush()
@@ -538,6 +551,7 @@ class BotRepository:
                 BotAutomation.next_run_at.is_not(None),
                 BotAutomation.next_run_at <= now,
                 BotInstance.status == "ACTIVE",
+                BotInstance.archived_at.is_(None),
             )
             .order_by(BotAutomation.next_run_at.asc(), BotAutomation.id.asc())
             .with_for_update(skip_locked=True, of=BotAutomation)

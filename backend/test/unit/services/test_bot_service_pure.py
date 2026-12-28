@@ -35,6 +35,8 @@ def _instance(**changes) -> BotInstance:
         "plane_ask_user_ids": [],
         "status": "ACTIVE",
         "invalid_reason": "",
+        "binding_error": "",
+        "archived_at": None,
         "approval_mode": None,
         "memory_enabled": True,
         "look_around_enabled": False,
@@ -409,6 +411,16 @@ def test_serialize_instance_matches_contract_shape():
 
     invalid = bot_service.serialize_instance(_instance(status="INVALID", invalid_reason="binding_revoked"))
     assert invalid["invalid_reason"] == "binding_revoked"
+
+    archived = bot_service.serialize_instance(
+        _instance(
+            status="PAUSED",
+            archived_at=utc_now_naive(),
+            binding_error="binding_failed",
+        )
+    )
+    assert archived["archived_at"].endswith("Z")
+    assert archived["binding_error"] == "binding_failed"
 
     workspace = bot_service.serialize_instance(
         _instance(visibility="workspace", plane_workspace_id="w1", plane_ask_scope="users", plane_ask_user_ids=["u2"])

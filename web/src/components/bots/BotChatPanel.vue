@@ -163,7 +163,7 @@ import BotDecisionCard from '@/components/bots/BotDecisionCard.vue'
 import { botApi } from '@/apis/bot_api'
 import { useVisiblePolling } from '@/composables/useVisiblePolling'
 import { botChatComposerState, botChatMessage, botChatShouldPoll } from '@/utils/botChat'
-import { botDispatchReceipt, botEntryHints } from '@/utils/botPresentation'
+import { botDispatchReceipt, botEntryHints, botIsArchived, botStatusDetail } from '@/utils/botPresentation'
 
 const props = defineProps({
   instance: { type: Object, required: true }
@@ -190,22 +190,16 @@ let polling = false
 let disposed = false
 
 const botName = computed(() => props.instance.display?.name || props.instance.bot_slug || 'Bot')
-const instanceActive = computed(() => props.instance.status === 'ACTIVE')
+const instanceActive = computed(
+  () => props.instance.status === 'ACTIVE' && !botIsArchived(props.instance)
+)
 const entryHints = computed(() => botEntryHints(props.instance))
 const composerState = computed(() => botChatComposerState(items.value))
 const sendDisabled = computed(
   () =>
     !instanceActive.value || sending.value || !draft.value.trim() || composerState.value.disabled
 )
-const statusNote = computed(
-  () =>
-    props.instance.invalid_reason ||
-    (props.instance.status === 'PENDING_BINDING'
-      ? '等待接入 Plane 后继续使用。'
-      : props.instance.status === 'INVALID'
-        ? '实例当前已失效。'
-        : '实例当前已暂停。')
-)
+const statusNote = computed(() => `${botStatusDetail(props.instance)}。`)
 
 const formatTime = (value) => {
   if (!value) return ''

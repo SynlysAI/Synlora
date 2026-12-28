@@ -60,7 +60,7 @@
             class="bot-sidebar-item"
             :class="{
               active: route.params.instance_id === instance.instance_id,
-              'is-invalid': instance.status === 'INVALID'
+              'has-error': needsAttention(instance)
             }"
           >
             <BotAvatar :avatar="instance.display?.avatar" :name="botName(instance)" :size="26" />
@@ -90,7 +90,12 @@ import { ChevronDown, Loader2, Plus, RefreshCw } from '@lucide/vue'
 import BotAvatar from '@/components/BotAvatar.vue'
 import CollapseTransition from '@/components/common/CollapseTransition.vue'
 import { useBotsStore } from '@/stores/bots'
-import { botPurpose, sortBotInstances } from '@/utils/botPresentation'
+import {
+  botIsArchived,
+  botPurpose,
+  botStatusDetail,
+  sortBotInstances
+} from '@/utils/botPresentation'
 import { botUsesPlane } from '@/utils/botRuns'
 
 const route = useRoute()
@@ -102,9 +107,11 @@ const sortedInstances = computed(() => sortBotInstances(instances.value))
 
 const botName = (instance) => instance.display?.name || instance.bot_slug || 'Bot'
 const needsYou = (instance) => Number(instance.counts?.needs_you || 0)
+const needsAttention = (instance) =>
+  instance.status === 'INVALID' || Boolean(instance.binding_error || botIsArchived(instance))
 const botMeta = (instance) => {
+  if (needsAttention(instance)) return botStatusDetail(instance)
   if (instance.status === 'PENDING_BINDING') return '等待接入'
-  if (instance.status === 'INVALID') return '实例失效'
   if (instance.status === 'PAUSED') return '已暂停'
   if (botUsesPlane(instance) && !instance.plane_workspace && planeAccountLinked.value)
     return '未接入 Plane'
@@ -250,8 +257,7 @@ onMounted(() => {
   color: var(--color-text);
 }
 
-.bot-sidebar-item.is-invalid {
-  background: var(--color-error-50);
+.bot-sidebar-item.has-error .bot-sidebar-meta {
   color: var(--color-error-700);
 }
 

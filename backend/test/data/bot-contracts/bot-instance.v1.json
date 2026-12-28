@@ -70,7 +70,7 @@
     "status": { "enum": ["PENDING_BINDING", "ACTIVE", "PAUSED", "INVALID"] },
     "can_manage": {
       "type": "boolean",
-      "description": "Whether the requesting user may manage this instance and rerun/close its items."
+      "description": "Whether the requesting user is the owner or the Plane administrator of the bound workspace. Platform administrator roles do not grant access to another user's personal or team instance."
     },
     "bot": {
       "type": "object",
@@ -82,6 +82,15 @@
     },
     "invalid_reason": {
       "enum": ["bot_not_found", "declaration_missing", "unattended_revoked", "binding_revoked", "owner_inactive"]
+    },
+    "binding_error": {
+      "enum": ["plane_account_not_linked", "binding_failed"],
+      "description": "Most recent recoverable Plane binding failure; unlike invalid_reason, the instance is still retained for retry."
+    },
+    "archived_at": {
+      "type": ["string", "null"],
+      "format": "date-time",
+      "description": "When the owner removed this instance. Archived rows stay hidden from default lists while history is retained."
     },
     "approval_mode": { "enum": ["default", "always_trust"] },
     "memory_enabled": { "type": "boolean" },

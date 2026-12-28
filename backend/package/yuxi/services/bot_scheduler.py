@@ -187,7 +187,11 @@ async def _execute_call(db, call: BotOutboxCall) -> None:
         user = await db.scalar(select(User).where(User.uid == str(payload.get("uid") or ""), User.is_deleted == 0))
         if instance is None or user is None or not workspace_id:
             return
-        if str(instance.plane_workspace_id or "") != workspace_id or instance.status == "INVALID":
+        if (
+            str(instance.plane_workspace_id or "") != workspace_id
+            or instance.status == "INVALID"
+            or instance.archived_at
+        ):
             return
         await plane_bot_client.bind_instance(
             db,
@@ -200,6 +204,7 @@ async def _execute_call(db, call: BotOutboxCall) -> None:
             instance.status = "ACTIVE"
             instance.pending_binding_since = None
             instance.updated_at = utc_now_naive()
+        instance.binding_error = ""
         if became_active:
             await bot_service.sync_instance_subscriptions(db, instance=instance)
         return
@@ -211,7 +216,8 @@ async def _execute_call(db, call: BotOutboxCall) -> None:
         instance = await BotRepository(db).get_instance(str(payload.get("instance_id") or ""))
         if (
             instance is not None
-            and instance.status != "INVALID"
+            and instance.archived_at is None
+            and instance.status in {"ACTIVE", "PENDING_BINDING"}
             and str(instance.plane_workspace_id or "") == workspace_id
         ):
             return
@@ -250,25 +256,23 @@ async def _execute_call(db, call: BotOutboxCall) -> None:
     raise BotError("bot_invalid_request", f"未知的重试调用类型：{call.kind}")
 
 
-async def _fail_call(db, call: BotOutboxCall) -> None:
-    """重试耗尽后的收敛：绑定失败把实例标为失效，其余只记录。"""
+async def _fail_call(db, call: BotOutboxCall, *, failure: Exception | None = None) -> None:
+    """重试耗尽后的收敛：保留原状态并记录接入失败，避免把临时故障伪装成销绑。"""
     if call.kind not in {"bind", "revoke_binding"}:
         return
     instance = await BotRepository(db).get_instance(str((call.payload or {}).get("instance_id") or ""))
     if instance is None:
         return
     workspace_id = str((call.payload or {}).get("workspace_id") or "")
-    if call.kind == "revoke_binding":
-        if instance.plane_workspace_id and str(instance.plane_workspace_id) != workspace_id:
-            return
-    elif str(instance.plane_workspace_id or "") != workspace_id:
+    if call.kind == "bind" and str(instance.plane_workspace_id or "") != workspace_id:
         return
-    elif instance.status == "PAUSED":
-        # 回滚同步 PAUSED 失败时保留暂停态，恢复流程不得因重试耗尽失去原实例。
+    if instance.plane_workspace_id and str(instance.plane_workspace_id) != workspace_id:
         return
-    instance.status = "INVALID"
-    instance.pending_binding_since = None
-    instance.invalid_reason = "binding_revoked"
+    instance.binding_error = (
+        "plane_account_not_linked"
+        if isinstance(failure, BotError) and failure.code == "plane_authorize_denied"
+        else "binding_failed"
+    )
     instance.updated_at = utc_now_naive()
 
 
@@ -297,7 +301,7 @@ async def process_outbox_calls(*, limit: int = 20) -> dict[str, int]:
                 call.updated_at = utc_now_naive()
                 limit_attempts = BIND_MAX_ATTEMPTS if call.kind in {"bind", "revoke_binding"} else OUTBOX_MAX_ATTEMPTS
                 if call.attempts >= limit_attempts:
-                    await _fail_call(db, call)
+                    await _fail_call(db, call, failure=exc)
                     await db.delete(call)
                 else:
                     call.next_attempt_at = utc_now_naive() + timedelta(seconds=OUTBOX_RETRY_SECONDS)
