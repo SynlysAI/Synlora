@@ -1,6 +1,8 @@
 /* color palette from <https://github.com/vuejs/theme> */
 /* https://material-foundation.github.io/material-theme-builder/ */
 :root {
+  --font-editorial: Georgia, 'Noto Serif SC', 'Source Han Serif SC', 'Songti SC', STSong, serif;
+
   --main-1000: #01151f;
   --main-900: #023944;
   --main-800: #035065;

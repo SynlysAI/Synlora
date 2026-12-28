@@ -37,8 +37,8 @@
           <span class="run-time">{{ formatTime(run.started_at) }}</span>
           <span class="run-kind">{{ kindLabel(run.kind) }}</span>
           <span class="run-who">{{ requesterLabel(run.requester) }}</span>
-          <span class="run-status" :class="`run-status--${run.status}`">
-            {{ statusLabel(run.status) }}
+          <span class="run-status" :class="runStatusClass(run)">
+            {{ runStatusLabel(run) }}
           </span>
         </button>
       </div>
@@ -46,8 +46,10 @@
       <section v-if="selectedRun" class="run-detail">
         <header class="detail-head">
           <div>
-            <h3>{{ kindLabel(selectedRun.kind) }} · {{ selectedRun.run_id.slice(0, 8) }}</h3>
+            <span class="eyebrow">Bot 运行</span>
+            <h3>{{ instance.display?.name || instance.bot_slug }} · {{ kindLabel(selectedRun.kind) }}</h3>
             <p class="muted small">
+              编号 {{ selectedRun.run_id.slice(0, 8) }} ·
               发起：{{ requesterLabel(selectedRun.requester) }} ·
               {{ formatTime(selectedRun.started_at) }}
               <template v-if="selectedRun.finished_at">
@@ -55,17 +57,21 @@
               </template>
             </p>
           </div>
-          <span class="run-status" :class="`run-status--${selectedRun.status}`">
-            {{ statusLabel(selectedRun.status) }}
+          <span class="run-status" :class="runStatusClass(selectedRun)">
+            {{ runStatusLabel(selectedRun) }}
           </span>
         </header>
 
         <p v-if="selectedRun.error" class="run-error" role="alert">
           {{ selectedRun.error.code }} · {{ selectedRun.error.message }}
         </p>
-        <div v-if="selectedRun.result" class="run-result">
-          <h4>结果摘要</h4>
-          <p>{{ resultSummary(selectedRun.result) }}</p>
+        <div
+          v-if="resultView"
+          class="run-result"
+          :class="{ 'run-result--warning': resultView.tone === 'warning' }"
+        >
+          <h4>{{ resultView.label }}</h4>
+          <p>{{ resultView.text }}</p>
         </div>
 
         <div class="actions">
@@ -119,10 +125,14 @@
 </template>
 
 <script setup>
-import { onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { Loader2, RefreshCw, RotateCcw, Square } from '@lucide/vue'
 import { botApi } from '@/apis/bot_api'
-import { canRerunBotRun } from '@/utils/botRuns'
+import {
+  botRunResultView,
+  canRerunBotRun,
+  isInvalidBotLookAround
+} from '@/utils/botRuns'
 
 const props = defineProps({
   instance: { type: Object, required: true },
@@ -162,6 +172,13 @@ const statusLabel = (status) =>
   })[status] || status
 
 const canRerun = canRerunBotRun
+const runStatusLabel = (run) =>
+  isInvalidBotLookAround(run, props.instance) ? '无效' : statusLabel(run.status)
+const runStatusClass = (run) =>
+  isInvalidBotLookAround(run, props.instance)
+    ? 'run-status--invalid'
+    : `run-status--${run.status}`
+const resultView = computed(() => botRunResultView(selectedRun.value, props.instance))
 
 const requesterLabel = (requester) => {
   if (!requester) return '未知'
@@ -193,14 +210,6 @@ const eventSummary = (event) => {
       ''
   ).trim()
   return phase && summary ? `${phase} · ${summary}` : phase || summary || event.type
-}
-
-const resultSummary = (result) => {
-  if (!result || typeof result !== 'object') return String(result || '')
-  const envelope = result.envelope || result
-  if (typeof envelope.summary === 'string' && envelope.summary.trim()) return envelope.summary
-  if (Array.isArray(envelope.findings)) return `${envelope.findings.length} 条发现`
-  return JSON.stringify(envelope).slice(0, 400)
 }
 
 const load = async () => {
@@ -460,6 +469,11 @@ defineExpose({ reload: load })
   color: var(--color-warning-700);
 }
 
+.run-status--invalid {
+  background: var(--color-warning-50);
+  color: var(--color-warning-700);
+}
+
 .run-detail {
   display: flex;
   flex-direction: column;
@@ -507,6 +521,10 @@ defineExpose({ reload: load })
   font-size: 12px;
   line-height: 1.55;
   overflow-wrap: anywhere;
+}
+
+.run-result--warning {
+  background: var(--color-warning-50);
 }
 
 .actions {

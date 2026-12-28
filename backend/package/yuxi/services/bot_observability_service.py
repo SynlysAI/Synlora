@@ -181,7 +181,7 @@ async def record_dispatch_sample(
     if instance is None:
         raise BotError("bot_item_not_found", "事项不存在")
     if not bot_service.can_manage_instance(instance, user):
-        raise BotError("bot_forbidden", "只有启用者或管理员可以抽检派发")
+        raise BotError("bot_forbidden", "只有启用者或对应工作区管理员可以抽检派发")
 
     repository = BotObservationRepository(db)
     existing = await repository.get_sample_by_request(request_id)

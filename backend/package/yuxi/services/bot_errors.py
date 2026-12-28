@@ -8,8 +8,10 @@ from typing import Any
 ERROR_STATUS: dict[str, int] = {
     "bot_not_found": 404,
     "bot_instance_not_found": 404,
+    "bot_workspace_not_found": 404,
     "bot_instance_invalid": 409,
     "bot_instance_pending_binding": 409,
+    "bot_instance_archived": 409,
     "bot_not_askable": 403,
     "bot_item_not_found": 404,
     "bot_item_already_closed": 409,
@@ -30,12 +32,23 @@ ERROR_STATUS: dict[str, int] = {
     "bot_draft_not_found": 404,
     "bot_request_conflict": 409,
     "plane_authorize_denied": 403,
+    "plane_account_not_linked": 409,
     "plane_unavailable": 503,
     # M1 扩展：总开关关闭、管理动作越权与通用请求校验。
     "bot_disabled": 404,
     "bot_forbidden": 403,
     "bot_invalid_request": 422,
     "bot_revision_conflict": 409,
+    "bot_binding_revision_conflict": 409,
+    "bot_binding_state_conflict": 409,
+    "bot_binding_command_required": 409,
+    "bot_workspace_operation_in_progress": 409,
+    "bot_workspace_instance_exists": 409,
+    "bot_workspace_feature_disabled": 409,
+    "bot_workspace_conflict": 409,
+    "bot_plane_binding_required": 409,
+    "bot_plane_context_missing": 409,
+    "plane_workspace_required": 422,
 }
 
 

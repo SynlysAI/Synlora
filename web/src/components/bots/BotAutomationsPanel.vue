@@ -11,6 +11,13 @@
       <Lock :size="14" aria-hidden="true" />
       <span>{{ blockedReason }}</span>
     </div>
+    <div v-if="needsPlaneBinding" class="blocked-note" role="status">
+      <Lock :size="14" aria-hidden="true" />
+      <span>Plane 型定时、事件和四处看看已暂停；先接入工作区后恢复。</span>
+    </div>
+    <p v-if="instance.automation_state !== 'none'" class="boundary-note">
+      无人值守只在授权范围内只读运行；四处看看只产出建议，夜间整理需人工确认。结果进入事项与站内收件箱。
+    </p>
 
     <div v-if="loading && !automations.length" class="state" role="status">
       <Loader2 :size="16" class="spinning" />
@@ -31,22 +38,34 @@
             <h3>{{ kindLabel(automation.kind) }}</h3>
             <p>{{ describeAutomation(automation) }}</p>
             <p class="row-meta">
-              {{ automation.enabled ? '已启用' : '已暂停' }}
-              <template v-if="automation.next_run_at"> · 下次 {{ formatTime(automation.next_run_at) }}</template>
+              {{ automationReason(automation) || (automation.enabled ? '已启用' : '已暂停') }}
+              <template v-if="!automationBlocked(automation) && automation.enabled && automation.next_run_at">
+                · 下次 {{ formatTime(automation.next_run_at) }}
+              </template>
               <template v-if="automation.last_run">
-                · 上次 {{ formatTime(automation.last_run.at) }} {{ lastRunLabel(automation.last_run.status) }}
+                · 上次 {{ formatTime(automation.last_run.at) }}
+                {{ lastRunLabel(automation.last_run.status) }}
               </template>
             </p>
           </div>
-          <span class="chip" :class="{ 'chip--accent': automation.enabled }">
-            {{ automation.enabled ? '已启用' : '已暂停' }}
+          <span
+            class="chip"
+            :class="{ 'chip--accent': automation.enabled && !automationBlocked(automation) }"
+          >
+            {{
+              automationBlocked(automation)
+                ? '不可运行'
+                : automation.enabled
+                  ? '已启用'
+                  : '已暂停'
+            }}
           </span>
         </div>
         <div v-if="canManage" class="row-actions">
           <button
             type="button"
             class="btn"
-            :disabled="Boolean(busyId) || instance.status !== 'ACTIVE'"
+            :disabled="Boolean(busyId) || (!automation.enabled && automationBlocked(automation))"
             @click="toggleEnabled(automation)"
           >
             <Loader2 v-if="busyId === automation.automation_id" :size="13" class="spinning" />
@@ -57,7 +76,11 @@
           <button
             type="button"
             class="btn"
-            :disabled="Boolean(busyId) || Boolean(blockedReason)"
+            :disabled="
+              Boolean(busyId) ||
+              Boolean(blockedReason) ||
+              automationBlocked(automation)
+            "
             @click="runNow(automation)"
           >
             <Play :size="13" />
@@ -66,7 +89,11 @@
           <button
             type="button"
             class="btn btn-ghost"
-            :disabled="Boolean(busyId) || Boolean(blockedReason)"
+            :disabled="
+              Boolean(busyId) ||
+              Boolean(blockedReason) ||
+              automationBlocked(automation)
+            "
             @click="openEditor(automation)"
           >
             <Pencil :size="13" />
@@ -85,7 +112,7 @@
       </article>
     </div>
 
-    <div v-if="canManage && !blockedReason" class="create-row">
+    <div v-if="canManage && !blockedReason && canCreateAutomation" class="create-row">
       <button type="button" class="primary-btn" @click="openEditor(null)">
         <Plus :size="14" />
         新建自动化
@@ -100,185 +127,174 @@
       :width="560"
       @cancel="closeEditor"
     >
-        <p class="eyebrow">{{ editor.step === 1 ? '第 1 步' : '第 2 步' }}</p>
-        <template v-if="editor.step === 1">
-          <label class="field">
-            <span>类型</span>
-            <select
-              :value="editor.kind"
-              :disabled="Boolean(editor.automationId)"
-              @change="setEditorKind($event.target.value)"
+      <p class="eyebrow">{{ editor.step === 1 ? '第 1 步' : '第 2 步' }}</p>
+      <template v-if="editor.step === 1">
+        <label class="field">
+          <span>类型</span>
+          <select
+            :value="editor.kind"
+            :disabled="Boolean(editor.automationId)"
+            @change="setEditorKind($event.target.value)"
+          >
+            <option value="SCHEDULE" :disabled="needsPlaneBinding">周期</option>
+            <option value="EVENT" :disabled="needsPlaneBinding">事件</option>
+            <option
+              value="LOOK_AROUND"
+              :disabled="!instance.look_around_enabled || needsPlaneBinding"
             >
-              <option value="SCHEDULE">周期</option>
-              <option value="EVENT">事件</option>
-              <option
-                value="LOOK_AROUND"
-                :disabled="!instance.look_around_enabled"
-              >
-                四处看看{{ instance.look_around_enabled ? '' : '（需先启用）' }}
-              </option>
-              <option
-                value="MEMORY_UPKEEP"
-                :disabled="!instance.memory_upkeep_enabled"
-              >
-                夜间记忆整理{{ instance.memory_upkeep_enabled ? '' : '（需先启用）' }}
+              四处看看{{ instance.look_around_enabled ? '' : '（需先启用）' }}
+            </option>
+            <option value="MEMORY_UPKEEP" :disabled="!instance.memory_upkeep_enabled">
+              夜间记忆整理{{ instance.memory_upkeep_enabled ? '' : '（需先启用）' }}
+            </option>
+          </select>
+        </label>
+
+        <template v-if="editor.kind !== 'EVENT'">
+          <div class="field-grid">
+            <label class="field">
+              <span>周期</span>
+              <select v-model="editor.schedule.every">
+                <option value="hourly">每小时</option>
+                <option value="daily">每天</option>
+                <option value="workdays">工作日</option>
+                <option value="weekly">每周</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>时间</span>
+              <input
+                :value="editor.schedule.at"
+                type="time"
+                step="60"
+                @change="setScheduleAt($event.target.value)"
+              />
+            </label>
+          </div>
+          <label v-if="editor.schedule.every !== 'hourly'" class="field">
+            <span>多次触发（可选，逗号分隔）</span>
+            <input
+              :value="editor.schedule.times.join(', ')"
+              type="text"
+              placeholder="例如 08:00, 12:00, 16:00, 20:00"
+              @change="setScheduleTimes($event.target.value)"
+            />
+          </label>
+          <div v-if="editor.schedule.every === 'weekly'" class="field">
+            <span>星期</span>
+            <div class="weekdays">
+              <label v-for="day in weekdays" :key="day.value" class="option">
+                <input v-model="editor.schedule.weekdays" type="checkbox" :value="day.value" />
+                <span>{{ day.label }}</span>
+              </label>
+            </div>
+          </div>
+          <label class="field">
+            <span>时区</span>
+            <input v-model="editor.schedule.timezone" type="text" placeholder="Asia/Shanghai" />
+          </label>
+        </template>
+
+        <div v-else class="field">
+          <span>事件</span>
+          <div class="event-list">
+            <label v-for="eventKey in eventKeys" :key="eventKey.key" class="option">
+              <input v-model="editor.eventKeys" type="checkbox" :value="eventKey.key" />
+              <span>{{ eventKey.label }}</span>
+            </label>
+          </div>
+          <div
+            v-for="eventKey in editor.eventKeys"
+            :key="`filters-${eventKey}`"
+            class="event-filters"
+          >
+            <strong>{{
+              eventKeys.find((item) => item.key === eventKey)?.label || eventKey
+            }}</strong>
+            <label
+              v-for="field in eventFilterFieldsFor(eventKey, eventKeys, eventFilterFields)"
+              :key="field.key"
+              class="filter-field"
+            >
+              <span>{{ field.label }}</span>
+              <input
+                :value="filterText(eventKey, field.key)"
+                type="text"
+                :placeholder="field.placeholder"
+                @change="setEventFilter(eventKey, field.key, $event.target.value)"
+              />
+            </label>
+          </div>
+        </div>
+
+        <div v-if="paramSpecs.length" class="field">
+          <span>参数</span>
+          <label v-for="spec in paramSpecs" :key="spec.key" class="param">
+            <span>{{ spec.title || spec.key }}</span>
+            <select v-if="spec.enum" v-model="editor.params[spec.key]">
+              <option v-for="value in spec.enum" :key="String(value)" :value="value">
+                {{ value }}
               </option>
             </select>
+            <input
+              v-else-if="spec.type === 'boolean'"
+              v-model="editor.params[spec.key]"
+              type="checkbox"
+            />
+            <input
+              v-else
+              v-model="editor.params[spec.key]"
+              :type="spec.type === 'integer' || spec.type === 'number' ? 'number' : 'text'"
+            />
           </label>
+        </div>
 
-          <template v-if="editor.kind !== 'EVENT'">
-            <div class="field-grid">
-              <label class="field">
-                <span>周期</span>
-                <select v-model="editor.schedule.every">
-                  <option value="hourly">每小时</option>
-                  <option value="daily">每天</option>
-                  <option value="workdays">工作日</option>
-                  <option value="weekly">每周</option>
-                </select>
-              </label>
-              <label class="field">
-                <span>时间</span>
-                <input
-                  :value="editor.schedule.at"
-                  type="time"
-                  step="60"
-                  @change="setScheduleAt($event.target.value)"
-                />
-              </label>
-            </div>
-            <label v-if="editor.schedule.every !== 'hourly'" class="field">
-              <span>多次触发（可选，逗号分隔）</span>
-              <input
-                :value="editor.schedule.times.join(', ')"
-                type="text"
-                placeholder="例如 08:00, 12:00, 16:00, 20:00"
-                @change="setScheduleTimes($event.target.value)"
-              />
-            </label>
-            <div v-if="editor.schedule.every === 'weekly'" class="field">
-              <span>星期</span>
-              <div class="weekdays">
-                <label v-for="day in weekdays" :key="day.value" class="option">
-                  <input v-model="editor.schedule.weekdays" type="checkbox" :value="day.value" />
-                  <span>{{ day.label }}</span>
-                </label>
-              </div>
-            </div>
-            <label class="field">
-              <span>时区</span>
-              <input v-model="editor.schedule.timezone" type="text" placeholder="Asia/Shanghai" />
-            </label>
-          </template>
+        <p class="muted small">将按：{{ describeDraft() }}</p>
+        <p v-if="editor.error" class="inline-error" role="alert">{{ editor.error }}</p>
+        <div class="modal-foot">
+          <button type="button" class="btn btn-ghost" @click="closeEditor">取消</button>
+          <button type="button" class="primary-btn" @click="nextStep">下一步</button>
+        </div>
+      </template>
 
-          <div v-else class="field">
-            <span>事件</span>
-            <div class="event-list">
-              <label v-for="eventKey in eventKeys" :key="eventKey.key" class="option">
-                <input
-                  v-model="editor.eventKeys"
-                  type="checkbox"
-                  :value="eventKey.key"
-                />
-                <span>{{ eventKey.label }}</span>
-              </label>
-            </div>
-            <div
-              v-for="eventKey in editor.eventKeys"
-              :key="`filters-${eventKey}`"
-              class="event-filters"
-            >
-              <strong>{{ eventKeys.find((item) => item.key === eventKey)?.label || eventKey }}</strong>
-              <label
-                v-for="field in eventFilterFieldsFor(eventKey, eventKeys, eventFilterFields)"
-                :key="field.key"
-                class="filter-field"
-              >
-                <span>{{ field.label }}</span>
-                <input
-                  :value="filterText(eventKey, field.key)"
-                  type="text"
-                  :placeholder="field.placeholder"
-                  @change="setEventFilter(eventKey, field.key, $event.target.value)"
-                />
-              </label>
-            </div>
-          </div>
-
-          <div v-if="paramSpecs.length" class="field">
-            <span>参数</span>
-            <label v-for="spec in paramSpecs" :key="spec.key" class="param">
-              <span>{{ spec.title || spec.key }}</span>
-              <select v-if="spec.enum" v-model="editor.params[spec.key]">
-                <option v-for="value in spec.enum" :key="String(value)" :value="value">
-                  {{ value }}
-                </option>
-              </select>
-              <input
-                v-else-if="spec.type === 'boolean'"
-                v-model="editor.params[spec.key]"
-                type="checkbox"
-              />
-              <input
-                v-else
-                v-model="editor.params[spec.key]"
-                :type="spec.type === 'integer' || spec.type === 'number' ? 'number' : 'text'"
-              />
-            </label>
-          </div>
-
-          <p class="muted small">将按：{{ describeDraft() }}</p>
-          <p v-if="editor.error" class="inline-error" role="alert">{{ editor.error }}</p>
-          <div class="modal-foot">
-            <button type="button" class="btn btn-ghost" @click="closeEditor">取消</button>
-            <button type="button" class="primary-btn" @click="nextStep">下一步</button>
-          </div>
-        </template>
-
-        <template v-else>
-          <dl class="kv">
-            <dt>Bot</dt>
-            <dd>{{ instance.display?.name || instance.bot_slug }}</dd>
-            <dt>类型</dt>
-            <dd>{{ kindLabel(editor.kind) }}</dd>
-            <dt>计划</dt>
-            <dd>{{ describeDraft() }}</dd>
-            <dt>运行身份</dt>
-            <dd>以启用者身份运行，只读授权</dd>
-            <dt>结果去向</dt>
-            <dd>事项与收件箱（有待你处理或失败时提醒）</dd>
-          </dl>
-          <p v-if="editor.error" class="inline-error" role="alert">{{ editor.error }}</p>
-          <div class="modal-foot">
-            <button type="button" class="btn btn-ghost" @click="closeEditor">取消</button>
-            <button type="button" class="btn" @click="editor.step = 1">返回修改</button>
-            <button
-              type="button"
-              class="primary-btn"
-              :disabled="editor.saving"
-              @click="save"
-            >
-              <Loader2 v-if="editor.saving" :size="14" class="spinning" />
-              保存
-            </button>
-          </div>
-        </template>
+      <template v-else>
+        <dl class="kv">
+          <dt>Bot</dt>
+          <dd>{{ instance.display?.name || instance.bot_slug }}</dd>
+          <dt>类型</dt>
+          <dd>{{ kindLabel(editor.kind) }}</dd>
+          <dt>计划</dt>
+          <dd>{{ describeDraft() }}</dd>
+          <dt>运行身份</dt>
+          <dd>以启用者身份在授权范围内运行</dd>
+          <dt>边界</dt>
+          <dd>{{ botAutomationBoundaryNote(editor.kind) }}</dd>
+          <dt>结果去向</dt>
+          <dd>事项与站内收件箱（有待你处理或失败时提醒）</dd>
+        </dl>
+        <p v-if="editor.error" class="inline-error" role="alert">{{ editor.error }}</p>
+        <div class="modal-foot">
+          <button type="button" class="btn btn-ghost" @click="closeEditor">取消</button>
+          <button type="button" class="btn" @click="editor.step = 1">返回修改</button>
+          <button type="button" class="primary-btn" :disabled="editor.saving" @click="save">
+            <Loader2 v-if="editor.saving" :size="14" class="spinning" />
+            保存
+          </button>
+        </div>
+      </template>
     </a-modal>
   </div>
 </template>
 
 <script setup>
 import { computed, onMounted, ref, watch } from 'vue'
-import {
-  Loader2,
-  Lock,
-  Pause,
-  Pencil,
-  Play,
-  Plus,
-  Trash2
-} from '@lucide/vue'
+import { Loader2, Lock, Pause, Pencil, Play, Plus, Trash2 } from '@lucide/vue'
 import { botApi } from '@/apis/bot_api'
+import {
+  botAutomationBoundary,
+  botAutomationBoundaryNote,
+  botAutomationNeedsPlane
+} from '@/utils/botRuns'
 import {
   applyScheduleAt,
   applyScheduleTimes,
@@ -326,7 +342,11 @@ const eventKeys = [
     label: '科研链任务更新',
     filters: ['chain_ids', 'project_ids', 'statuses']
   },
-  { key: 'work_item.status_changed', label: '工作项状态变化', filters: ['project_ids', 'statuses'] },
+  {
+    key: 'work_item.status_changed',
+    label: '工作项状态变化',
+    filters: ['project_ids', 'statuses']
+  },
   {
     key: 'reagent.alert_created',
     label: '试剂预警新建',
@@ -366,7 +386,7 @@ const formatTime = (value) => {
 const describeSchedule = (schedule) => {
   if (!schedule) return '未设置周期'
   const every =
-    ({ hourly: '每小时', daily: '每天', workdays: '工作日', weekly: '每周' })[schedule.every] ||
+    { hourly: '每小时', daily: '每天', workdays: '工作日', weekly: '每周' }[schedule.every] ||
     schedule.every
   const weekdayText =
     Array.isArray(schedule.weekdays) && schedule.weekdays.length
@@ -382,7 +402,9 @@ const describeSchedule = (schedule) => {
 const describeAutomation = (automation) => {
   if (automation.kind === 'EVENT') {
     const keys = Array.isArray(automation.events) ? automation.events : []
-    const filtered = keys.filter((entry) => Object.values(entry.filters || {}).some((value) => value?.length))
+    const filtered = keys.filter((entry) =>
+      Object.values(entry.filters || {}).some((value) => value?.length)
+    )
     return `${keys.length} 个事件订阅${filtered.length ? ` · ${filtered.length} 个带过滤` : ''}`
   }
   return describeSchedule(automation.schedule)
@@ -401,12 +423,24 @@ const describeDraft = () => {
 }
 
 const blockedReason = computed(() => {
-  if (props.instance.status !== 'ACTIVE') return '实例当前不可运行，暂停或失效时不能新建或修改自动化。'
-  if (props.instance.automation_state !== 'approved') {
-    return '这个 Bot 还没有获得无人值守批准，自动化入口不可用。'
-  }
+  if (props.instance.status !== 'ACTIVE')
+    return '实例当前不可运行，暂停或失效时不能新建或修改自动化。'
+  if (props.instance.automation_state === 'none') return '该 Bot 仅支持人工派发，不提供自动化。'
+  if (props.instance.automation_state === 'blocked') return '这个 Bot 的自动化在当前配置下不可用。'
+  if (props.instance.automation_state !== 'approved')
+    return '这个 Bot 的自动化尚未获得批准，暂时不能新建。'
   return ''
 })
+
+const needsPlaneBinding = computed(() =>
+  botAutomationNeedsPlane(props.instance, { kind: 'SCHEDULE' })
+)
+const canCreateAutomation = computed(
+  () => !needsPlaneBinding.value || Boolean(props.instance.memory_upkeep_enabled)
+)
+const automationReason = (automation) =>
+  botAutomationBoundary(props.instance, automation)
+const automationBlocked = (automation) => Boolean(automationReason(automation))
 
 const paramSpecs = computed(() => {
   const schema = props.instance.bot?.automation_defaults?.params_schema
@@ -530,10 +564,7 @@ const openEditor = (automation) => {
         ? automation.events.map((entry) => entry.event_key).filter(Boolean)
         : [],
       eventFilters: Object.fromEntries(
-        (automation.events || []).map((entry) => [
-          entry.event_key,
-          { ...(entry.filters || {}) }
-        ])
+        (automation.events || []).map((entry) => [entry.event_key, { ...(entry.filters || {}) }])
       ),
       params: { ...defaultParams(), ...(automation.params || {}) },
       saving: false,
@@ -542,9 +573,11 @@ const openEditor = (automation) => {
     return
   }
   const defaults = props.instance.bot?.automation_defaults?.schedule || {}
-  const defaultKind = props.instance.bot?.automation_defaults?.events?.length
-    ? 'EVENT'
-    : 'SCHEDULE'
+  const defaultKind = needsPlaneBinding.value
+    ? 'MEMORY_UPKEEP'
+    : props.instance.bot?.automation_defaults?.events?.length
+      ? 'EVENT'
+      : 'SCHEDULE'
   editor.value = {
     automationId: null,
     revision: null,
@@ -576,11 +609,19 @@ const nextStep = () => {
   const state = editor.value
   if (!state) return
   state.error = ''
+  if (needsPlaneBinding.value && state.kind !== 'MEMORY_UPKEEP') {
+    state.error = '请先接入 Plane 工作区，再新建或编辑 Plane 型自动化'
+    return
+  }
   if (state.kind === 'EVENT' && !state.eventKeys.length) {
     state.error = '请选择至少一个事件'
     return
   }
-  if (state.kind !== 'EVENT' && state.schedule.every === 'weekly' && !state.schedule.weekdays.length) {
+  if (
+    state.kind !== 'EVENT' &&
+    state.schedule.every === 'weekly' &&
+    !state.schedule.weekdays.length
+  ) {
     state.error = '每周周期至少选择一天'
     return
   }
@@ -635,6 +676,10 @@ const payloadFromEditor = () => {
 const save = async () => {
   const state = editor.value
   if (!state || state.saving) return
+  if (needsPlaneBinding.value && state.kind !== 'MEMORY_UPKEEP') {
+    state.error = '请先接入 Plane 工作区，再新建或编辑 Plane 型自动化'
+    return
+  }
   state.saving = true
   state.error = ''
   try {
@@ -685,10 +730,7 @@ const runNow = async (automation) => {
   busyId.value = automation.automation_id
   notice.value = null
   try {
-    const item = await botApi.runAutomationNow(
-      props.instance.instance_id,
-      automation.automation_id
-    )
+    const item = await botApi.runAutomationNow(props.instance.instance_id, automation.automation_id)
     notice.value = {
       kind: 'success',
       text: `已创建事项：${item?.title || '立即运行'}`,
@@ -699,8 +741,7 @@ const runNow = async (automation) => {
   } catch (failure) {
     notice.value = {
       kind: 'error',
-      text:
-        failure?.response?.data?.detail?.message || failure?.message || '立即运行没有开始'
+      text: failure?.response?.data?.detail?.message || failure?.message || '立即运行没有开始'
     }
   } finally {
     busyId.value = ''
@@ -887,6 +928,15 @@ defineExpose({ reload: load })
   background: var(--color-warning-50);
   color: var(--color-warning-700);
   font-size: 12px;
+}
+
+.boundary-note {
+  margin: 0;
+  padding-left: 9px;
+  border-left: 2px solid var(--gray-150);
+  color: var(--color-text-tertiary);
+  font-size: 11px;
+  line-height: 1.6;
 }
 
 .notice {

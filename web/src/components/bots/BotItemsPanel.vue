@@ -1,17 +1,21 @@
 <template>
   <div class="items-panel">
     <p v-if="error" class="inline-error" role="alert">{{ error }}</p>
+    <div v-if="syncWarning && items.length" class="sync-warning" role="status">
+      <span>{{ syncWarning }}</span>
+      <button type="button" class="text-btn" @click="refreshSilently">重试</button>
+    </div>
 
     <div v-if="loading && !items.length" class="state" role="status">
       <Loader2 :size="16" class="spinning" />
       正在读取事项…
     </div>
-    <div v-else-if="!items.length" class="empty">
-      <h2>暂无事项</h2>
-      <p>交给它一件事，运行和结果会留在这里。</p>
+    <div v-else-if="!items.length" class="empty empty--compact">
+      <h2>还没有事项。</h2>
+      <p>回到主对话交代第一件事；运行和结果会留在这里。</p>
     </div>
     <div v-else class="groups">
-      <section v-for="group in groupDefinitions" :key="group.status" class="group">
+      <section v-for="group in visibleGroups" :key="group.status" class="group">
         <button
           v-if="group.status === 'CLOSED'"
           type="button"
@@ -22,146 +26,70 @@
           <ChevronDown v-if="closedOpen" :size="14" />
           <ChevronRight v-else :size="14" />
           {{ group.label }}
-          <span>{{ groupedItems[group.status].length }}</span>
+          <span>{{ group.items.length }}</span>
         </button>
         <h2 v-else class="group-title">
           {{ group.label }}
-          <span>{{ groupedItems[group.status].length }}</span>
+          <span>{{ group.items.length }}</span>
         </h2>
 
         <template v-if="group.status !== 'CLOSED' || closedOpen">
-          <div v-if="!groupedItems[group.status].length" class="group-empty">无</div>
           <article
-            v-for="item in groupedItems[group.status]"
+            v-for="item in group.items"
             :key="item.item_id"
             class="item"
+            :data-bot-item-id="item.item_id"
+            tabindex="-1"
           >
             <div class="item-head">
               <div class="item-copy">
-                <h3>{{ item.title }}</h3>
+                <div class="item-title-row">
+                  <h3>{{ item.title }}</h3>
+                  <span class="item-status" :class="`item-status--${itemStatusTone(item)}`">
+                    {{ itemStatusLabel(item) }}
+                  </span>
+                </div>
                 <p v-if="item.summary">{{ item.summary }}</p>
-                <p v-if="item.done_means" class="item-meta">完成标准：{{ item.done_means }}</p>
                 <p class="item-meta">
-                  {{ sourceLabel(item.source) }} · {{ formatTime(item.updated_at || item.created_at) }}
-                  <template v-if="item.status === 'CLOSED' && item.closed_reason">
-                    · {{ closedLabel(item.closed_reason) }}
+                  {{ itemMetaLabel(item) }}
+                  <template v-if="item.evidence_refs?.length">
+                    · 附 {{ item.evidence_refs.length }} 项依据
                   </template>
+                </p>
+                <p v-if="item.done_means" class="item-meta">完成标准：{{ item.done_means }}</p>
+                <p v-if="item.start_failed" class="item-error" role="alert">
+                  运行未能启动：{{ item.error_code || '未知错误' }}。已有输入和材料未改动。
                 </p>
                 <p v-if="item.status === 'CLOSED' && item.close_note" class="item-meta">
                   关闭说明：{{ item.close_note }}
                 </p>
               </div>
+            </div>
+
+            <BotDecisionCard
+              v-if="item.status === 'NEEDS_YOU'"
+              :item="item"
+              :busy="answeringId === item.item_id"
+              @answer="answer(item, $event)"
+            />
+
+            <div class="item-actions">
               <button
-                v-if="item.run?.run_id"
+                v-if="item.run?.run_id || item.evidence_refs?.length"
                 type="button"
                 class="text-btn"
                 :aria-expanded="expandedItemId === item.item_id"
                 @click="toggleRun(item)"
               >
-                {{ expandedItemId === item.item_id ? '收起过程' : '运行过程' }}
-              </button>
-            </div>
-
-            <p v-if="item.status === 'NEEDS_YOU' && decisionExpired(item)" class="decision-note" role="status">
-              决策已过期，等待系统关闭后重新发起。
-            </p>
-
-            <div
-              v-if="item.status === 'NEEDS_YOU' && !decisionExpired(item) && decisionKind(item) === 'question'"
-              class="decision decision--question"
-            >
-              <div
-                v-for="question in decisionQuestions(item)"
-                :key="question.question_id"
-                class="question"
-              >
-                <div class="question-head">
-                  <p>
-                    {{ question.multi_select ? '多选题' : question.options.length ? '单选题' : '问答题' }}：
-                    {{ question.question }}
-                  </p>
-                  <button
-                    type="button"
-                    class="text-btn"
-                    :disabled="answeringId === item.item_id"
-                    @click="toggleQuestionSkip(item.item_id, question.question_id)"
-                  >
-                    {{ isQuestionSkipped(item.item_id, question.question_id) ? '取消跳过' : '跳过' }}
-                  </button>
-                </div>
-                <label v-for="option in question.options" :key="option.key" class="option">
-                  <input
-                    :type="question.multi_select ? 'checkbox' : 'radio'"
-                    :name="`${item.item_id}-${question.question_id}`"
-                    :checked="selectedOptions(item.item_id, question).includes(option.key)"
-                    :disabled="answeringId === item.item_id"
-                    @change="toggleOption(item.item_id, question, option.key, $event.target.checked)"
-                  />
-                  <span>{{ option.label }}</span>
-                </label>
-                <input
-                  v-if="question.allow_other"
-                  v-model="questionDraft(item.item_id, question.question_id).text"
-                  type="text"
-                  class="other-input"
-                  placeholder="其他（可选）"
-                  :aria-label="`${question.question}的其他回答`"
-                  :disabled="answeringId === item.item_id"
-                />
-              </div>
-              <button
-                type="button"
-                class="primary-btn"
-                :disabled="!questionAnswersReady(item) || answeringId === item.item_id"
-                @click="submitQuestion(item)"
-              >
-                <Loader2 v-if="answeringId === item.item_id" :size="14" class="spinning" />
-                提交回答
-              </button>
-            </div>
-
-            <div
-              v-else-if="item.status === 'NEEDS_YOU' && !decisionExpired(item) && decisionKind(item) === 'approval'"
-              class="decision"
-            >
-              <p>{{ item.decision.tool?.name || '工具审批' }}</p>
-              <small>
                 {{
-                  item.decision.tool?.resource ||
-                  item.decision.tool?.args_preview ||
-                  '允许 Bot 执行这一步？'
+                  expandedItemId === item.item_id
+                    ? '收起过程'
+                    : item.run?.run_id
+                      ? '运行过程'
+                      : '查看依据'
                 }}
-              </small>
-              <div class="decision-actions">
-                <button
-                  type="button"
-                  class="btn"
-                  :disabled="Boolean(answeringId)"
-                  @click="answer(item, { approved: false })"
-                >
-                  拒绝
-                </button>
-                <button
-                  type="button"
-                  class="primary-btn"
-                  :disabled="Boolean(answeringId)"
-                  @click="answer(item, { approved: true })"
-                >
-                  允许
-                </button>
-              </div>
-            </div>
-
-            <div
-              v-else-if="item.status === 'NEEDS_YOU' && !decisionExpired(item) && decisionKind(item) === 'proposal'"
-              class="decision"
-            >
-              <p>{{ proposalSummary(item) }}</p>
-              <a v-if="proposalHref(item)" :href="proposalHref(item)" class="inline-link">去审批</a>
-            </div>
-
-            <div v-if="canManage" class="item-actions">
-              <template v-if="item.status === 'SUGGESTED'">
+              </button>
+              <template v-if="canManage && item.status === 'SUGGESTED'">
                 <button
                   type="button"
                   class="primary-btn"
@@ -181,7 +109,7 @@
                 </button>
               </template>
               <button
-                v-if="['IN_PROGRESS', 'PLANNED'].includes(item.status)"
+                v-if="canManage && ['IN_PROGRESS', 'PLANNED'].includes(item.status)"
                 type="button"
                 class="btn"
                 :disabled="Boolean(actingId)"
@@ -190,7 +118,11 @@
                 取消
               </button>
               <button
-                v-if="item.status === 'CLOSED' && ['failed', 'expired'].includes(item.closed_reason)"
+                v-if="
+                  canManage &&
+                  item.status === 'CLOSED' &&
+                  ['failed', 'expired'].includes(item.closed_reason)
+                "
                 type="button"
                 class="text-btn"
                 :disabled="Boolean(rerunningId)"
@@ -213,7 +145,12 @@
               />
               <div class="close-draft-actions">
                 <button type="button" class="btn" @click="closeDraft = null">返回</button>
-                <button type="button" class="primary-btn" :disabled="Boolean(actingId)" @click="confirmClose(item)">
+                <button
+                  type="button"
+                  class="primary-btn"
+                  :disabled="Boolean(actingId)"
+                  @click="confirmClose(item)"
+                >
                   确认关闭
                 </button>
               </div>
@@ -228,26 +165,10 @@
                 {{ runDetail[item.item_id].error }}
               </p>
               <template v-else>
-                <ol v-if="runDetail[item.item_id]?.events.length" class="run-events">
-                  <li
-                    v-for="event in runDetail[item.item_id].events.slice(-20)"
-                    :key="`${event.seq}-${event.type}`"
-                  >
-                    <strong>{{ event.type }}</strong>
-                    {{ eventSummary(event) }}
-                  </li>
-                </ol>
-                <p v-else class="muted">暂无运行事件。</p>
-                <div v-if="runDetail[item.item_id]?.item.evidence_refs?.length" class="evidence">
-                  <span>证据</span>
-                  <code
-                    v-for="ref in runDetail[item.item_id].item.evidence_refs.slice(0, 12)"
-                    :key="ref"
-                    :title="ref"
-                  >
-                    {{ ref }}
-                  </code>
-                </div>
+                <BotTimeline
+                  :item="runDetail[item.item_id]?.item || item"
+                  :events="runDetail[item.item_id]?.events || []"
+                />
               </template>
             </div>
           </article>
@@ -258,9 +179,18 @@
 </template>
 
 <script setup>
-import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { ChevronDown, ChevronRight, Loader2, RotateCcw } from '@lucide/vue'
 import { botApi } from '@/apis/bot_api'
+import BotDecisionCard from '@/components/bots/BotDecisionCard.vue'
+import BotTimeline from '@/components/bots/BotTimeline.vue'
+import { useVisiblePolling } from '@/composables/useVisiblePolling'
+import {
+  BOT_ITEM_GROUPS,
+  itemMetaLabel,
+  itemStatusLabel,
+  itemStatusTone
+} from '@/utils/botPresentation'
 
 const props = defineProps({
   instance: { type: Object, required: true },
@@ -272,6 +202,7 @@ const emit = defineEmits(['changed'])
 const items = ref([])
 const loading = ref(false)
 const error = ref('')
+const syncWarning = ref('')
 const closedOpen = ref(false)
 const expandedItemId = ref('')
 const answeringId = ref('')
@@ -279,142 +210,103 @@ const rerunningId = ref('')
 const actingId = ref('')
 const closeDraft = ref(null)
 const runDetail = reactive({})
-const drafts = reactive({})
-const skippedQuestions = reactive({})
 let requestVersion = 0
+let missingFocusId = ''
 
-const groupDefinitions = [
-  { status: 'NEEDS_YOU', label: '待你处理' },
-  { status: 'IN_PROGRESS', label: '进行中' },
-  { status: 'SUGGESTED', label: '建议' },
-  { status: 'PLANNED', label: '计划' },
-  { status: 'CLOSED', label: '已关闭' }
-]
-
-const groupedItems = computed(() =>
-  Object.fromEntries(
-    groupDefinitions.map((group) => [
-      group.status,
-      items.value.filter((item) => item.status === group.status)
-    ])
-  )
+const visibleGroups = computed(() =>
+  BOT_ITEM_GROUPS.map((group) => ({
+    ...group,
+    items: items.value.filter((item) => item.status === group.status)
+  })).filter((group) => group.items.length)
 )
 
-const sourceLabel = (source) =>
-  ({
-    DISPATCH: '派发',
-    SCHEDULE: '定时',
-    EVENT: '事件',
-    LOOK_AROUND: '四处看看',
-    MEMORY_UPKEEP: '夜间整理'
-  })[source] || source
-
-const closedLabel = (reason) =>
-  ({
-    failed: '运行失败',
-    expired: '决策已过期',
-    completed: '已完成',
-    cancelled: '已取消',
-    dismissed: '已忽略'
-  })[reason] || '已关闭'
-
-const formatTime = (value) => {
-  const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return ''
-  return date.toLocaleString()
+const refreshExpanded = async () => {
+  const itemId = expandedItemId.value
+  if (!itemId) return
+  const current = items.value.find((item) => item.item_id === itemId)
+  if (!current) return
+  try {
+    const fresh = await botApi.getItem(itemId)
+    const events = (await botApi.itemEvents(fresh.item_id)).events || []
+    if (expandedItemId.value === itemId) {
+      runDetail[itemId] = { item: fresh, events, loading: false, error: '' }
+    }
+  } catch {
+    // 静默轮询失败时保留现有时间线和展开状态。
+  }
 }
 
-const decisionKind = (item) => String(item.decision?.kind || '')
-const decisionExpired = (item) => {
-  const expiresAt = Date.parse(String(item.decision?.expires_at || ''))
-  return Number.isFinite(expiresAt) && expiresAt <= Date.now()
-}
-
-const proposalSummary = (item) => {
-  const proposal = item.decision?.proposal || {}
-  return String(
-    proposal.summary || item.decision?.summary || item.decision?.title || 'Bot 需要你审批一项提案'
+const focusItemElement = async (itemId) => {
+  await nextTick()
+  if (typeof document === 'undefined' || !itemId) return
+  const target = Array.from(document.querySelectorAll('[data-bot-item-id]')).find(
+    (element) => element.getAttribute('data-bot-item-id') === String(itemId)
   )
-}
-const proposalHref = (item) => String(item.decision?.proposal?.href || item.decision?.url || '')
-
-const decisionQuestions = (item) =>
-  (Array.isArray(item.decision?.questions) ? item.decision.questions : []).map((question, index) => ({
-    question_id: String(question.question_id || `q-${index + 1}`),
-    question: String(question.question || ''),
-    multi_select: Boolean(question.multi_select),
-    allow_other: question.allow_other !== false,
-    options: (Array.isArray(question.options) ? question.options : []).map((option) => ({
-      key: String(option.key ?? option.value ?? option.label ?? ''),
-      label: String(option.label ?? option.value ?? option.key ?? '')
-    }))
-  }))
-
-const questionDraft = (itemId, questionId) => {
-  if (!drafts[itemId]) drafts[itemId] = {}
-  if (!drafts[itemId][questionId]) drafts[itemId][questionId] = { selected: [], text: '' }
-  return drafts[itemId][questionId]
+  if (!target) return
+  target.scrollIntoView?.({ block: 'nearest' })
+  target.focus?.({ preventScroll: true })
 }
 
-const selectedOptions = (itemId, question) => questionDraft(itemId, question.question_id).selected
-
-const toggleOption = (itemId, question, key, checked) => {
-  const draft = questionDraft(itemId, question.question_id)
-  if (question.multi_select) {
-    draft.selected = checked
-      ? Array.from(new Set([...draft.selected, key]))
-      : draft.selected.filter((value) => value !== key)
-  } else {
-    draft.selected = checked ? [key] : []
+const ensureFocusedItem = async (itemId, instanceId) => {
+  if (!itemId || !instanceId) return
+  try {
+    const fresh = await botApi.getItem(itemId)
+    if (props.instance.instance_id !== instanceId) return
+    if (String(fresh?.instance_id || '') !== String(instanceId)) return
+    if (!items.value.some((entry) => entry.item_id === fresh.item_id)) {
+      items.value = [fresh, ...items.value]
+    }
+    if (fresh.status === 'CLOSED') closedOpen.value = true
+    if (fresh.run?.run_id && expandedItemId.value !== fresh.item_id) void toggleRun(fresh)
+    void focusItemElement(fresh.item_id)
+  } catch {
+    // 深链事项可能已删除或超出可见范围，保留当前列表。
   }
 }
 
-const isQuestionSkipped = (itemId, questionId) => Boolean(skippedQuestions[itemId]?.[questionId])
-const toggleQuestionSkip = (itemId, questionId) => {
-  if (!skippedQuestions[itemId]) skippedQuestions[itemId] = {}
-  skippedQuestions[itemId][questionId] = !skippedQuestions[itemId][questionId]
-}
-
-const answerFor = (itemId, question) => {
-  const draft = questionDraft(itemId, question.question_id)
-  const text = draft.text.trim()
-  if (question.options.length && question.allow_other && text) {
-    return { type: 'other', text, selected: [...draft.selected] }
-  }
-  if (!question.options.length) return text
-  if (question.multi_select) return [...draft.selected]
-  return draft.selected[0] || ''
-}
-
-const questionAnswersReady = (item) =>
-  decisionQuestions(item).every((question) => {
-    if (isQuestionSkipped(item.item_id, question.question_id)) return true
-    const value = answerFor(item.item_id, question)
-    return Array.isArray(value) ? value.length > 0 : Boolean(value)
-  })
-
-const loadItems = async () => {
+const loadItems = async ({ quiet = false } = {}) => {
   const requestedInstanceId = props.instance.instance_id
   const version = ++requestVersion
-  loading.value = true
-  error.value = ''
+  if (!quiet) {
+    loading.value = true
+    error.value = ''
+  }
   try {
     const response = await botApi.listItems(requestedInstanceId)
     if (version !== requestVersion) return
     items.value = Array.isArray(response?.items) ? response.items : []
+    error.value = ''
+    syncWarning.value = ''
     const focused = items.value.find((item) => item.item_id === props.focusItemId)
     if (focused) {
+      const wasMissing = missingFocusId === props.focusItemId
+      missingFocusId = ''
       if (focused.status === 'CLOSED') closedOpen.value = true
       if (focused.run?.run_id && expandedItemId.value !== focused.item_id) void toggleRun(focused)
+      if (!quiet || wasMissing) void focusItemElement(focused.item_id)
+    } else if (!quiet && props.focusItemId && missingFocusId !== props.focusItemId) {
+      missingFocusId = props.focusItemId
+      void ensureFocusedItem(props.focusItemId, requestedInstanceId)
     }
+    if (quiet && expandedItemId.value) await refreshExpanded()
   } catch (failure) {
     if (version !== requestVersion) return
-    error.value =
-      failure?.response?.data?.detail?.message || failure?.message || '无法读取事项'
+    const detail = failure?.response?.data?.detail?.message || failure?.response?.data?.message
+    if (quiet && items.value.length) {
+      syncWarning.value = '事项更新暂时中断，稍后会自动重试。'
+    } else {
+      error.value = detail || failure?.message || '无法读取事项'
+    }
   } finally {
     if (version === requestVersion) loading.value = false
   }
 }
+
+const refreshSilently = () => loadItems({ quiet: true })
+useVisiblePolling(refreshSilently, {
+  intervalMs: 15000,
+  enabled: () => Boolean(props.instance?.instance_id)
+})
 
 const replaceItem = (updated) => {
   items.value = items.value.map((item) => (item.item_id === updated.item_id ? updated : item))
@@ -430,20 +322,10 @@ const answer = async (item, payload) => {
     replaceItem(await botApi.answer(item.item_id, payload))
     emit('changed')
   } catch (failure) {
-    error.value =
-      failure?.response?.data?.detail?.message || failure?.message || '回答未提交'
+    error.value = failure?.response?.data?.detail?.message || failure?.message || '回答未提交'
   } finally {
     answeringId.value = ''
   }
-}
-
-const submitQuestion = (item) => {
-  const answers = {}
-  for (const question of decisionQuestions(item)) {
-    if (isQuestionSkipped(item.item_id, question.question_id)) continue
-    answers[question.question_id] = answerFor(item.item_id, question)
-  }
-  void answer(item, { answers })
 }
 
 const acceptSuggestion = async (item) => {
@@ -454,8 +336,7 @@ const acceptSuggestion = async (item) => {
     replaceItem(await botApi.acceptItem(item.item_id))
     emit('changed')
   } catch (failure) {
-    error.value =
-      failure?.response?.data?.detail?.message || failure?.message || '接受建议失败'
+    error.value = failure?.response?.data?.detail?.message || failure?.message || '接受建议失败'
   } finally {
     actingId.value = ''
   }
@@ -480,8 +361,7 @@ const closeItem = async (item, reason, note = '') => {
     replaceItem(await botApi.closeItem(item.item_id, reason, note))
     emit('changed')
   } catch (failure) {
-    error.value =
-      failure?.response?.data?.detail?.message || failure?.message || '关闭事项失败'
+    error.value = failure?.response?.data?.detail?.message || failure?.message || '关闭事项失败'
   } finally {
     actingId.value = ''
   }
@@ -496,27 +376,10 @@ const rerun = async (item) => {
     items.value = [next, ...items.value.filter((entry) => entry.item_id !== next.item_id)]
     emit('changed')
   } catch (failure) {
-    error.value =
-      failure?.response?.data?.detail?.message || failure?.message || '重新发起失败'
+    error.value = failure?.response?.data?.detail?.message || failure?.message || '重新发起失败'
   } finally {
     rerunningId.value = ''
   }
-}
-
-const eventSummary = (event) => {
-  const payload = event.payload || {}
-  const phase = typeof payload.phase === 'string' ? payload.phase.trim() : ''
-  const summary = String(
-    payload.summary ||
-      payload.message ||
-      payload.text ||
-      payload.title ||
-      payload.tool_name ||
-      payload.status ||
-      payload.to ||
-      ''
-  ).trim()
-  return phase && summary ? `${phase} · ${summary}` : phase || summary || event.type
 }
 
 const toggleRun = async (item) => {
@@ -547,6 +410,8 @@ watch(
     expandedItemId.value = ''
     closedOpen.value = false
     error.value = ''
+    syncWarning.value = ''
+    missingFocusId = ''
     Object.keys(runDetail).forEach((key) => delete runDetail[key])
     void loadItems()
   }
@@ -555,17 +420,22 @@ watch(
 watch(
   () => props.focusItemId,
   (itemId) => {
+    missingFocusId = ''
     if (!itemId) return
     const focused = items.value.find((item) => item.item_id === itemId)
-    if (!focused) return
-    if (focused.status === 'CLOSED') closedOpen.value = true
-    if (focused.run?.run_id && expandedItemId.value !== itemId) void toggleRun(focused)
+    if (focused) {
+      if (focused.status === 'CLOSED') closedOpen.value = true
+      if (focused.run?.run_id && expandedItemId.value !== itemId) void toggleRun(focused)
+      void focusItemElement(itemId)
+      return
+    }
+    void ensureFocusedItem(itemId, props.instance.instance_id)
   }
 )
 
-onMounted(loadItems)
+onMounted(() => loadItems())
 
-defineExpose({ reload: loadItems })
+defineExpose({ reload: () => loadItems({ quiet: true }) })
 </script>
 
 <style scoped>
@@ -573,6 +443,18 @@ defineExpose({ reload: loadItems })
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+.sync-warning {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 7px;
+  background: var(--color-warning-50);
+  color: var(--color-warning-700);
+  font-size: 11px;
 }
 
 .state,
@@ -588,13 +470,23 @@ defineExpose({ reload: loadItems })
 }
 
 .empty h2 {
-  margin: 0;
-  font-size: 14px;
+  margin: 2px 0 0;
   color: var(--color-text);
+  font-family: var(--font-editorial);
+  font-size: 20px;
+  font-weight: 500;
+  line-height: 1.4;
 }
 
 .empty p {
+  max-width: 280px;
   margin: 0;
+  font-size: 11px;
+  line-height: 1.65;
+}
+
+.empty--compact {
+  padding: 28px 12px;
 }
 
 .groups {
@@ -624,16 +516,14 @@ defineExpose({ reload: loadItems })
   font-weight: 400;
 }
 
-.group-empty {
-  padding: 8px 0;
-  border-top: 1px solid var(--gray-150);
-  color: var(--color-text-tertiary);
-  font-size: 12px;
-}
-
 .item {
   padding: 12px 0;
   border-top: 1px solid var(--gray-150);
+}
+
+.item:focus {
+  outline: 2px solid var(--main-color);
+  outline-offset: 2px;
 }
 
 .item-head {
@@ -648,11 +538,49 @@ defineExpose({ reload: loadItems })
   flex: 1;
 }
 
+.item-title-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
 .item h3 {
+  min-width: 0;
+  flex: 1;
   margin: 0;
   font-size: 13px;
   font-weight: 500;
   overflow-wrap: anywhere;
+}
+
+.item-status {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--gray-100);
+  color: var(--color-text-secondary);
+  font-size: 10px;
+  line-height: 17px;
+}
+
+.item-status--active {
+  background: var(--main-50);
+  color: var(--main-700);
+}
+
+.item-status--success {
+  background: var(--color-success-50);
+  color: var(--color-success-700);
+}
+
+.item-status--warning {
+  background: var(--color-warning-50);
+  color: var(--color-warning-700);
+}
+
+.item-status--danger {
+  background: var(--color-error-50);
+  color: var(--color-error-700);
 }
 
 .item p {
@@ -665,6 +593,15 @@ defineExpose({ reload: loadItems })
 
 .item .item-meta {
   color: var(--color-text-tertiary);
+  font-size: 11px;
+}
+
+.item .item-error {
+  margin-top: 7px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--color-error-50);
+  color: var(--color-error-700);
   font-size: 11px;
 }
 
@@ -685,64 +622,6 @@ defineExpose({ reload: loadItems })
   opacity: 0.5;
 }
 
-.inline-link {
-  color: var(--main-color);
-  font-size: 12px;
-  text-decoration: none;
-}
-
-.decision {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-top: 10px;
-  padding: 10px;
-  border: 1px solid var(--gray-150);
-  border-radius: 9px;
-  background: var(--gray-50);
-}
-
-.decision-note {
-  padding: 8px 10px;
-  border-radius: 8px;
-  background: var(--color-warning-50);
-  color: var(--color-warning-700) !important;
-}
-
-.question {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.question-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.question p {
-  margin: 0;
-  color: var(--color-text);
-}
-
-.option {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  font-size: 12px;
-}
-
-.other-input {
-  height: 30px;
-  padding: 0 8px;
-  border: 1px solid var(--gray-200);
-  border-radius: 6px;
-  font-size: 12px;
-}
-
-.decision-actions,
 .item-actions {
   display: flex;
   flex-wrap: wrap;
@@ -819,51 +698,11 @@ defineExpose({ reload: loadItems })
   border-left: 2px solid var(--gray-150);
 }
 
-.run-detail p {
+.run-detail > p {
   display: flex;
   align-items: center;
   gap: 5px;
   margin: 0;
-}
-
-.run-events {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.run-events li {
-  color: var(--color-text-secondary);
-  font-size: 11px;
-  overflow-wrap: anywhere;
-}
-
-.run-events strong {
-  margin-right: 4px;
-  color: var(--color-text);
-}
-
-.evidence {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 5px;
-  margin-top: 8px;
-  font-size: 10px;
-  color: var(--color-text-tertiary);
-}
-
-.evidence code {
-  max-width: 100%;
-  padding: 2px 5px;
-  overflow: hidden;
-  border-radius: 4px;
-  background: var(--gray-100);
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .inline-error {

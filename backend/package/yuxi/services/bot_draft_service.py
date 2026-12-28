@@ -168,6 +168,11 @@ def build_declaration(
     elif "memory" not in declaration:
         declaration["memory"] = {"enabled": False}
     if isinstance(payload.get("notification_defaults"), dict):
+        if "channels" in payload["notification_defaults"]:
+            raise BotError(
+                "bot_manifest_invalid",
+                "notification_defaults.channels 已迁移到 Plane 工作区通知设置",
+            )
         declaration["notification_defaults"] = payload["notification_defaults"]
 
     try:
@@ -409,6 +414,7 @@ async def apply_draft(
                 payload=replay_payload,
                 extra_intent=_draft_apply_intent(draft_id, name, declaration),
                 commit=False,
+                inherit_plane_workspace=True,
             )
         return await _draft_apply_result(db, instance=existing, user=user)
 
@@ -436,6 +442,7 @@ async def apply_draft(
             payload={**instance_payload, "request_id": request_id, "bot_slug": agent.slug},
             extra_intent=_draft_apply_intent(draft_id, name, declaration),
             commit=False,
+            inherit_plane_workspace=True,
         )
         if instance.bot_slug != agent.slug:
             await db.rollback()
@@ -458,6 +465,8 @@ async def apply_draft(
         raise
     if instance.plane_workspace_id:
         await bot_service.bind_instance_now(db, instance=instance)
+        if instance.status == "ACTIVE":
+            await bot_service.sync_instance_subscriptions(db, instance=instance)
     result = await _draft_apply_result(db, instance=instance, user=user)
     try:
         redis = await get_redis_client()

@@ -1033,6 +1033,7 @@ import {
   resolveChatModelSpec,
   writeLastModelPreference
 } from '@/utils/modelSelectionMemory'
+import { botRunDestination, isArchivedThread } from '@/utils/conversationAccess'
 
 // ==================== PROPS & EMITS ====================
 const props = defineProps({
@@ -1634,11 +1635,16 @@ const currentThreadAgentName = computed(() => {
   return currentAgentName.value
 })
 
-const isArchivedThread = (thread) => {
-  if (!thread) return false
-  if (thread.archived === true || thread.read_only === true) return true
-  return Boolean(thread.agent_id && thread.agent_id !== BUILTIN_AGENT_ID)
-}
+const currentThreadBotDestination = computed(() =>
+  botRunDestination(currentThread.value)
+)
+watch(
+  currentThreadBotDestination,
+  (destination) => {
+    if (destination) void router.replace(destination)
+  },
+  { immediate: true }
+)
 const currentThreadArchived = computed(() => isArchivedThread(currentThread.value))
 // 检查当前智能体是否支持文件上传
 const supportsFileUpload = computed(() => {
@@ -3537,7 +3543,21 @@ const selectThreadFromRoute = async (threadId) => {
     await loadChatsList()
   }
 
-  const targetThread = threads.value.find((thread) => thread.id === threadId)
+  let targetThread = threads.value.find((thread) => thread.id === threadId)
+  if (!targetThread) {
+    try {
+      const response = await agentApi.getAgentHistory(threadId)
+      const destination = botRunDestination(response.thread)
+      if (destination) {
+        void nextTick(() => router.replace(destination))
+        return null
+      }
+      chatThreadsStore.upsertThread(response.thread)
+      targetThread = threads.value.find((thread) => thread.id === threadId)
+    } catch {
+      return false
+    }
+  }
   if (!targetThread) {
     return false
   }

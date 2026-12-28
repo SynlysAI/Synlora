@@ -17,30 +17,100 @@
       <button type="button" class="text-btn" @click="load">重试</button>
     </div>
     <template v-else>
-      <p v-if="memory.pending_review_revision" class="notice" role="status">
-        夜间整理修订 v{{ memory.pending_review_revision }} 待审。
-        <button
-          v-if="canManage"
-          type="button"
-          class="text-btn"
-          :disabled="Boolean(busy)"
-          @click="review"
-        >
-          确认已审阅
-        </button>
-      </p>
-
-      <section v-if="revisionDetail" class="revision-card">
+      <section
+        v-if="pendingReviewRevision"
+        class="revision-card revision-card--pending"
+        aria-label="待审记忆整理"
+      >
         <div class="revision-head">
           <div>
-            <h3>修订 v{{ revisionDetail.revision }} · 与当前版本的差异</h3>
+            <div class="revision-title-row">
+              <h3>{{ pendingApplied ? '已生效整理记录' : '整理建议' }} v{{ pendingViewRevision }}</h3>
+              <span :class="pendingApplied ? 'chip' : 'chip chip--warn'">
+                {{ pendingApplied ? '已生效 · 待确认' : '尚未生效' }}
+              </span>
+            </div>
+            <p class="muted small">
+              <template v-if="pendingDetail">
+                {{ authorLabel(pendingDetail.author_kind) }} ·
+                {{ formatTime(pendingDetail.created_at) }} ·
+              </template>
+              {{ pendingApplied ? '确认后关闭待审记录' : `对比当前生效 v${memory.revision}` }}
+            </p>
+          </div>
+          <div v-if="canManage" class="revision-actions">
+            <button
+              type="button"
+              class="primary-btn"
+              :disabled="!canDecidePending"
+              @click="applyPending"
+            >
+              <Loader2 v-if="busy === 'apply'" :size="14" class="spinning" />
+              {{ pendingApplied ? '确认已生效' : '应用这次整理' }}
+            </button>
+            <button
+              v-if="!pendingApplied"
+              type="button"
+              class="btn"
+              :disabled="!canDecidePending"
+              @click="dismissPending"
+            >
+              <Loader2 v-if="busy === 'dismiss'" :size="14" class="spinning" />
+              保留当前正文
+            </button>
+          </div>
+        </div>
+        <p v-if="dirty" class="muted small" role="status">
+          有未保存修改，请先保存或还原，再处理整理建议。
+        </p>
+        <p v-if="pendingDetailError" class="notice notice--error" role="alert">
+          {{ pendingDetailError }}
+          <button type="button" class="text-btn" @click="loadPendingDetail()">重试</button>
+        </p>
+        <p v-else-if="pendingApplied" class="muted small">
+          这版整理已写入当前生效记忆。确认后可关闭待审记录，并在下方修订中撤销。
+        </p>
+        <div
+          v-else-if="pendingDiffLines.length"
+          class="diff"
+          role="table"
+          aria-label="整理建议与当前生效版本的差异"
+        >
+          <div
+            v-for="(line, index) in pendingDiffLines"
+            :key="`pending-${index}-${line.type}`"
+            class="diff-line"
+            :class="`diff-line--${line.type}`"
+            role="row"
+          >
+            <span class="diff-sign" aria-hidden="true">
+              {{ line.type === 'add' ? '+' : line.type === 'del' ? '-' : ' ' }}
+            </span>
+            <code>{{ line.text || ' ' }}</code>
+          </div>
+        </div>
+        <p v-else-if="pendingDetail" class="muted">整理后的内容与当前生效版本相同。</p>
+        <p v-else class="muted small" role="status">正在读取整理差异…</p>
+      </section>
+
+      <section
+        v-if="revisionDetail && revisionDetail.revision !== pendingViewRevision"
+        class="revision-card"
+      >
+        <div class="revision-head">
+          <div>
+            <h3>v{{ revisionDetail.revision }} · {{ revisionComparison }}</h3>
             <p class="muted small">
               {{ authorLabel(revisionDetail.author_kind) }} · {{ formatTime(revisionDetail.created_at) }}
             </p>
           </div>
           <div class="revision-actions">
             <button
-              v-if="canManage && revisionDetail.revision !== memory.revision"
+              v-if="
+                canManage &&
+                revisionDetail.revision !== memory.revision &&
+                !pendingReviewRevision
+              "
               type="button"
               class="btn"
               :disabled="Boolean(busy)"
@@ -51,9 +121,9 @@
             <button type="button" class="text-btn" @click="revisionDetail = null">关闭</button>
           </div>
         </div>
-        <div v-if="diffLines.length" class="diff" role="table" aria-label="记忆修订差异">
+        <div v-if="revisionDiffLines.length" class="diff" role="table" aria-label="记忆修订差异">
           <div
-            v-for="(line, index) in diffLines"
+            v-for="(line, index) in revisionDiffLines"
             :key="`${index}-${line.type}`"
             class="diff-line"
             :class="`diff-line--${line.type}`"
@@ -65,15 +135,19 @@
             <code>{{ line.text || ' ' }}</code>
           </div>
         </div>
-        <p v-else class="muted">这一版与当前正文相同。</p>
+        <p v-else class="muted">这一版与上一版相同。</p>
       </section>
 
       <section class="editor">
         <div class="editor-head">
           <div>
-            <h3>当前笔记 · v{{ memory.revision }}</h3>
+            <h3>当前生效记忆 · v{{ memory.revision }}</h3>
             <p class="muted small">
-              {{ memory.updated_at ? `更新于 ${formatTime(memory.updated_at)}` : '还没有写入记忆' }}
+              {{
+                memory.updated_at
+                  ? `更新于 ${formatTime(memory.updated_at)}`
+                  : '还没有生效的记忆'
+              }}
             </p>
           </div>
           <span v-if="dirty" class="chip chip--warn">有未保存修改</span>
@@ -85,6 +159,9 @@
           placeholder="写下对后续运行仍然有用的事实、偏好与约定。"
           aria-label="实例记忆正文"
         />
+        <p v-if="pendingReviewRevision" class="muted small">
+          保存新修订会直接生效，并关闭当前待审整理建议。
+        </p>
         <div class="editor-actions">
           <button
             type="button"
@@ -113,7 +190,12 @@
           <button
             type="button"
             class="text-btn"
-            :disabled="memory.revision <= 1 || Boolean(busy) || !canManage"
+            :disabled="
+              memory.revision <= 1 ||
+              Boolean(busy) ||
+              !canManage ||
+              Boolean(pendingReviewRevision)
+            "
             @click="restore(memory.revision - 1)"
           >
             <Undo2 :size="13" />
@@ -133,6 +215,8 @@
               <span class="revision-preview">{{ revision.preview || '（空）' }}</span>
               <span class="revision-meta">
                 {{ authorLabel(revision.author_kind) }} · {{ formatTime(revision.created_at) }}
+                <span v-if="revision.pending" class="chip chip--warn">待审</span>
+                <span v-else-if="revision.revision === memory.revision" class="chip">当前生效</span>
               </span>
             </button>
           </li>
@@ -168,8 +252,22 @@ const loadError = ref('')
 const notice = ref(null)
 const busy = ref('')
 const revisionDetail = ref(null)
+const pendingDetail = ref(null)
+const pendingDetailError = ref('')
 
 const dirty = computed(() => draft.value !== (memory.value.content || ''))
+const pendingReviewRevision = computed(() => Number(memory.value.pending_review_revision || 0))
+const pendingViewRevision = computed(
+  () => Number(pendingDetail.value?.revision || pendingReviewRevision.value || 0)
+)
+const pendingApplied = computed(
+  () =>
+    pendingReviewRevision.value > 0 &&
+    pendingReviewRevision.value <= Number(memory.value.revision || 0)
+)
+const canDecidePending = computed(
+  () => props.canManage && !busy.value && !dirty.value && pendingReviewRevision.value > 0
+)
 
 const orderedRevisions = computed(() =>
   [...(memory.value.revisions || [])].sort((left, right) => right.revision - left.revision)
@@ -224,14 +322,63 @@ const lineDiff = (before, after) => {
   return result
 }
 
-const diffLines = computed(() =>
-  revisionDetail.value
-    ? lineDiff(revisionDetail.value.content || '', memory.value.content || '')
+const pendingDiffLines = computed(() =>
+  pendingDetail.value && !pendingApplied.value
+    ? lineDiff(
+        pendingDetail.value.previous_content ?? memory.value.content ?? '',
+        pendingDetail.value.content || ''
+      )
     : []
 )
 
+const revisionDiffLines = computed(() =>
+  revisionDetail.value
+    ? lineDiff(
+        revisionDetail.value.previous_content ?? '',
+        revisionDetail.value.content || ''
+      )
+    : []
+)
+
+const revisionComparison = computed(() => {
+  const detail = revisionDetail.value
+  if (!detail || detail.previous_revision == null) return '相对上一版的改动'
+  const previous = Number(detail.previous_revision || 0)
+  return previous > 0 ? `相对 v${previous} 的改动` : '相对空白的改动'
+})
+
 const errorDetail = (failure) =>
   failure?.response?.data?.detail || { code: '', message: failure?.message || '' }
+
+const loadPendingDetail = async (expectedRevision = pendingReviewRevision.value) => {
+  const requestedId = props.instance.instance_id
+  const revision = Number(expectedRevision || 0)
+  if (!revision) {
+    pendingDetail.value = null
+    pendingDetailError.value = ''
+    return
+  }
+  pendingDetailError.value = ''
+  try {
+    const response = await botApi.getMemoryRevision(requestedId, revision)
+    if (
+      requestedId !== props.instance.instance_id ||
+      Number(memory.value.pending_review_revision || 0) !== revision
+    ) {
+      return
+    }
+    pendingDetail.value = response
+  } catch (failure) {
+    if (
+      requestedId !== props.instance.instance_id ||
+      Number(memory.value.pending_review_revision || 0) !== revision
+    ) {
+      return
+    }
+    pendingDetail.value = null
+    pendingDetailError.value = errorDetail(failure).message || '无法读取整理差异'
+  }
+}
 
 const load = async () => {
   const requestedId = props.instance.instance_id
@@ -251,6 +398,15 @@ const load = async () => {
     draft.value = memory.value.content
     revisionDetail.value = null
     loaded.value = true
+    if (memory.value.pending_review_revision) {
+      if (Number(pendingDetail.value?.revision || 0) !== memory.value.pending_review_revision) {
+        pendingDetail.value = null
+      }
+      await loadPendingDetail(memory.value.pending_review_revision)
+    } else {
+      pendingDetail.value = null
+      pendingDetailError.value = ''
+    }
   } catch (failure) {
     if (requestedId !== props.instance.instance_id) return
     const detail = errorDetail(failure)
@@ -269,9 +425,13 @@ const save = async () => {
   if (busy.value || !dirty.value) return
   busy.value = 'save'
   notice.value = null
+  const hadPending = Boolean(pendingReviewRevision.value)
   try {
     await botApi.saveMemory(props.instance.instance_id, draft.value)
-    notice.value = { kind: 'success', text: '已保存新修订。' }
+    notice.value = {
+      kind: 'success',
+      text: hadPending ? '已保存新修订，并关闭待审整理建议。' : '已保存新修订。'
+    }
     await load()
     emit('changed')
   } catch (failure) {
@@ -286,11 +446,16 @@ const save = async () => {
 
 const openRevision = async (revision) => {
   if (busy.value) return
+  if (Number(revision) === pendingReviewRevision.value) {
+    if (!pendingDetail.value) await loadPendingDetail(revision)
+    return
+  }
   busy.value = `load-${revision}`
   notice.value = null
+  const requestedId = props.instance.instance_id
   try {
-    const response = await botApi.getMemoryRevision(props.instance.instance_id, revision)
-    revisionDetail.value = response
+    const response = await botApi.getMemoryRevision(requestedId, revision)
+    if (requestedId === props.instance.instance_id) revisionDetail.value = response
   } catch (failure) {
     notice.value = {
       kind: 'error',
@@ -326,20 +491,56 @@ const restore = async (revision) => {
 }
 
 const review = async () => {
-  const revision = Number(memory.value.pending_review_revision || 0)
-  if (busy.value || !revision) return
-  busy.value = 'review'
+  const revision = pendingReviewRevision.value
+  if (busy.value || !revision || !canDecidePending.value) return
+  busy.value = 'apply'
   notice.value = null
   try {
     await botApi.reviewMemory(props.instance.instance_id, revision)
-    notice.value = { kind: 'success', text: `已确认审阅 v${revision}。` }
+    notice.value = {
+      kind: 'success',
+      text: pendingApplied.value
+        ? `已确认整理记录 v${revision}。`
+        : `已应用整理修订 v${revision}。`
+    }
     await load()
     emit('changed')
   } catch (failure) {
+    const detail = errorDetail(failure)
     notice.value = {
       kind: 'error',
-      text: errorDetail(failure).message || '确认审阅失败'
+      text: detail.message || '应用整理修订失败'
     }
+    if (detail.code === 'bot_revision_conflict') await load()
+  } finally {
+    busy.value = ''
+  }
+}
+
+const applyPending = () => review()
+
+const dismissPending = async () => {
+  const revision = pendingReviewRevision.value
+  if (busy.value || !revision || pendingApplied.value || !canDecidePending.value) return
+  const message = `保留当前生效记忆 v${memory.value.revision}，并关闭待审整理建议 v${revision}？`
+  if (!window.confirm(message)) return
+  busy.value = 'dismiss'
+  notice.value = null
+  try {
+    await botApi.reviewMemory(props.instance.instance_id, revision, false)
+    notice.value = {
+      kind: 'success',
+      text: `已退回整理建议 v${revision}，当前正文保持不变。`
+    }
+    await load()
+    emit('changed')
+  } catch (failure) {
+    const detail = errorDetail(failure)
+    notice.value = {
+      kind: 'error',
+      text: detail.message || '保留当前正文失败'
+    }
+    if (detail.code === 'bot_revision_conflict') await load()
   } finally {
     busy.value = ''
   }
@@ -358,6 +559,8 @@ watch(
     }
     draft.value = ''
     revisionDetail.value = null
+    pendingDetail.value = null
+    pendingDetailError.value = ''
     notice.value = null
     void load()
   }
@@ -412,13 +615,28 @@ defineExpose({ reload: load })
   border-top: 1px solid var(--gray-150);
 }
 
+.revision-card--pending {
+  padding: 12px;
+  border: 1px solid var(--gray-200);
+  border-radius: 9px;
+  background: var(--gray-50);
+}
+
 .editor-head,
 .revisions-head,
-.revision-head {
+.revision-head,
+.revision-title-row {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: 10px;
+}
+
+.revision-title-row {
+  align-items: center;
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
 .editor h3,
@@ -506,6 +724,11 @@ defineExpose({ reload: load })
   color: var(--color-warning-700);
 }
 
+.chip:not(.chip--warn) {
+  background: var(--gray-100);
+  color: var(--color-text-secondary);
+}
+
 .revision-list {
   display: flex;
   flex-direction: column;
@@ -550,6 +773,11 @@ defineExpose({ reload: load })
   grid-column: 2;
   color: var(--color-text-tertiary);
   font-size: 10px;
+}
+
+.revision-meta .chip {
+  margin-left: 4px;
+  font-size: 9px;
 }
 
 .diff {

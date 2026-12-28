@@ -27,7 +27,7 @@ Plane 调用 `POST /api/v1/bots/import-plans`。每个计划带稳定 `plan_id`�
 
 ## 起跑失败与重复关闭
 
-运行创建失败时，派发、接受建议、重跑与自动化 `run-now` 返回 `201` 与 `CLOSED/failed` 事项，并在响应与事项读取上带 `start_failed: true` 与稳定 `error_code`；同一 `request_id` 重放返回同一事项。模型错误保留上游 code（如 `chat_model_not_found`），未知内部错误使用 `bot_run_start_failed`。对已关闭事项发起新的关闭请求返回 `409 bot_item_already_closed`，首次 `close_note` 不被覆盖；同一 `request_id` 的重放仍返回原事项。
+运行创建失败时，派发、接受建议、重跑与自动化 `run-now` 返回已关闭的失败事项，并在响应与事项读取上带 `start_failed: true` 与稳定 `error_code`；同一调用者对同一动作和载荷重放 `request_id` 时返回同一事项，不重新起跑或追加运行事件，跨调用方或换载荷返回 `409 bot_request_conflict`。模型错误保留上游 code（如 `chat_model_not_found`），未知内部错误使用 `bot_run_start_failed`。对已关闭事项发起新的关闭请求返回 `409 bot_item_already_closed`，首次 `close_note` 不被覆盖；同一 `request_id` 的重放仍返回原事项。接受建议与重跑同样受实例和用户并发上限约束。
 
 ## 观测与告警
 

@@ -363,6 +363,8 @@ async def _restore_mapping(
     automation = await repository.get_automation(mapping.automation_id, lock=True)
     if instance is None or automation is None:
         return _result(plan, status="conflict", reason_code="mapping_target_missing")
+    if instance.archived_at:
+        return _result(plan, status="conflict", reason_code="instance_archived")
     if instance.status == "INVALID":
         return _result(plan, status="conflict", reason_code="instance_invalid")
     now = utc_now_naive()

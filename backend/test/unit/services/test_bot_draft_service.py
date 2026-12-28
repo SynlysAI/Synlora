@@ -44,7 +44,12 @@ def test_build_declaration_strips_reserved_roles_inherited_from_template():
         "category": "patrol",
         "surfaces": ["dispatch"],
         "capabilities": {
-            "roles": ["research.topic_patrol", "research.experiment_watch", "custom.role"],
+            "roles": [
+                "research.topic_patrol",
+                "research.experiment_watch",
+                "administrative.gfz_patrol",
+                "custom.role",
+            ],
             "requires_tools": ["research.read"],
             "result_kind": "findings",
         },
@@ -97,6 +102,18 @@ def test_build_declaration_rejects_unknown_tool_tier():
             }
         )
     assert failure.value.code == "bot_manifest_invalid"
+
+
+def test_build_declaration_accepts_administrative_read_tier():
+    declaration, _notes = bot_draft_service.build_declaration(
+        {
+            "name": "GFZ 巡检",
+            "purpose": "巡检行政项目的逾期任务",
+            "category": "admin",
+            "capabilities": {"requires_tools": ["administrative.read"]},
+        }
+    )
+    assert declaration["capabilities"]["requires_tools"] == ["administrative.read"]
 
 
 def test_build_declaration_allows_dispatch_only_bot_without_capabilities():

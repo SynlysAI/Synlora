@@ -35,6 +35,8 @@ def _instance(**changes) -> BotInstance:
         "plane_ask_user_ids": [],
         "status": "ACTIVE",
         "invalid_reason": "",
+        "binding_error": "",
+        "archived_at": None,
         "approval_mode": None,
         "memory_enabled": True,
         "look_around_enabled": False,
@@ -82,6 +84,17 @@ def _item(**changes) -> BotItem:
     }
     values.update(changes)
     return BotItem(**values)
+
+
+def test_gfz_patrol_requires_plane_binding_for_schedule():
+    """GFZ 行政巡检缺少 Plane 工作区时不能启用定时自动化。"""
+    instance = _instance(
+        bot_slug="plane-gfz-patrol",
+        manifest_snapshot={"capabilities": {"roles": ["administrative.gfz_patrol"]}},
+    )
+    with pytest.raises(BotError) as failure:
+        bot_service._require_automation_plane_binding(instance, "SCHEDULE")
+    assert failure.value.code == "bot_plane_binding_required"
 
 
 def test_validate_schedule_normalizes_and_rejects():
@@ -398,6 +411,16 @@ def test_serialize_instance_matches_contract_shape():
 
     invalid = bot_service.serialize_instance(_instance(status="INVALID", invalid_reason="binding_revoked"))
     assert invalid["invalid_reason"] == "binding_revoked"
+
+    archived = bot_service.serialize_instance(
+        _instance(
+            status="PAUSED",
+            archived_at=utc_now_naive(),
+            binding_error="binding_failed",
+        )
+    )
+    assert archived["archived_at"].endswith("Z")
+    assert archived["binding_error"] == "binding_failed"
 
     workspace = bot_service.serialize_instance(
         _instance(visibility="workspace", plane_workspace_id="w1", plane_ask_scope="users", plane_ask_user_ids=["u2"])

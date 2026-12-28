@@ -50,6 +50,8 @@ def _instance(**changes) -> BotInstance:
         "plane_ask_user_ids": [],
         "status": "ACTIVE",
         "invalid_reason": "",
+        "binding_error": "",
+        "archived_at": None,
         "approval_mode": None,
         "memory_enabled": True,
         "look_around_enabled": False,
@@ -126,6 +128,16 @@ def test_instance_serialization_matches_contract():
     )
     _validate(
         "bot-instance.v1",
+        bot_service.serialize_instance(
+            _instance(
+                status="PAUSED",
+                archived_at=utc_now_naive(),
+                binding_error="binding_failed",
+            )
+        ),
+    )
+    _validate(
+        "bot-instance.v1",
         bot_service.serialize_instance(_instance(visibility="team", team_department_ids=[1], team_user_uids=["u2"])),
     )
 
@@ -156,7 +168,6 @@ def test_item_serialization_matches_contract():
             )
         ),
     )
-
 
     _validate(
         "bot-item.v1",

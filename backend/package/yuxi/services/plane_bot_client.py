@@ -26,17 +26,65 @@ from yuxi.utils.logging_config import logger
 
 
 def _base_url(workspace_id: str) -> str:
+    """构造指定 Plane 工作区的 Bot 服务端点根地址。"""
     base = (plane_config.plane_base_url or "").rstrip("/")
     if not base:
         raise BotError("plane_unavailable", "Plane 集成未配置")
     return f"{base}/api/research/workspaces/{workspace_id}/synlora/bots"
 
 
+def _workspace_url(workspace_id: str) -> str:
+    """构造 Plane 工作区解析端点地址。"""
+    base = (plane_config.plane_base_url or "").rstrip("/")
+    if not base:
+        raise BotError("plane_unavailable", "Plane 集成未配置")
+    return f"{base}/api/research/workspaces/{workspace_id}/synlora/workspace/"
+
+
+def _service_root_url() -> str:
+    """构造 Plane 服务间 Bot 管理端点根地址。"""
+    base = (plane_config.plane_base_url or "").rstrip("/")
+    if not base:
+        raise BotError("plane_unavailable", "Plane 集成未配置")
+    return f"{base}/api/research/synlora/bots"
+
+
 def _service_token() -> str:
+    """读取 Plane 服务间调用凭据，未配置时按不可用处理。"""
     token = (plane_config.plane_service_token or "").strip()
     if not token:
         raise BotError("plane_unavailable", "Plane 服务凭证未配置")
     return token
+
+
+def _command_error(response: httpx.Response) -> BotError:
+    """把 Plane 命令错误映射回稳定的 BotError，保留冲突与权限语义。"""
+    body = _json_body(response)
+    code = str(body.get("code") or "")
+    message = str(body.get("message") or body.get("reason") or "Plane 拒绝本次操作")
+    if code in {
+        "bot_forbidden",
+        "bot_instance_not_found",
+        "bot_workspace_not_found",
+        "bot_invalid_request",
+        "bot_request_conflict",
+        "bot_binding_revision_conflict",
+        "bot_binding_state_conflict",
+        "bot_workspace_feature_disabled",
+        "research_workspace_not_found",
+    }:
+        if code == "research_workspace_not_found":
+            code = "bot_workspace_not_found"
+        return BotError(code, message, status_code=response.status_code)
+    if response.status_code == 403:
+        return BotError("bot_forbidden", message, status_code=403)
+    if response.status_code == 404:
+        return BotError("bot_instance_not_found", message, status_code=404)
+    if response.status_code == 409:
+        return BotError("bot_binding_state_conflict", message, status_code=409)
+    if response.status_code in (400, 422):
+        return BotError("bot_invalid_request", message, status_code=response.status_code)
+    return BotError("plane_unavailable", "Plane 工作区 Bot 服务不可用", status_code=503)
 
 
 async def resolve_plane_user_id(db: AsyncSession, user: User, workspace_id: str) -> str:
@@ -59,6 +107,133 @@ async def resolve_plane_user_id(db: AsyncSession, user: User, workspace_id: str)
         )
     latest = max(candidates, key=lambda link: link.updated_at or link.created_at or datetime.min)
     return str(latest.plane_user_id)
+
+
+async def resolve_workspace(db: AsyncSession, *, user: User, workspace_id: str) -> dict[str, Any]:
+    """读取 Plane 工作区的 slug 与名称，供自动接入实例时回填。
+
+    Args:
+        db: 调用方事务的数据库会话。
+        user: 已绑定该工作区的 Synlora 用户。
+        workspace_id: Plane 工作区 ID。
+
+    Returns:
+        ``{"workspace_id", "workspace_slug", "workspace_name"}``。
+
+    Raises:
+        BotError: 没有该工作区绑定、Plane 不可达或响应不完整。
+    """
+    plane_user_id = await resolve_plane_user_id(db, user, workspace_id)
+    headers = {
+        "Authorization": f"Bearer {_service_token()}",
+        "X-Plane-User-ID": plane_user_id,
+    }
+    try:
+        async with httpx.AsyncClient(timeout=PLANE_BOT_TIMEOUT_SECONDS, follow_redirects=False) as client:
+            response = await client.get(_workspace_url(workspace_id), headers=headers)
+    except httpx.HTTPError as exc:
+        raise BotError("plane_unavailable", "Plane 服务不可达") from exc
+    if response.status_code >= 400:
+        raise BotError(
+            "plane_unavailable",
+            f"Plane 工作区解析失败（HTTP {response.status_code}）",
+        )
+    body = _json_body(response)
+    if not body.get("workspace_id") or not body.get("slug"):
+        raise BotError("plane_unavailable", "Plane 工作区响应不完整")
+    return {
+        "workspace_id": str(body["workspace_id"]),
+        "workspace_slug": str(body["slug"]),
+        "workspace_name": str(body.get("name") or ""),
+    }
+
+
+async def list_manageable_workspaces(db: AsyncSession, *, user: User) -> list[dict[str, Any]]:
+    """读取当前 Synlora 账号在已关联 Plane 身份下可管理的工作区。"""
+    from yuxi.repositories.plane_account_link_repository import PlaneAccountLinkRepository
+
+    links = await PlaneAccountLinkRepository(db).list_for_synlora_user(int(user.id))
+    linked_workspace_ids = {str(link.plane_workspace_id or "") for link in links if link.plane_workspace_id}
+    plane_user_ids = list(dict.fromkeys(str(link.plane_user_id) for link in links if link.plane_user_id))
+    if not linked_workspace_ids or not plane_user_ids:
+        return []
+    merged: dict[str, dict[str, Any]] = {}
+    for plane_user_id in plane_user_ids:
+        headers = {
+            "Authorization": f"Bearer {_service_token()}",
+            "X-Plane-User-ID": plane_user_id,
+        }
+        try:
+            async with httpx.AsyncClient(timeout=PLANE_BOT_TIMEOUT_SECONDS, follow_redirects=False) as client:
+                response = await client.get(f"{_service_root_url()}/workspaces/", headers=headers)
+        except httpx.HTTPError as exc:
+            raise BotError("plane_unavailable", "Plane 服务不可达") from exc
+        if response.status_code >= 400:
+            raise _command_error(response)
+        body = _json_body(response)
+        for item in body.get("workspaces") or []:
+            if not isinstance(item, dict):
+                continue
+            workspace_id = str(item.get("workspace_id") or "")
+            if workspace_id in linked_workspace_ids:
+                merged[workspace_id] = item
+    return sorted(
+        merged.values(),
+        key=lambda item: (str(item.get("workspace_name") or ""), str(item.get("workspace_slug") or "")),
+    )
+
+
+async def workspace_management(
+    db: AsyncSession,
+    *,
+    user: User,
+    workspace_id: str,
+    instance_id: str | None = None,
+) -> dict[str, Any]:
+    """读取一个 Plane 工作区的实时 Bot 管理视图。"""
+    plane_user_id = await resolve_plane_user_id(db, user, workspace_id)
+    headers = {
+        "Authorization": f"Bearer {_service_token()}",
+        "X-Plane-User-ID": plane_user_id,
+    }
+    try:
+        async with httpx.AsyncClient(timeout=PLANE_BOT_TIMEOUT_SECONDS, follow_redirects=False) as client:
+            params = {"instance_id": str(instance_id)} if instance_id else None
+            response = await client.get(
+                f"{_base_url(workspace_id)}/management/",
+                headers=headers,
+                params=params,
+            )
+    except httpx.HTTPError as exc:
+        raise BotError("plane_unavailable", "Plane 服务不可达") from exc
+    if response.status_code >= 400:
+        raise _command_error(response)
+    body = _json_body(response)
+    if not isinstance(body.get("workspace"), dict) or not isinstance(body.get("bindings"), list):
+        raise BotError("plane_unavailable", "Plane 管理视图响应不完整")
+    return body
+
+
+async def execute_workspace_command(
+    db: AsyncSession,
+    *,
+    user: User,
+    workspace_id: str,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    """调用 Plane 的工作区 Bot 生命周期命令。"""
+    plane_user_id = await resolve_plane_user_id(db, user, workspace_id)
+    response = await _post(
+        url=f"{_base_url(workspace_id)}/commands/",
+        plane_user_id=plane_user_id,
+        payload=payload,
+    )
+    if response.status_code >= 400:
+        raise _command_error(response)
+    body = _json_body(response)
+    if not isinstance(body.get("binding"), dict):
+        raise BotError("plane_unavailable", "Plane 命令响应不完整")
+    return body
 
 
 async def _post(

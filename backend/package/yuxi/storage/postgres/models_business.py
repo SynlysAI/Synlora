@@ -1584,6 +1584,8 @@ class BotInstance(Base):
     status = Column(String(24), nullable=False, default="PENDING_BINDING")
     pending_binding_since = Column(DateTime, nullable=True, comment="最近一次进入 PENDING_BINDING 的时间")
     invalid_reason = Column(String(32), nullable=False, default="")
+    binding_error = Column(String(48), nullable=False, default="", comment="最近一次接入失败原因")
+    archived_at = Column(DateTime, nullable=True, comment="用户移除实例的时间；历史与记忆继续保留")
     approval_mode = Column(String(24), nullable=True)
     memory_enabled = Column(Boolean, nullable=False, default=False)
     look_around_enabled = Column(Boolean, nullable=False, default=False)
@@ -1603,6 +1605,24 @@ class BotInstance(Base):
     last_activity_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=utc_now_naive, nullable=False)
     updated_at = Column(DateTime, default=utc_now_naive, onupdate=utc_now_naive, nullable=False)
+
+
+class BotDefinitionRevision(Base):
+    """Bot 定义（Agent 已发布声明）的一份修订快照，供实例钉住、升级与回滚。"""
+
+    __tablename__ = "bot_definition_revisions"
+    __table_args__ = (
+        UniqueConstraint("agent_slug", "revision", name="uq_bot_definition_revision"),
+        Index("ix_bot_definition_revision_slug_published", "agent_slug", "published_at"),
+    )
+
+    id = Column(String(64), primary_key=True, comment="修订记录 UUID")
+    agent_slug = Column(String(64), nullable=False, index=True)
+    revision = Column(String(64), nullable=False, comment="声明内容哈希")
+    declaration = Column(JSON_VALUE, nullable=False, default=dict)
+    source = Column(String(32), nullable=False, default="publish")
+    published_by = Column(String(64), nullable=True)
+    published_at = Column(DateTime, default=utc_now_naive, nullable=False)
 
 
 class BotItem(Base):
@@ -1762,6 +1782,30 @@ class BotOutboxCall(Base):
     attempts = Column(Integer, nullable=False, default=0)
     next_attempt_at = Column(DateTime, nullable=False)
     last_error = Column(String(255), nullable=False, default="")
+    created_at = Column(DateTime, default=utc_now_naive, nullable=False)
+    updated_at = Column(DateTime, default=utc_now_naive, onupdate=utc_now_naive, nullable=False)
+
+
+class BotWorkspaceOperation(Base):
+    """工作区 Bot 生命周期操作：同一 request_id 跨 Plane 与 Synlora 追踪阶段。"""
+
+    __tablename__ = "bot_workspace_operations"
+    __table_args__ = (
+        Index("ix_bot_workspace_operations_instance", "instance_id", "updated_at"),
+        Index("ix_bot_workspace_operations_workspace_phase", "workspace_id", "phase"),
+    )
+
+    request_id = Column(String(64), primary_key=True)
+    workspace_id = Column(String(64), nullable=False, index=True)
+    instance_id = Column(String(64), nullable=True, index=True)
+    action = Column(String(16), nullable=False)
+    actor_uid = Column(String(64), nullable=False)
+    expected_revision = Column(Integer, nullable=True)
+    request_hash = Column(String(64), nullable=False)
+    phase = Column(String(32), nullable=False, default="started")
+    plane_revision = Column(Integer, nullable=True)
+    last_error = Column(String(64), nullable=False, default="")
+    result = Column(JSON_VALUE, nullable=False, default=dict)
     created_at = Column(DateTime, default=utc_now_naive, nullable=False)
     updated_at = Column(DateTime, default=utc_now_naive, onupdate=utc_now_naive, nullable=False)
 

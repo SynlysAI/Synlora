@@ -4,6 +4,8 @@ import { botApi } from '@/apis/bot_api'
 
 export const useBotsStore = defineStore('bots', () => {
   const instances = ref([])
+  const planeAccountLinked = ref(false)
+  const planeWorkspaces = ref([])
   const isLoading = ref(false)
   const hasLoaded = ref(false)
   const error = ref('')
@@ -23,6 +25,7 @@ export const useBotsStore = defineStore('bots', () => {
       const response = await botApi.listInstances()
       if (currentVersion === requestVersion) {
         instances.value = Array.isArray(response?.instances) ? response.instances : []
+        planeAccountLinked.value = Boolean(response?.plane_account_linked)
         hasLoaded.value = true
       }
       return instances.value
@@ -37,11 +40,20 @@ export const useBotsStore = defineStore('bots', () => {
   const getInstance = (instanceId) =>
     instances.value.find((instance) => instance.instance_id === instanceId) || null
 
+  const loadPlaneWorkspaces = async ({ force = false } = {}) => {
+    if (planeWorkspaces.value.length && !force) return planeWorkspaces.value
+    const response = await botApi.listPlaneWorkspaces()
+    planeWorkspaces.value = Array.isArray(response?.workspaces) ? response.workspaces : []
+    return planeWorkspaces.value
+  }
+
   const refreshCounts = async () => loadInstances({ force: true })
 
   const reset = () => {
     requestVersion += 1
     instances.value = []
+    planeAccountLinked.value = false
+    planeWorkspaces.value = []
     isLoading.value = false
     hasLoaded.value = false
     error.value = ''
@@ -50,11 +62,14 @@ export const useBotsStore = defineStore('bots', () => {
   return {
     instances,
     activeInstances,
+    planeAccountLinked,
+    planeWorkspaces,
     isLoading,
     hasLoaded,
     error,
     loadInstances,
     getInstance,
+    loadPlaneWorkspaces,
     refreshCounts,
     reset
   }

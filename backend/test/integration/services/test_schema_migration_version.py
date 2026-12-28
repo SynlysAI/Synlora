@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from yuxi.storage.postgres.models_business import Agent, BotInstance, User
 from yuxi.storage.postgres.manager import (
+    BOT_DEFINITION_TABLES,
     BOT_LEDGER_TABLES,
     BOT_M5_TABLES,
     BUSINESS_SCHEMA_VERSION,
@@ -863,8 +864,8 @@ async def test_bot_m5_schema_upgrade_from_v17_is_idempotent() -> None:
         await _drop_isolated_schema(schema, admin_engine, scoped_engine)
 
 
-async def test_business_v15_upgrades_to_v19_with_bot_tables() -> None:
-    """93 等价 v15 基线：无 bot 表，逐级升到 v19 且重复执行幂等。"""
+async def test_business_v15_upgrades_to_v23_with_bot_tables() -> None:
+    """93 等价 v15 基线：无 bot 表，逐级升到 v23 且重复执行幂等。"""
     schema, admin_engine, scoped_engine, manager = await _create_isolated_manager("bot_v15_upgrade")
     try:
         await manager.create_schema_version_table()
@@ -891,7 +892,7 @@ async def test_business_v15_upgrades_to_v19_with_bot_tables() -> None:
             )
             await session.commit()
         async with scoped_engine.begin() as connection:
-            for table in (*BOT_LEDGER_TABLES, *BOT_M5_TABLES):
+            for table in (*BOT_LEDGER_TABLES, *BOT_M5_TABLES, *BOT_DEFINITION_TABLES):
                 await connection.execute(text(f"DROP TABLE IF EXISTS {table} CASCADE"))
         await manager.record_schema_version("business", 15)
 
@@ -902,6 +903,12 @@ async def test_business_v15_upgrades_to_v19_with_bot_tables() -> None:
         await manager.upgrade_bot_item_outcome_schema()
         await manager.upgrade_bot_item_start_error_schema()
         await manager.upgrade_bot_item_start_error_schema()
+        await manager.upgrade_bot_lifecycle_schema()
+        await manager.upgrade_bot_lifecycle_schema()
+        await manager.upgrade_bot_definition_revisions_schema()
+        await manager.upgrade_bot_definition_revisions_schema()
+        await manager.upgrade_bot_workspace_operation_schema()
+        await manager.upgrade_bot_workspace_operation_schema()
 
         async with scoped_engine.connect() as connection:
             tables = {
@@ -912,7 +919,7 @@ async def test_business_v15_upgrades_to_v19_with_bot_tables() -> None:
                     )
                 ).all()
             }
-            assert {*BOT_LEDGER_TABLES, *BOT_M5_TABLES} <= tables
+            assert {*BOT_LEDGER_TABLES, *BOT_M5_TABLES, *BOT_DEFINITION_TABLES} <= tables
             assert (
                 await connection.scalar(
                     text(
@@ -925,8 +932,19 @@ async def test_business_v15_upgrades_to_v19_with_bot_tables() -> None:
                 == 3
             )
             assert (
+                await connection.scalar(
+                    text(
+                        "SELECT count(*) FROM information_schema.columns "
+                        "WHERE table_schema = current_schema() "
+                        "AND table_name = 'bot_instances' "
+                        "AND column_name IN ('archived_at', 'binding_error')"
+                    )
+                )
+                == 2
+            )
+            assert (
                 await connection.scalar(text("SELECT version FROM yuxi_schema_migrations WHERE domain = 'business'"))
-                == 20
+                == 23
             )
             assert await connection.scalar(text("SELECT count(*) FROM agents")) == 1
     finally:

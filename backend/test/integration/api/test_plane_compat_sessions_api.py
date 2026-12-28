@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from server.main import app
 from server.utils.auth_middleware import get_current_user, get_db, get_plane_runtime_user
 from yuxi.services.agent_config_service import initialize_agent_presets
+from yuxi.storage.postgres.models_business import Conversation
 from yuxi.storage.postgres.manager import PostgresManager
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
@@ -121,6 +122,20 @@ async def test_plane_v1_sessions_http_round_trip(monkeypatch):
             thread_id = session_doc["_id"]
             assert session_doc["origin"] == "plane"
             assert session_doc["approval_mode"] == "ask_for_dangerous"
+
+            async with session_factory() as session:
+                session.add(
+                    Conversation(
+                        thread_id=f"bot-{uuid.uuid4().hex[:8]}",
+                        uid=test_user.uid,
+                        agent_id="default-chatbot",
+                        title="Bot 执行线程",
+                        status="active",
+                        project_id=session_doc["project_id"],
+                        extra_metadata={"source": "bot"},
+                    )
+                )
+                await session.commit()
 
             listed = await client.get("/api/v1/sessions", headers={"Authorization": "Bearer test"})
             assert [item["_id"] for item in listed.json()] == [thread_id]

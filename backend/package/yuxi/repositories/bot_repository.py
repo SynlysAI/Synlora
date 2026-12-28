@@ -14,12 +14,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from yuxi.storage.postgres.models_business import (
     AgentRun,
     BotAutomation,
+    BotDefinitionRevision,
     BotInstance,
     BotItem,
     BotItemEvent,
     BotMemory,
     BotMemoryRevision,
     BotOutboxCall,
+    BotWorkspaceOperation,
 )
 from yuxi.utils.datetime_utils import utc_now_naive
 
@@ -54,7 +56,7 @@ class BotRepository:
     async def get_instance(self, instance_id: str, *, lock: bool = False) -> BotInstance | None:
         stmt = select(BotInstance).where(BotInstance.id == str(instance_id))
         if lock:
-            stmt = stmt.with_for_update()
+            stmt = stmt.with_for_update().execution_options(populate_existing=True)
         return await self.db.scalar(stmt)
 
     async def get_instance_by_scope(
@@ -71,10 +73,49 @@ class BotRepository:
     async def get_instance_by_creation_request(self, request_id: str) -> BotInstance | None:
         return await self.db.scalar(select(BotInstance).where(BotInstance.creation_request_id == str(request_id)))
 
+    async def list_archived_instances_for_scope(self, *, bot_slug: str, scope_key: str) -> list[BotInstance]:
+        """列出同一作用域内已移除的实例，供再次启用时复用原历史。"""
+        result = await self.db.execute(
+            select(BotInstance)
+            .where(
+                BotInstance.bot_slug == bot_slug,
+                BotInstance.scope_key == scope_key,
+                BotInstance.archived_at.is_not(None),
+            )
+            .order_by(BotInstance.archived_at.desc(), BotInstance.id.desc())
+        )
+        return list(result.scalars().all())
+
     async def add_instance(self, instance: BotInstance) -> BotInstance:
         self.db.add(instance)
         await self.db.flush()
         return instance
+
+    # ------------------------------------------------------------ 定义修订
+    async def get_definition_revision(self, agent_slug: str, revision: str) -> BotDefinitionRevision | None:
+        """按 Agent 与修订哈希读取一份定义快照。"""
+        return await self.db.scalar(
+            select(BotDefinitionRevision).where(
+                BotDefinitionRevision.agent_slug == str(agent_slug),
+                BotDefinitionRevision.revision == str(revision),
+            )
+        )
+
+    async def list_definition_revisions(self, agent_slug: str, *, limit: int = 100) -> list[BotDefinitionRevision]:
+        """按发布时间倒序列出 Agent 的已发布修订。"""
+        rows = await self.db.execute(
+            select(BotDefinitionRevision)
+            .where(BotDefinitionRevision.agent_slug == str(agent_slug))
+            .order_by(BotDefinitionRevision.published_at.desc(), BotDefinitionRevision.id.desc())
+            .limit(limit)
+        )
+        return list(rows.scalars().all())
+
+    async def add_definition_revision(self, row: BotDefinitionRevision) -> BotDefinitionRevision:
+        """把一条修订快照加入当前事务并 flush。"""
+        self.db.add(row)
+        await self.db.flush()
+        return row
 
     async def list_instances_by_ids(self, instance_ids: list[str]) -> list[BotInstance]:
         if not instance_ids:
@@ -151,7 +192,7 @@ class BotRepository:
     async def get_item(self, item_id: str, *, lock: bool = False) -> BotItem | None:
         stmt = select(BotItem).where(BotItem.id == str(item_id))
         if lock:
-            stmt = stmt.with_for_update()
+            stmt = stmt.with_for_update().execution_options(populate_existing=True)
         return await self.db.scalar(stmt)
 
     async def get_item_by_creation_request(self, request_id: str) -> BotItem | None:
@@ -189,6 +230,65 @@ class BotRepository:
         stmt = stmt.order_by(BotItem.updated_at.desc(), BotItem.id.desc()).limit(min(max(1, limit), MAX_PAGE_SIZE))
         result = await self.db.execute(stmt)
         return list(result.scalars().all())
+
+    async def list_overview_items(
+        self,
+        *,
+        instance_ids: list[str],
+        status: str,
+        limit: int = 20,
+        cursor: str | None = None,
+    ) -> list[BotItem]:
+        """跨实例按更新时间倒序读取一页事项；多取一条供调用方判断是否还有下一页。"""
+        if not instance_ids:
+            return []
+        stmt = select(BotItem).where(
+            BotItem.instance_id.in_(instance_ids),
+            BotItem.status == status,
+        )
+        payload = decode_cursor(cursor)
+        if payload and payload.get("updated_at") and payload.get("id"):
+            try:
+                updated_at = datetime.fromisoformat(str(payload["updated_at"]))
+            except ValueError:
+                updated_at = None
+            if updated_at is not None:
+                stmt = stmt.where(
+                    or_(
+                        BotItem.updated_at < updated_at,
+                        and_(
+                            BotItem.updated_at == updated_at,
+                            BotItem.id < str(payload["id"]),
+                        ),
+                    )
+                )
+        stmt = stmt.order_by(BotItem.updated_at.desc(), BotItem.id.desc()).limit(min(max(1, limit), MAX_PAGE_SIZE + 1))
+        result = await self.db.execute(stmt)
+        return list(result.scalars().all())
+
+    async def list_chat_items(
+        self,
+        *,
+        instance_id: str,
+        requester_uid: str,
+        limit: int = 50,
+        completed_only: bool = False,
+    ) -> list[BotItem]:
+        """按时间正序读取某个提问者在实例主对话中的派发事项。"""
+        stmt = select(BotItem).where(
+            BotItem.instance_id == str(instance_id),
+            BotItem.source == "DISPATCH",
+            BotItem.requester["uid"].as_string() == str(requester_uid),
+        )
+        if completed_only:
+            stmt = stmt.where(
+                BotItem.status == "CLOSED",
+                BotItem.closed_reason == "completed",
+            )
+        result = await self.db.execute(
+            stmt.order_by(BotItem.created_at.desc(), BotItem.id.desc()).limit(min(max(1, limit), MAX_PAGE_SIZE))
+        )
+        return list(reversed(result.scalars().all()))
 
     async def find_recent_dedup_item(self, *, instance_id: str, dedup_key: str, since: datetime) -> BotItem | None:
         """同一实例内 24 小时去重窗口中是否已有同键事项。"""
@@ -363,6 +463,10 @@ class BotRepository:
         return list(result.scalars().all())
 
     # ------------------------------------------------------------------ 事件
+    async def get_event_by_source_key(self, source_key: str) -> BotItemEvent | None:
+        """按幂等源键读取事项事件，供用户动作重放判断。"""
+        return await self.db.scalar(select(BotItemEvent).where(BotItemEvent.source_key == str(source_key)))
+
     async def append_event(
         self,
         *,
@@ -475,6 +579,7 @@ class BotRepository:
                 BotAutomation.next_run_at.is_not(None),
                 BotAutomation.next_run_at <= now,
                 BotInstance.status == "ACTIVE",
+                BotInstance.archived_at.is_(None),
             )
             .order_by(BotAutomation.next_run_at.asc(), BotAutomation.id.asc())
             .with_for_update(skip_locked=True, of=BotAutomation)
@@ -572,3 +677,63 @@ class BotRepository:
 
     async def delete_call(self, call_id: str) -> None:
         await self.db.execute(delete(BotOutboxCall).where(BotOutboxCall.id == str(call_id)))
+
+    # ------------------------------------------------------------------ 工作区操作
+    async def get_workspace_operation(self, request_id: str, *, lock: bool = False) -> BotWorkspaceOperation | None:
+        """按稳定操作编号读取跨服务操作账本。"""
+        stmt = select(BotWorkspaceOperation).where(BotWorkspaceOperation.request_id == str(request_id))
+        if lock:
+            stmt = stmt.with_for_update().execution_options(populate_existing=True)
+        return await self.db.scalar(stmt)
+
+    async def add_workspace_operation(self, operation: BotWorkspaceOperation) -> BotWorkspaceOperation:
+        """写入一条新的工作区 Bot 操作账本记录。"""
+        self.db.add(operation)
+        await self.db.flush()
+        return operation
+
+    async def list_workspace_operations(
+        self,
+        *,
+        workspace_id: str,
+        instance_ids: list[str] | None = None,
+        incomplete_only: bool = False,
+    ) -> list[BotWorkspaceOperation]:
+        """列出工作区或指定实例的操作，可按未完成阶段过滤。"""
+        stmt = select(BotWorkspaceOperation).where(BotWorkspaceOperation.workspace_id == str(workspace_id))
+        if instance_ids is not None:
+            if not instance_ids:
+                return []
+            stmt = stmt.where(BotWorkspaceOperation.instance_id.in_(instance_ids))
+        if incomplete_only:
+            stmt = stmt.where(BotWorkspaceOperation.phase.notin_(("completed", "conflict")))
+        result = await self.db.execute(
+            stmt.order_by(BotWorkspaceOperation.updated_at.desc(), BotWorkspaceOperation.request_id.desc())
+        )
+        return list(result.scalars().all())
+
+    async def has_blocking_workspace_operation(self, instance_id: str) -> bool:
+        """判断实例是否仍有尚未完成的下架阻断操作。"""
+        return bool(
+            await self.db.scalar(
+                select(BotWorkspaceOperation.request_id)
+                .where(
+                    BotWorkspaceOperation.instance_id == str(instance_id),
+                    BotWorkspaceOperation.action == "unpublish",
+                    BotWorkspaceOperation.phase.notin_(("completed", "conflict")),
+                )
+                .limit(1)
+            )
+        )
+
+    async def list_blocked_unpublish_instance_ids(self, *, workspace_id: str | None = None) -> set[str]:
+        """列出正由上架命令阻断的实例，供列表、调度与订阅统一排除。"""
+        stmt = select(BotWorkspaceOperation.instance_id).where(
+            BotWorkspaceOperation.action == "unpublish",
+            BotWorkspaceOperation.phase.notin_(("completed", "conflict")),
+            BotWorkspaceOperation.instance_id.is_not(None),
+        )
+        if workspace_id:
+            stmt = stmt.where(BotWorkspaceOperation.workspace_id == str(workspace_id))
+        result = await self.db.execute(stmt)
+        return {str(value) for value in result.scalars().all() if value}

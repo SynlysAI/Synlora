@@ -4,6 +4,64 @@
 
 同一版本的多次更新按功能归并。后续修复某项功能引入的问题时，直接更新原条目，避免同一问题在多个位置重复出现。当前版本的条目优先说明用户影响、操作变化和验证边界；实现细节只保留对升级、排障或贡献有帮助的部分。
 
+## v0.30.0.dev1
+
+### 工作区 Bot 配置与生命周期统一
+
+- 模板库可按工作区上架，Bot 设置展示当前工作区、实时管理员状态与提问范围，并提供上架、暂停、恢复、下架与重新上架；失去管理员身份的绑定所有者只读保留自己的绑定。
+- 新增 `bot_workspace_operations` 操作账本（business schema v23）：上架分两阶段、下架分三阶段并支持 `REVOKING` 阻断，稳定 `request_id` 与绑定版本校验可恢复中断和响应丢失，同一工作区的另一位实时管理员可接续未完成操作。
+- 工作区访问改为专用绑定命令：`/bind` 与原生更新接口拒绝直接修改 `plane_workspace`、`ask_scope`、`ask_user_ids`、工作区可见性与工作区实例状态；每次命令与重放都实时校验 Plane 工作区管理员。
+- 通知快照移除 `channels`：只保留 `recipients`、`escalation` 与 `limits`，站内、邮件与 Webhook 投递渠道统一由 Plane「工作区设置 › 通知」的 `WorkspaceBotNotificationPolicy` 控制。
+- 迁移：启动时自动应用 business v23（新增工作区操作账本表），不修改既有实例；配套 Plane `15.15.0`。决策见 [工作区 Bot 配置统一到 Synlora](./decisions/implemented/2026-12-28-workspace-bot-config-migration.md)。
+
+## v0.29.0.dev1
+
+### 常驻 Bot 定义修订历史
+
+- 新增 `bot_definition_revisions` 表（business schema v22）：按 Agent 记录每次已发布声明的修订哈希、快照与来源；创建实例、修改自建 Bot 定义时幂等落库，查询修订列表时对尚未落库的当前发布补记一次。
+- 新增 `GET /api/v1/bots/definitions/{bot_slug}/revisions`、`GET /api/v1/bots/definitions/{bot_slug}/revisions/{revision}` 与 `POST /api/v1/bots/{instance_id}/definition/upgrade`：实例可钉住到某个已发布修订（升级或回滚），按 `request_id` 幂等、按实例 `revision` 乐观并发，未知修订返回 `bot_definition_revision_not_found`。
+- 实例详情新增 `latest_manifest_revision`（目录当前发布修订）与 `definition_pinned`（实例是否停在旧修订）；旧消费端可忽略这两个字段。
+- 迁移：启动时自动应用 business v22（新增定义修订表），不修改既有实例快照；配套 Plane 15.14.0。
+
+## v0.28.0.dev2
+
+### 常驻 Bot 幂等并发与总览空态修复
+
+- 派发、回答、接受建议、关闭、重跑与自动化立即运行按调用方和载荷校验幂等，重放不重新起跑、不恢复终态、不重复追加事件；回答、接受建议与关闭使用事项行锁串行化，并为接受建议与重跑补齐用户及实例并发限制。
+- 工作区 `authorize-ask` 合并为批量请求，Bot 列表只投影仍在运行的事项。
+- 跨 Bot 总览在仍有后续游标时显示「前几页暂无可显示的事项」与继续查找，游标耗尽后才展示终态空文案，并保留头像、键盘入口和单一主操作。
+- 真实 PostgreSQL 回归与 Edge 浏览器夹具覆盖并发冲突、幂等重放和连续空页；无数据库迁移，配套 Plane `15.6.1`。
+
+## v0.28.0.dev1
+
+### 常驻 Bot 同事式协作（Phase 0–3）
+
+- 新增跨 Bot 总览 `GET /api/bots/overview/items`（兼容 `/api/v1/bots/overview/items`）：只读聚合当前用户可见实例的待你处理与进行中事项，支持状态过滤、游标分页、深链聚焦与返回恢复；工作区实例仍逐项校验 Plane 授权，Plane 不可达时显式失败。
+- 单 Bot 空间补齐工作约定、首任务与完成标准、状态回执、可读工作时间线、可读依据与技术详情；15 秒静默刷新在页面隐藏时暂停，失败保留已加载内容，有未保存草稿时不覆盖输入。
+- 夜间整理改为追加待审修订，确认前不覆盖当前生效正文，也不进入运行注入；记忆页提供待审 diff、应用/退回、历史版本对比、草稿保护与过期冲突刷新。升级前已生效的整理修订显示「已生效 · 待确认」，只允许确认收敛。
+- 自动化在启用态修改时重新校验目录批准、实例 `ACTIVE` 与四处看看/夜间整理开关；模板库展示来源、语义化版本和治理规则，启用确认明确只创建独立实例且不会自动运行。
+- `GET /memory` 增加 `pending_review_revision`，修订详情增加 `pending`、`previous_revision`、`previous_content`，`POST /memory/review` 支持应用与退回；无数据库迁移，旧消费端可忽略新增字段。
+- 登记 `administrative.read` 工具档位并新增 `plane-gfz-patrol` 官方预置模板：默认每天 09:00（Asia/Shanghai）巡检行政项目，只展开行政项目只读工具，实际数据范围仍由 Plane 成员资格与 `authorize-run` 收窄。
+- 决策见[同事式协作 Phase 1](./decisions/implemented/2026-12-28-bot-collaboration-phase1.md)、[Phase 2](./decisions/implemented/2026-12-28-bot-collaboration-phase2.md)、[Phase 3](./decisions/implemented/2026-12-28-bot-collaboration-phase3.md) 与 [行政项目只读档位](./decisions/implemented/2026-12-28-mcp-administrative-read-tier.md)。
+
+## v0.27.0.dev1
+
+### 常驻 Bot 自动接入与入口合并
+
+- 已绑定 Plane 的用户在 Synlora 创建依赖 Plane 角色或工具档位的个人/团队 Bot 时，自动继承唯一 Plane 工作区并调用 Plane `bind`；通用 Bot 不自动接入，多工作区、未绑定或 Plane 不可达时保持未接入。
+- 新增 `POST /api/bots/{instance_id}/attach-workspace/` 与 `GET /api/bots/plane-workspaces/`；存量未接入实例可在 Bot 页一键接入，多工作区账号先选择工作区。
+- 接入工作区仅由实例所有者发起，保留暂停状态，并在绑定后同步事件订阅。
+- `GET /api/bots` 增加 `plane_account_linked`，侧栏与 Bot 页据此显示「未接入 Plane」提示。
+- 侧栏合并为单一「智能体」入口，内部分对话智能体、常驻 Bot、模型供应商与定时任务；保留 Bot 快速列表与「模板库/新建 Bot」。
+- 周报 Bot 的 `automation_state=none` 时隐藏自动化页签；设置页显示「周报正式提交始终需要审批」。
+
+### Bot 主对话与设置模块
+
+- Bot 首页改为对话优先：主对话直接展示当前用户与实例的派发轮次，输入区直接发送；事项、自动化、记忆与运行收进可收起的右侧工作区，窄屏使用支持焦点圈定和 Escape 关闭的抽屉。
+- 新增 `GET /api/bots/{instance_id}/chat`，由服务端按当前用户隔离 `DISPATCH` 事项；后续轮次只承接最近六个已完成轮次的用户原文与最终摘要，不携带工具过程或他人的事项。
+- Bot 设置拆成六个独立模块，每个模块只保存本模块字段；周报 Bot 的审批模式保持锁定，通知切换模式后清理不再适用的旧角色。
+- 验证见[主对话优先与设置模块化](./decisions/implemented/2026-12-28-bot-chat-first-and-settings.md)。
+
 ## v0.26.0.dev1
 
 ### 专用个人周报 Bot

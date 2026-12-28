@@ -6,11 +6,14 @@ import PageHeader from '@/components/shared/PageHeader.vue'
 import AgentManagePanel from '@/components/model-management/AgentManagePanel.vue'
 import ModelProviderManagePanel from '@/components/model-management/ModelProviderManagePanel.vue'
 import ScheduledAgentsView from '@/views/ScheduledAgentsView.vue'
+import BotListPanel from '@/components/bots/BotListPanel.vue'
 import { useUserStore } from '@/stores/user'
+import { useBotsStore } from '@/stores/bots'
 
 const route = useRoute()
 const router = useRouter()
 const userStore = useUserStore()
+const botsStore = useBotsStore()
 
 const activeTab = ref('agents')
 const agentPanelRef = ref(null)
@@ -18,29 +21,36 @@ const providerPanelRef = ref(null)
 const schedulePanelRef = ref(null)
 
 const modelManageTabs = computed(() => {
-  const tabs = [
-    { key: 'templates', label: '模板库' },
-    { key: 'agents', label: '我的' },
+  return [
+    { key: 'agents', label: '对话智能体' },
+    { key: 'bots', label: '常驻 Bot' },
     { key: 'providers', label: '模型供应商' },
+    { key: 'schedules', label: '定时任务 (beta)' }
   ]
-  tabs.push({ key: 'schedules', label: '定时任务 (beta)' })
-  return tabs
 })
 
 const defaultTab = computed(() => 'agents')
 
 const activePanel = computed(() => {
+  if (activeTab.value === 'bots') return null
   if (activeTab.value === 'schedules') return schedulePanelRef.value
   if (activeTab.value === 'providers') return providerPanelRef.value
   return agentPanelRef.value
 })
 
-const activeLoading = computed(() => activePanel.value?.loading || activePanel.value?.saving || false)
-const activeStats = computed(() => activePanel.value?.stats || {})
+const activeLoading = computed(() =>
+  activeTab.value === 'bots'
+    ? botsStore.isLoading
+    : activePanel.value?.loading || activePanel.value?.saving || false
+)
+const activeStats = computed(() =>
+  activeTab.value === 'bots'
+    ? { total: botsStore.instances.length }
+    : activePanel.value?.stats || {}
+)
 
 const normalizeTab = (tab) => {
-  if (tab === 'market') return 'templates'
-  if (tab === 'providers' || tab === 'schedules' || tab === 'templates' || tab === 'agents') return tab
+  if (tab === 'agents' || tab === 'bots' || tab === 'providers' || tab === 'schedules') return tab
   return defaultTab.value
 }
 
@@ -48,10 +58,6 @@ watch(
   () => [route.query.tab, userStore.isAdmin],
   ([tab]) => {
     const nextTab = normalizeTab(tab)
-    if (nextTab === 'templates') {
-      void router.replace('/bot-templates')
-      return
-    }
     if (activeTab.value !== nextTab) activeTab.value = nextTab
   },
   { immediate: true }
@@ -64,10 +70,6 @@ function canChangeTab(nextTab) {
 
 async function requestTabChange(item) {
   const nextTab = normalizeTab(item.key)
-  if (nextTab === 'templates') {
-    await router.push('/bot-templates')
-    return
-  }
   if (nextTab === activeTab.value) return
   await router.replace({ query: { ...route.query, tab: nextTab } })
 }
@@ -88,8 +90,12 @@ onBeforeRouteUpdate((to) => canChangeTab(normalizeTab(to.query.tab)))
     >
       <template #info>
         <div v-if="activeTab === 'agents'" class="summary-strip">
-          <span>{{ activeStats.total || 0 }} 个智能体</span>
+          <span>{{ activeStats.total || 0 }} 个对话智能体</span>
           <span>{{ activeStats.manageable || 0 }} 个可管理</span>
+        </div>
+        <div v-else-if="activeTab === 'bots'" class="summary-strip">
+          <span>{{ activeStats.total || 0 }} 个常驻 Bot</span>
+          <span>由对话智能体提供能力</span>
         </div>
         <div v-else-if="activeTab === 'providers'" class="summary-strip">
           <span>{{ activeStats.enabled || 0 }} 个启用</span>
@@ -101,9 +107,16 @@ onBeforeRouteUpdate((to) => canChangeTab(normalizeTab(to.query.tab)))
       </template>
     </PageHeader>
 
+    <p class="hub-note">
+      对话智能体用于即时问答；常驻 Bot 由智能体提供能力，适合长期派发、自动化与记忆。
+    </p>
+
     <div class="agent-manage-content">
       <div v-show="activeTab === 'agents'" class="tab-panel">
         <AgentManagePanel ref="agentPanelRef" />
+      </div>
+      <div v-if="activeTab === 'bots'" class="tab-panel">
+        <BotListPanel />
       </div>
       <div v-if="activeTab === 'providers'" class="tab-panel">
         <ModelProviderManagePanel ref="providerPanelRef" />
@@ -122,6 +135,13 @@ onBeforeRouteUpdate((to) => canChangeTab(normalizeTab(to.query.tab)))
   min-height: 100%;
   background: var(--gray-0);
   color: var(--gray-1000);
+}
+
+.hub-note {
+  margin: 0;
+  padding: 8px 20px 0;
+  color: var(--color-text-tertiary);
+  font-size: 11px;
 }
 
 .agent-manage-content {

@@ -7,10 +7,11 @@ import { compileScript, parse } from 'vue/compiler-sfc'
 import { readFileSync } from 'node:fs'
 
 const makeNode = (type) => {
-  const node = { type, children: [], props: {}, style: {}, parent: null, text: '' }
+  const node = { type, children: [], props: {}, style: {}, parent: null, text: '', value: '' }
   node.focus = () => {
     node.focused = true
   }
+  node.addEventListener = () => {}
   return node
 }
 
@@ -68,6 +69,22 @@ test('已关闭事项深链自动展开分组与运行过程', async () => {
     id: 'bot-items-deep-link-test',
     inlineTemplate: true
   }).content.replace('@/apis/bot_api', 'virtual:bot-api-mock')
+  const decisionSource = readFileSync(
+    new URL('../../src/components/bots/BotDecisionCard.vue', import.meta.url),
+    'utf8'
+  )
+  const decisionComponent = compileScript(parse(decisionSource).descriptor, {
+    id: 'bot-decision-card-test',
+    inlineTemplate: true
+  }).content
+  const timelineSource = readFileSync(
+    new URL('../../src/components/bots/BotTimeline.vue', import.meta.url),
+    'utf8'
+  )
+  const timelineComponent = compileScript(parse(timelineSource).descriptor, {
+    id: 'bot-timeline-test',
+    inlineTemplate: true
+  }).content
   const server = await createServer({
     server: { middlewareMode: true, hmr: false },
     appType: 'custom',
@@ -90,6 +107,30 @@ test('已关闭事项深链自动展开分组与运行过程', async () => {
       },
       {
         name: 'bot-items-deep-link-test',
+        enforce: 'pre',
+        resolveId(id) {
+          if (id === 'virtual:bot-decision-card-test') return `\0${id}`
+          if (id === 'virtual:bot-timeline-test') return `\0${id}`
+          if (
+            id === '@/components/bots/BotDecisionCard.vue' ||
+            id.endsWith('/src/components/bots/BotDecisionCard.vue')
+          ) {
+            return '\0virtual:bot-decision-card-test'
+          }
+          if (
+            id === '@/components/bots/BotTimeline.vue' ||
+            id.endsWith('/src/components/bots/BotTimeline.vue')
+          ) {
+            return '\0virtual:bot-timeline-test'
+          }
+        },
+        load(id) {
+          if (id === '\0virtual:bot-decision-card-test') return decisionComponent
+          if (id === '\0virtual:bot-timeline-test') return timelineComponent
+        }
+      },
+      {
+        name: 'bot-items-deep-link-test-sfc',
         resolveId(id) {
           if (id === 'virtual:bot-items-deep-link-test') return `\0${id}`
         },
@@ -279,11 +320,8 @@ test('已关闭事项深链自动展开分组与运行过程', async () => {
     await new Promise((resolve) => setTimeout(resolve, 0))
     await nextTick()
     assert.equal(
-      String(
-        find(closeHost, (node) => node.type === 'button' && textContent(node).includes('已关闭'))
-          .props['aria-expanded']
-      ),
-      'false'
+      find(closeHost, (node) => node.type === 'button' && textContent(node).includes('已关闭')),
+      undefined
     )
     const openArticle = find(
       closeHost,
@@ -305,13 +343,51 @@ test('已关闭事项深链自动展开分组与运行过程', async () => {
         (node) => node.type === 'article' && textContent(node).includes('待处理的巡检')
       )
     )
-    assert.equal(
-      String(
-        find(closeHost, (node) => node.type === 'button' && textContent(node).includes('已关闭'))
-          .props['aria-expanded']
-      ),
-      'true'
+    const closedToggleAfterAnswer = find(
+      closeHost,
+      (node) => node.type === 'button' && textContent(node).includes('已关闭')
     )
+    assert.ok(closedToggleAfterAnswer)
+    assert.equal(String(closedToggleAfterAnswer.props['aria-expanded']), 'true')
+
+    app.unmount()
+    const questionItem = {
+      ...openItem,
+      item_id: 'item-question',
+      title: '补充实验说明',
+      decision: {
+        kind: 'question',
+        expires_at: openItem.decision.expires_at,
+        questions: [
+          {
+            question_id: 'free-text',
+            question: '还有哪些需要补充？',
+            multi_select: false,
+            allow_other: true,
+            options: []
+          }
+        ]
+      }
+    }
+    botApi.listItems = async () => ({ items: [questionItem] })
+    botApi.getItem = async () => questionItem
+    botApi.itemEvents = async () => ({ events: [] })
+    const questionHost = makeNode('root')
+    app = renderer.createApp(() =>
+      h(BotItemsPanel, {
+        instance: { instance_id: 'bot-1' },
+        canManage: true
+      })
+    )
+    app.mount(questionHost)
+    await nextTick()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    await nextTick()
+    const freeTextInput = find(
+      questionHost,
+      (node) => node.type === 'input' && node.props.placeholder === '其他（可选）'
+    )
+    assert.ok(freeTextInput, '无预设选项的问题也应渲染可填写的补充输入框')
   } finally {
     app?.unmount()
     await server.close()

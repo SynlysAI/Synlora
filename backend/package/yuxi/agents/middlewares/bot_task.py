@@ -215,6 +215,8 @@ class BotTaskMiddleware(AgentMiddleware[Any, ContextT, ResponseT]):
                     "run_id": item.run_id,
                     "thread_id": item.thread_id,
                     "item_status": item.status,
+                    "start_failed": bool(item.start_error_code),
+                    "error_code": item.start_error_code,
                     "item_url": f"/bots/{instance.id}/items/{item.id}",
                 }
 

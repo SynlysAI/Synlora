@@ -19,17 +19,105 @@ const queryString = (params = {}) => {
 export const botApi = {
   /** 列出当前用户可问的常驻 Bot 实例。 */
   listInstances: (params = {}) =>
-    apiGet(`/api/bots${queryString({ limit: 100, plane_workspace_id: params.plane_workspace_id, cursor: params.cursor })}`),
+    apiGet(
+      `/api/bots${queryString({
+        limit: 100,
+        archived: params.archived,
+        plane_workspace_id: params.plane_workspace_id,
+        cursor: params.cursor
+      })}`
+    ),
+
+  /** 聚合当前用户可问实例的待处理 / 进行中事项。 */
+  listOverviewItems: (params = {}) =>
+    apiGet(
+      `/api/bots/overview/items${queryString({
+        status: params.status,
+        limit: params.limit || 20,
+        cursor: params.cursor
+      })}`
+    ),
 
   createInstance: (payload) =>
     apiPost('/api/bots', { request_id: requestId('bot-create'), ...payload }),
 
-  getInstance: (instanceId) => apiGet(`/api/bots/${encodeURIComponent(instanceId)}`),
+  getInstance: (instanceId, params = {}) =>
+    apiGet(
+      `/api/bots/${encodeURIComponent(instanceId)}${queryString({
+        manage: params.manage ? 'true' : ''
+      })}`
+    ),
+
+  /** 把未接入的个人/团队实例接入当前用户的 Plane 工作区。 */
+  attachWorkspace: (instanceId, workspaceId = '') =>
+    apiPost(`/api/bots/${encodeURIComponent(instanceId)}/attach-workspace`, {
+      request_id: requestId('bot-attach-workspace'),
+      ...(workspaceId ? { workspace_id: workspaceId } : {})
+    }),
+
+  /** 当前用户可接入的 Plane 工作区。 */
+  listPlaneWorkspaces: () => apiGet('/api/bots/plane-workspaces'),
+
+  /** 当前账号在 Plane 中可管理的工作区。 */
+  listManageableWorkspaces: () => apiGet('/api/bots/workspace-management/workspaces'),
+
+  /** 一个工作区的实时 Bot 管理视图。 */
+  getWorkspaceManagement: (workspaceId, instanceId = '') =>
+    apiGet(
+      `/api/bots/workspace-management/workspaces/${encodeURIComponent(workspaceId)}${queryString({
+        instance_id: instanceId
+      })}`
+    ),
+
+  /** 新建或复用原实例上架到工作区；调用方负责保持 request_id 稳定。 */
+  publishWorkspaceBot: (workspaceId, payload) =>
+    apiPost(
+      `/api/bots/workspace-management/workspaces/${encodeURIComponent(workspaceId)}/publish`,
+      payload
+    ),
+
+  updateWorkspaceScope: (instanceId, payload) =>
+    apiPost(
+      `/api/bots/workspace-management/bindings/${encodeURIComponent(instanceId)}/scope`,
+      payload
+    ),
+
+  pauseWorkspaceBot: (instanceId, payload) =>
+    apiPost(
+      `/api/bots/workspace-management/bindings/${encodeURIComponent(instanceId)}/pause`,
+      payload
+    ),
+
+  resumeWorkspaceBot: (instanceId, payload) =>
+    apiPost(
+      `/api/bots/workspace-management/bindings/${encodeURIComponent(instanceId)}/resume`,
+      payload
+    ),
+
+  unpublishWorkspaceBot: (instanceId, payload) =>
+    apiPost(
+      `/api/bots/workspace-management/bindings/${encodeURIComponent(instanceId)}/unpublish`,
+      payload
+    ),
 
   updateInstance: (instanceId, payload) =>
     apiPatch(`/api/bots/${encodeURIComponent(instanceId)}`, {
       request_id: requestId('bot-update'),
       ...payload
+    }),
+
+  /** 停止并移除个人或团队实例；历史、运行与记忆保留。 */
+  archiveInstance: (instanceId, revision) =>
+    apiPost(`/api/bots/${encodeURIComponent(instanceId)}/archive`, {
+      request_id: requestId('bot-archive'),
+      revision
+    }),
+
+  /** 重新启用已移除或旧接入失败的实例，保留原历史。 */
+  reactivateInstance: (instanceId, revision) =>
+    apiPost(`/api/bots/${encodeURIComponent(instanceId)}/reactivate`, {
+      request_id: requestId('bot-reactivate'),
+      revision
     }),
 
   /** 模板库：目录里发布 Bot 声明的主智能体。 */
@@ -73,6 +161,10 @@ export const botApi = {
         cursor: params.cursor
       })}`
     ),
+
+  /** 读取当前用户与实例的私密主对话。 */
+  listChat: (instanceId, limit = 50) =>
+    apiGet(`/api/bots/${encodeURIComponent(instanceId)}/chat${queryString({ limit })}`),
 
   getItem: (itemId) => apiGet(`/api/bots/items/${encodeURIComponent(itemId)}`),
 
@@ -155,10 +247,11 @@ export const botApi = {
       revision
     }),
 
-  reviewMemory: (instanceId, revision) =>
+  reviewMemory: (instanceId, revision, accepted = true) =>
     apiPost(`/api/bots/${encodeURIComponent(instanceId)}/memory/review`, {
       request_id: requestId('bot-memory-review'),
-      revision
+      revision,
+      accepted
     }),
 
   listRuns: (instanceId, params = {}) =>

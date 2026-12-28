@@ -39,7 +39,8 @@ MESSAGE_SEARCH_EXCLUDED_TYPES = (
     MODEL_AUDIT_MESSAGE_TYPE,
     TOOL_AUDIT_MESSAGE_TYPE,
 )
-INVOCATION_CONVERSATION_SOURCES = ("agent_call", "agent_evaluation")
+# Bot 运行属于事项执行记录，由 Bot 运行页展示，不进入普通对话历史。
+INVOCATION_CONVERSATION_SOURCES = ("agent_call", "agent_evaluation", "bot")
 AGENT_CHAT_ACTIVE_METADATA_KEY = "agent_chat_active"
 
 # ==== 历史对话检索参数 ====

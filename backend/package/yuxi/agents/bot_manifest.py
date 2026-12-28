@@ -71,6 +71,7 @@ BOT_SURFACES = ("dispatch", "automation")
 BOT_TOOL_TIERS = (
     "research.read",
     "research.experiment_read",
+    "administrative.read",
     "workspace.read",
     "workspace.propose",
     "research.propose",
@@ -90,6 +91,7 @@ BUILTIN_ROLE_PREFIXES = (
     "research.topic_patrol",
     "research.experiment_watch",
     "research.weekly_report",
+    "administrative.gfz_patrol",
 )
 
 AUTOMATION_STATE_NONE = "none"
@@ -300,14 +302,6 @@ class _NotificationEscalation(_DeclarationModel):
         return self
 
 
-class _NotificationChannels(_DeclarationModel):
-    """通知渠道；v1 只实现站内收件箱，邮件与 Webhook 字段保留但不投递。"""
-
-    inbox: bool = True
-    email: bool = False
-    webhook: bool = False
-
-
 class _NotificationLimits(_DeclarationModel):
     """同一工作区的通知频率限制。"""
 
@@ -316,12 +310,21 @@ class _NotificationLimits(_DeclarationModel):
 
 
 class _Notification(_DeclarationModel):
-    """Bot 实例的通用通知与升级配置；默认值由声明提供，实例可覆盖。"""
+    """Bot 实例的收件、升级与频率配置；投递渠道由 Plane 工作区策略决定。"""
 
     recipients: _NotificationRecipients = Field(default_factory=_NotificationRecipients)
     escalation: _NotificationEscalation = Field(default_factory=_NotificationEscalation)
-    channels: _NotificationChannels = Field(default_factory=_NotificationChannels)
     limits: _NotificationLimits = Field(default_factory=_NotificationLimits)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_legacy_channels(cls, value):
+        """读取旧声明时忽略已迁移到 Plane 工作区设置的渠道字段。"""
+        if isinstance(value, dict) and "channels" in value:
+            cleaned = dict(value)
+            cleaned.pop("channels", None)
+            return cleaned
+        return value
 
 
 class BotDeclaration(_DeclarationModel):
@@ -405,6 +408,8 @@ def parse_notification_config(raw: Any) -> dict[str, Any]:
         return {}
     if not isinstance(raw, dict):
         raise BotDeclarationError("notification 必须是对象")
+    if "channels" in raw:
+        raise BotDeclarationError("notification.channels 已迁移到 Plane 工作区通知设置")
     try:
         parsed = _Notification.model_validate(raw)
     except ValidationError as exc:

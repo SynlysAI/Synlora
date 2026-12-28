@@ -4,7 +4,6 @@ import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
 import { message } from 'ant-design-vue'
 import {
   BarChart3,
-  Bot,
   ClipboardList,
   LibraryBig,
   Box,
@@ -163,15 +162,9 @@ const mainList = computed(() => {
   items.push({
     name: '智能体',
     path: '/agent-manage',
+    activePaths: ['/agent-manage', '/bots', '/bot-templates'],
     icon: Box,
     activeIcon: Box
-  })
-
-  items.push({
-    name: '常驻 Bot',
-    path: '/bots',
-    icon: Bot,
-    activeIcon: Bot
   })
 
   items.push({
@@ -386,7 +379,12 @@ provide('settingsModal', {
     :class="{ 'sidebar-collapsed': desktopSidebarCollapsed, 'app-layout--phone': isPhone }"
     :style="viewportStyle"
   >
-    <div v-if="isCompact" class="compact-navigation" :class="{ 'compact-navigation--rail': !isPhone }" :inert="navigationOpen">
+    <div
+      v-if="isCompact"
+      class="compact-navigation"
+      :class="{ 'compact-navigation--rail': !isPhone }"
+      :inert="navigationOpen"
+    >
       <button
         ref="navigationTrigger"
         type="button"
@@ -398,7 +396,9 @@ provide('settingsModal', {
       >
         <Menu :size="20" />
       </button>
-      <span v-if="isPhone" class="compact-page-title" :title="currentPageTitle">{{ currentPageTitle }}</span>
+      <span v-if="isPhone" class="compact-page-title" :title="currentPageTitle">{{
+        currentPageTitle
+      }}</span>
       <button
         type="button"
         class="compact-nav-control"
@@ -431,154 +431,166 @@ provide('settingsModal', {
       <div ref="navigationTarget" class="navigation-target"></div>
     </ResponsiveDrawer>
     <Teleport :to="navigationTarget || 'body'" :disabled="!isCompact || !navigationTarget">
-    <div
-      v-show="!isCompact || !!navigationTarget"
-      class="header"
-      :class="{ 'header--drawer': isCompact }"
-    >
-      <div class="sidebar-brand" @click.stop>
-        <router-link v-if="!desktopSidebarCollapsed" to="/" class="brand-link" @click="navigationOpen = false">
-          <img :src="infoStore.organization.avatar" class="brand-avatar" />
-          <span class="brand-name">{{ organizationName }}</span>
-        </router-link>
-        <button
-          v-else
-          type="button"
-          class="brand-link brand-expand-button"
-          aria-label="展开侧边栏"
-          @click="setSidebarCollapsed(false)"
-        >
-          <img :src="infoStore.organization.avatar" class="brand-avatar brand-avatar-image" />
-          <PanelLeftOpen class="brand-expand-icon" size="20" />
-        </button>
-        <div v-if="!isCompact && !desktopSidebarCollapsed" class="sidebar-header-actions" aria-label="侧边栏操作">
+      <div
+        v-show="!isCompact || !!navigationTarget"
+        class="header"
+        :class="{ 'header--drawer': isCompact }"
+      >
+        <div class="sidebar-brand" @click.stop>
+          <router-link
+            v-if="!desktopSidebarCollapsed"
+            to="/"
+            class="brand-link"
+            @click="navigationOpen = false"
+          >
+            <img :src="infoStore.organization.avatar" class="brand-avatar" />
+            <span class="brand-name">{{ organizationName }}</span>
+          </router-link>
           <button
+            v-else
             type="button"
-            class="sidebar-header-action"
+            class="brand-link brand-expand-button"
+            aria-label="展开侧边栏"
+            @click="setSidebarCollapsed(false)"
+          >
+            <img :src="infoStore.organization.avatar" class="brand-avatar brand-avatar-image" />
+            <PanelLeftOpen class="brand-expand-icon" size="20" />
+          </button>
+          <div
+            v-if="!isCompact && !desktopSidebarCollapsed"
+            class="sidebar-header-actions"
+            aria-label="侧边栏操作"
+          >
+            <button
+              type="button"
+              class="sidebar-header-action"
+              :class="{ active: conversationSearchOpen }"
+              aria-label="搜索"
+              @click="openConversationSearch"
+            >
+              <Search size="17" />
+            </button>
+            <button
+              type="button"
+              class="sidebar-header-action"
+              aria-label="折叠侧边栏"
+              @click="toggleSidebar"
+            >
+              <PanelLeft size="17" />
+            </button>
+          </div>
+        </div>
+        <div class="nav">
+          <RouterLink
+            v-if="primaryNavItem"
+            :to="primaryNavItem.path"
+            class="nav-item"
+            :class="{ active: isNavItemActive(primaryNavItem) }"
+            :active-class="primaryNavItem.action ? '' : 'active'"
+            @click.stop="navigationOpen = false"
+          >
+            <a-tooltip placement="right" :open="desktopSidebarCollapsed ? undefined : false">
+              <template #title>{{ primaryNavItem.name }}</template>
+              <component
+                class="icon"
+                :is="
+                  isNavItemActive(primaryNavItem) ? primaryNavItem.activeIcon : primaryNavItem.icon
+                "
+                size="18"
+              />
+            </a-tooltip>
+            <span class="nav-text">{{ primaryNavItem.name }}</span>
+          </RouterLink>
+
+          <button
+            v-if="desktopSidebarCollapsed"
+            type="button"
+            class="nav-item"
             :class="{ active: conversationSearchOpen }"
             aria-label="搜索"
-            @click="openConversationSearch"
+            @click.stop="openConversationSearch"
           >
-            <Search size="17" />
+            <a-tooltip placement="right" title="搜索">
+              <Search class="icon" size="18" />
+            </a-tooltip>
           </button>
-          <button
-            type="button"
-            class="sidebar-header-action"
-            aria-label="折叠侧边栏"
-            @click="toggleSidebar"
+
+          <RouterLink
+            v-for="(item, index) in secondaryNavItems"
+            :key="index"
+            :to="item.path"
+            v-show="!item.hidden"
+            class="nav-item"
+            :class="{ active: isNavItemActive(item) }"
+            :active-class="item.action ? '' : 'active'"
+            @click.stop="navigationOpen = false"
           >
-            <PanelLeft size="17" />
-          </button>
+            <a-tooltip placement="right" :open="desktopSidebarCollapsed ? undefined : false">
+              <template #title>{{ item.name }}</template>
+              <component
+                class="icon"
+                :is="isNavItemActive(item) ? item.activeIcon : item.icon"
+                size="18"
+              />
+            </a-tooltip>
+            <span class="nav-text">{{ item.name }}</span>
+          </RouterLink>
         </div>
-      </div>
-      <div class="nav">
-        <RouterLink
-          v-if="primaryNavItem"
-          :to="primaryNavItem.path"
-          class="nav-item"
-          :class="{ active: isNavItemActive(primaryNavItem) }"
-          :active-class="primaryNavItem.action ? '' : 'active'"
-          @click.stop="navigationOpen = false"
-        >
-          <a-tooltip placement="right" :open="desktopSidebarCollapsed ? undefined : false">
-            <template #title>{{ primaryNavItem.name }}</template>
-            <component
-              class="icon"
-              :is="
-                isNavItemActive(primaryNavItem) ? primaryNavItem.activeIcon : primaryNavItem.icon
-              "
-              size="18"
-            />
-          </a-tooltip>
-          <span class="nav-text">{{ primaryNavItem.name }}</span>
-        </RouterLink>
-
-        <button
-          v-if="desktopSidebarCollapsed"
-          type="button"
-          class="nav-item"
-          :class="{ active: conversationSearchOpen }"
-          aria-label="搜索"
-          @click.stop="openConversationSearch"
-        >
-          <a-tooltip placement="right" title="搜索">
-            <Search class="icon" size="18" />
-          </a-tooltip>
-        </button>
-
-        <RouterLink
-          v-for="(item, index) in secondaryNavItems"
-          :key="index"
-          :to="item.path"
-          v-show="!item.hidden"
-          class="nav-item"
-          :class="{ active: isNavItemActive(item) }"
-          :active-class="item.action ? '' : 'active'"
-          @click.stop="navigationOpen = false"
-        >
-          <a-tooltip placement="right" :open="desktopSidebarCollapsed ? undefined : false">
-            <template #title>{{ item.name }}</template>
-            <component
-              class="icon"
-              :is="isNavItemActive(item) ? item.activeIcon : item.icon"
-              size="18"
-            />
-          </a-tooltip>
-          <span class="nav-text">{{ item.name }}</span>
-        </RouterLink>
-      </div>
-      <BotSidebarSection v-if="!desktopSidebarCollapsed" />
-      <div class="fill">
-        <ConversationNavSection
-          v-if="!desktopSidebarCollapsed"
-          class="sidebar-conversations"
-          :current-chat-id="activeConversationThreadId"
-          :chats-list="threads"
-          :projects="projects"
-          :projects-loading="projectsLoading && !projectsStore.hasLoaded"
-          :projects-error="projectsStore.hasLoaded ? '' : projectsError"
-          :project-pending-id="projectPendingId"
-          :has-more-chats="hasMoreThreads"
-          :is-loading-more="isLoadingMoreThreads"
-          @select-chat="handleSelectChat"
-          @delete-chat="handleDeleteChat"
-          @rename-chat="handleRenameChat"
-          @toggle-pin="handleTogglePinChat"
-          @rename-project="handleRenameProject"
-          @delete-project="handleDeleteProject"
-          @create-project-chat="handleCreateProjectChat"
-          @retry-projects="loadProjects"
-          @load-more-chats="() => chatThreadsStore.loadMoreThreads()"
-        />
-      </div>
-      <div class="foo">
-        <!-- 用户信息组件 -->
-        <div class="nav-item user-info" @click.stop>
-          <UserInfoComponent :show-role="!desktopSidebarCollapsed">
-            <template v-if="userStore.isAdmin" #actions>
-              <a-tooltip placement="top" title="任务中心">
-                <button
-                  class="user-task-center"
-                  :class="{ active: isDrawerOpen }"
-                  type="button"
-                  aria-label="任务中心"
-                  @click.stop="navigationOpen = false; taskerStore.openDrawer()"
-                >
-                  <a-badge
-                    :count="activeTaskCount"
-                    :overflow-count="99"
-                    class="task-center-badge"
-                    size="small"
+        <BotSidebarSection v-if="!desktopSidebarCollapsed" />
+        <div class="fill">
+          <ConversationNavSection
+            v-if="!desktopSidebarCollapsed"
+            class="sidebar-conversations"
+            :current-chat-id="activeConversationThreadId"
+            :chats-list="threads"
+            :projects="projects"
+            :projects-loading="projectsLoading && !projectsStore.hasLoaded"
+            :projects-error="projectsStore.hasLoaded ? '' : projectsError"
+            :project-pending-id="projectPendingId"
+            :has-more-chats="hasMoreThreads"
+            :is-loading-more="isLoadingMoreThreads"
+            @select-chat="handleSelectChat"
+            @delete-chat="handleDeleteChat"
+            @rename-chat="handleRenameChat"
+            @toggle-pin="handleTogglePinChat"
+            @rename-project="handleRenameProject"
+            @delete-project="handleDeleteProject"
+            @create-project-chat="handleCreateProjectChat"
+            @retry-projects="loadProjects"
+            @load-more-chats="() => chatThreadsStore.loadMoreThreads()"
+          />
+        </div>
+        <div class="foo">
+          <!-- 用户信息组件 -->
+          <div class="nav-item user-info" @click.stop>
+            <UserInfoComponent :show-role="!desktopSidebarCollapsed">
+              <template v-if="userStore.isAdmin" #actions>
+                <a-tooltip placement="top" title="任务中心">
+                  <button
+                    class="user-task-center"
+                    :class="{ active: isDrawerOpen }"
+                    type="button"
+                    aria-label="任务中心"
+                    @click.stop="
+                      navigationOpen = false;
+                      taskerStore.openDrawer();
+                    "
                   >
-                    <ClipboardList class="icon" size="16" />
-                  </a-badge>
-                </button>
-              </a-tooltip>
-            </template>
-          </UserInfoComponent>
+                    <a-badge
+                      :count="activeTaskCount"
+                      :overflow-count="99"
+                      class="task-center-badge"
+                      size="small"
+                    >
+                      <ClipboardList class="icon" size="16" />
+                    </a-badge>
+                  </button>
+                </a-tooltip>
+              </template>
+            </UserInfoComponent>
+          </div>
         </div>
       </div>
-    </div>
     </Teleport>
     <router-view v-slot="{ Component, route }" id="app-router-view" :inert="navigationOpen">
       <keep-alive v-if="route.meta.keepAlive !== false">

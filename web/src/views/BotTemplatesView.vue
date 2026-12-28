@@ -9,7 +9,10 @@
             Bot 常驻在侧栏，有自己的事项、自动化与记忆。启用是引用，不复制；模板详情不展示提示词。
           </p>
         </div>
-        <RouterLink to="/agent" class="back-link">回主对话</RouterLink>
+        <span class="header-links">
+          <RouterLink to="/agent-manage?tab=bots" class="back-link">返回智能体</RouterLink>
+          <RouterLink to="/agent" class="back-link">回主对话</RouterLink>
+        </span>
       </header>
 
       <div class="toolbar">
@@ -18,7 +21,7 @@
           <span class="sr-only">搜索模板</span>
           <input v-model="keyword" type="search" placeholder="搜索名称或职责" />
         </label>
-        <span class="muted">共 {{ filteredTemplates.length }} 个模板</span>
+        <span class="muted">共 {{ visibleTemplates.length }} 个模板</span>
       </div>
 
       <p v-if="notice" class="notice" role="status" :class="`notice--${notice.kind}`">
@@ -33,23 +36,31 @@
         <span>{{ loadError }}</span>
         <button type="button" @click="load">重试</button>
       </div>
-      <div v-else-if="!filteredTemplates.length" class="empty">
+      <div v-else-if="!visibleTemplates.length" class="empty">
         <Search :size="24" aria-hidden="true" />
         <h2>{{ keyword ? '没有匹配的模板' : '暂无可用模板' }}</h2>
         <p>可以回主对话一句话创建一个自建 Bot。</p>
       </div>
       <div v-else class="grid">
-        <article v-for="template in filteredTemplates" :key="template.slug" class="card">
+        <article v-for="template in visibleTemplates" :key="template.slug" class="card">
           <div class="card-head">
             <BotAvatar :avatar="template.bot?.avatar" :name="template.name" :size="40" />
             <div class="card-title-wrap">
-              <h2>{{ template.name }}</h2>
+              <div class="card-title-row">
+                <h2>{{ template.name }}</h2>
+                <span v-if="botPurposePending({ bot: template.bot })" class="pending-chip"
+                  >职责待补充</span
+                >
+              </div>
               <p>{{ template.description || template.bot?.purpose }}</p>
             </div>
           </div>
           <p class="capability">{{ capabilityLine(template) }}</p>
           <div class="chips">
             <span class="chip">{{ originLabel(template) }}</span>
+            <span v-if="botTemplateVersion(template)" class="chip">
+              v{{ botTemplateVersion(template) }}
+            </span>
             <span class="chip" :class="`chip--${automationTone(template)}`">
               {{ automationLabel(template) }}
             </span>
@@ -58,7 +69,9 @@
             </span>
           </div>
           <div class="card-foot">
-            <button type="button" class="btn btn-ghost" @click="detailTemplate = template">详情</button>
+            <button type="button" class="btn btn-ghost" @click="detailTemplate = template">
+              详情
+            </button>
             <span class="spacer"></span>
             <RouterLink
               v-if="personalInstance(template)"
@@ -78,6 +91,45 @@
           </div>
         </article>
       </div>
+
+      <section v-if="archivedInstances.length" class="archived-section" aria-label="已移除的 Bot">
+        <button
+          type="button"
+          class="archived-toggle"
+          :aria-expanded="showArchived"
+          @click="showArchived = !showArchived"
+        >
+          <span>已移除的 Bot（{{ archivedInstances.length }}）</span>
+          <span>{{ showArchived ? '收起' : '查看' }}</span>
+        </button>
+        <ul v-if="showArchived" class="archived-list">
+          <li v-for="instance in archivedInstances" :key="instance.instance_id">
+            <BotAvatar
+              :avatar="instance.display?.avatar"
+              :name="instanceName(instance)"
+              :size="28"
+            />
+            <span class="archived-copy">
+              <strong>{{ instanceName(instance) }}</strong>
+              <small>
+                {{ visibilityOf(instance) }} · 移除于
+                {{ formatBotTimestamp(instance.archived_at) || '较早时间' }}
+              </small>
+            </span>
+            <RouterLink :to="`/bots/${instance.instance_id}/settings/lifecycle`" class="btn">
+              查看
+            </RouterLink>
+            <button
+              type="button"
+              class="btn btn-primary"
+              :disabled="reactivatingId === instance.instance_id"
+              @click="reactivateArchived(instance)"
+            >
+              重新启用
+            </button>
+          </li>
+        </ul>
+      </section>
     </div>
 
     <a-drawer
@@ -91,13 +143,26 @@
       <div class="drawer-head">
         <BotAvatar :avatar="detailTemplate.bot?.avatar" :name="detailTemplate.name" :size="56" />
         <div class="card-title-wrap">
-          <h2>{{ detailTemplate.name }}</h2>
-          <p class="muted">{{ originLabel(detailTemplate) }}</p>
+          <div class="card-title-row">
+            <h2>{{ detailTemplate.name }}</h2>
+            <span v-if="botPurposePending({ bot: detailTemplate.bot })" class="pending-chip">
+              职责待补充
+            </span>
+          </div>
+          <p class="muted">
+            {{ originLabel(detailTemplate) }}
+            <template v-if="botTemplateVersion(detailTemplate)">
+              · v{{ botTemplateVersion(detailTemplate) }}
+            </template>
+          </p>
         </div>
       </div>
       <section>
         <h3>职责</h3>
-        <p>{{ detailTemplate.description || detailTemplate.bot?.purpose }}</p>
+        <p>{{ detailTemplate.description || botPurpose({ bot: detailTemplate.bot }) }}</p>
+        <p v-if="botPurposePending({ bot: detailTemplate.bot })" class="pending-note">
+          当前职责由名称回填，启用后可由启用者补充。
+        </p>
       </section>
       <section>
         <h3>能力</h3>
@@ -108,8 +173,24 @@
           <dd>{{ capabilityLine(detailTemplate) }}</dd>
           <dt>默认自动化</dt>
           <dd>{{ automationLabel(detailTemplate) }}</dd>
-          <dt>可以这样问</dt>
-          <dd>{{ entryHint(detailTemplate) || '交给它一件具体的事' }}</dd>
+          <dt>可以这样交给它</dt>
+          <dd>
+            <template v-if="templateHints(detailTemplate).length">
+              <span v-for="hint in templateHints(detailTemplate)" :key="hint" class="hint-row">
+                {{ hint }}
+              </span>
+            </template>
+            <template v-else>交给它一件具体的事</template>
+          </dd>
+        </dl>
+      </section>
+      <section>
+        <h3>模板规则</h3>
+        <dl class="kv">
+          <template v-for="item in botTemplatePolicy(detailTemplate)" :key="item.label">
+            <dt>{{ item.label }}</dt>
+            <dd>{{ item.value }}</dd>
+          </template>
         </dl>
       </section>
       <p class="drawer-note">
@@ -149,9 +230,11 @@
       v-if="enableState"
       :open="true"
       :title="
-        enableState.visibility === 'team'
-          ? `启用「${enableState.template.name}」作为团队实例`
-          : `启用「${enableState.template.name}」作为个人实例`
+        enableState.visibility === 'workspace'
+          ? `上架「${enableState.template.name}」到工作区`
+          : enableState.visibility === 'team'
+            ? `启用「${enableState.template.name}」作为团队实例`
+            : `启用「${enableState.template.name}」作为个人实例`
       "
       :footer="null"
       :width="560"
@@ -177,9 +260,114 @@
             >
               团队
             </button>
+            <button
+              type="button"
+              :class="{ 'is-on': enableState.visibility === 'workspace' }"
+              :aria-pressed="enableState.visibility === 'workspace'"
+              :disabled="
+                workspaceOptionsLoading ||
+                !workspaceOptionsChecked ||
+                (!manageableWorkspaces.length && !workspaceOptionsError)
+              "
+              @click="selectEnableVisibility('workspace')"
+            >
+              工作区
+            </button>
           </div>
-          <p class="muted small">工作区实例请由管理员在 Plane「工作区设置 › Bot」上架。</p>
+          <p class="muted small">
+            上架到工作区会创建独立实例，不改写个人或团队实例；只有实时工作区管理员可以操作。
+          </p>
+          <p v-if="planeAccountLinked" class="muted small">
+            个人/团队实例会接入你已绑定的 Plane 工作区，并出现在 Plane 助手里。
+          </p>
+          <p
+            v-if="
+              workspaceOptionsChecked &&
+              !workspaceOptionsLoading &&
+              !workspaceOptionsError &&
+              !manageableWorkspaces.length
+            "
+            class="muted small"
+          >
+            当前账号没有可管理的 Plane 工作区；需要先成为工作区管理员并完成账号关联。
+          </p>
+          <p class="muted small">{{ enableBoundary }}</p>
         </div>
+
+        <template v-if="enableState.visibility === 'workspace'">
+          <p v-if="workspaceOptionsLoading" class="muted small" role="status">
+            正在读取可管理的工作区…
+          </p>
+          <p v-else-if="workspaceOptionsError" class="notice notice--error" role="alert">
+            {{ workspaceOptionsError }}
+            <button type="button" class="text-btn" @click="loadWorkspaceOptions(true)">重试</button>
+          </p>
+          <p v-else-if="!manageableWorkspaces.length" class="notice notice--warning" role="status">
+            当前账号没有可管理的 Plane 工作区；需要先成为工作区管理员并完成账号关联。
+          </p>
+          <template v-else>
+            <div class="field">
+              <span class="field-label">工作区</span>
+              <select
+                v-model="enableState.workspaceId"
+                class="select"
+                @change="loadWorkspaceMembers"
+              >
+                <option
+                  v-for="workspace in manageableWorkspaces"
+                  :key="workspace.workspace_id"
+                  :value="workspace.workspace_id"
+                >
+                  {{ workspace.workspace_name || workspace.workspace_slug }}
+                </option>
+              </select>
+            </div>
+            <div class="field">
+              <span class="field-label">谁能问</span>
+              <div class="seg" role="group" aria-label="工作区提问范围">
+                <button
+                  type="button"
+                  :class="{ 'is-on': enableState.workspaceScope === 'members' }"
+                  :aria-pressed="enableState.workspaceScope === 'members'"
+                  @click="enableState.workspaceScope = 'members'"
+                >
+                  全部可提问成员
+                </button>
+                <button
+                  type="button"
+                  :class="{ 'is-on': enableState.workspaceScope === 'users' }"
+                  :aria-pressed="enableState.workspaceScope === 'users'"
+                  @click="enableState.workspaceScope = 'users'"
+                >
+                  指定成员
+                </button>
+              </div>
+            </div>
+            <template v-if="enableState.workspaceScope === 'users'">
+              <p v-if="enableState.workspaceLoading" class="muted small" role="status">
+                正在读取工作区成员…
+              </p>
+              <p v-else-if="enableState.workspaceError" class="notice notice--error" role="alert">
+                {{ enableState.workspaceError }}
+                <button type="button" class="text-btn" @click="loadWorkspaceMembers">重试</button>
+              </p>
+              <template v-else>
+                <input v-model="enableState.memberQuery" type="search" placeholder="搜索成员" />
+                <div class="option-grid option-grid--members workspace-members">
+                  <label v-for="member in filteredMembers" :key="member.id" class="option">
+                    <input
+                      v-model="enableState.workspaceUserIds"
+                      type="checkbox"
+                      :value="member.id"
+                    />
+                    <span>{{ member.display_name || member.email || member.username }}</span>
+                  </label>
+                </div>
+                <p v-if="!filteredMembers.length" class="muted small">没有匹配的有效成员。</p>
+              </template>
+            </template>
+          </template>
+        </template>
 
         <template v-if="enableState.visibility === 'team'">
           <p v-if="teamOptionsLoading" class="muted small" role="status">正在加载团队候选项…</p>
@@ -190,12 +378,12 @@
           <div class="field">
             <span class="field-label">部门</span>
             <div class="option-grid">
-              <label v-for="department in teamOptions.departments" :key="department.id" class="option">
-                <input
-                  v-model="enableState.departmentIds"
-                  type="checkbox"
-                  :value="department.id"
-                />
+              <label
+                v-for="department in teamOptions.departments"
+                :key="department.id"
+                class="option"
+              >
+                <input v-model="enableState.departmentIds" type="checkbox" :value="department.id" />
                 <span>{{ department.name }}</span>
               </label>
             </div>
@@ -230,7 +418,7 @@
             @click="confirmEnable"
           >
             <Loader2 v-if="enableState.saving" :size="14" class="spinning" />
-            确认启用
+            {{ enableState.visibility === 'workspace' ? '确认上架' : '确认启用' }}
           </button>
         </div>
       </div>
@@ -245,11 +433,22 @@ import { Loader2, Lock, Search } from '@lucide/vue'
 import BotAvatar from '@/components/BotAvatar.vue'
 import { botApi } from '@/apis/bot_api'
 import { useBotsStore } from '@/stores/bots'
+import {
+  formatBotTimestamp,
+  botPurpose,
+  botPurposePending,
+  botTemplatePolicy,
+  botTemplateVersion
+} from '@/utils/botPresentation'
 
 const router = useRouter()
 const botsStore = useBotsStore()
+const planeAccountLinked = computed(() => botsStore.planeAccountLinked)
 
 const templates = ref([])
+const archivedInstances = ref([])
+const showArchived = ref(false)
+const reactivatingId = ref('')
 const loading = ref(false)
 const loadError = ref('')
 const keyword = ref('')
@@ -259,6 +458,11 @@ const enableState = ref(null)
 const teamOptions = reactive({ departments: [], users: [] })
 const teamOptionsLoading = ref(false)
 const teamOptionsError = ref('')
+const manageableWorkspaces = ref([])
+const workspaceOptionsLoading = ref(false)
+const workspaceOptionsChecked = ref(false)
+const workspaceOptionsError = ref('')
+const workspaceMembers = ref([])
 
 const filteredTemplates = computed(() => {
   const needle = keyword.value.trim().toLowerCase()
@@ -270,23 +474,54 @@ const filteredTemplates = computed(() => {
   )
 })
 
+const visibleTemplates = computed(() =>
+  filteredTemplates.value.filter((template) => {
+    if (template.origin !== 'custom' || !botsStore.hasLoaded) return true
+    const archived = archivedInstances.value.some((instance) => instance.bot_slug === template.slug)
+    return !archived || instancesFor(template).length > 0
+  })
+)
+
 const filteredMembers = computed(() => {
   const needle = String(enableState.value?.memberQuery || '')
     .trim()
     .toLowerCase()
-  if (!needle) return teamOptions.users
-  return teamOptions.users.filter((member) => String(member.name).toLowerCase().includes(needle))
+  const members =
+    enableState.value?.visibility === 'workspace' ? workspaceMembers.value : teamOptions.users
+  if (!needle) return members
+  return members.filter((member) =>
+    `${member.name || ''} ${member.display_name || ''} ${member.email || ''} ${member.uid || ''}`
+      .toLowerCase()
+      .includes(needle)
+  )
 })
 
 const enableStateValid = computed(() => {
   if (!enableState.value) return false
+  if (enableState.value.visibility === 'workspace') {
+    if (!enableState.value.workspaceId) return false
+    if (enableState.value.workspaceScope === 'users')
+      return enableState.value.workspaceUserIds.length > 0
+    return true
+  }
   if (enableState.value.visibility !== 'team') return true
-  return (
-    enableState.value.departmentIds.length > 0 || enableState.value.userUids.length > 0
-  )
+  return enableState.value.departmentIds.length > 0 || enableState.value.userUids.length > 0
+})
+
+const enableBoundary = computed(() => {
+  const template = enableState.value?.template
+  if (!template) return ''
+  const automation = botTemplatePolicy(template).find((item) => item.label === '无人值守')?.value
+  return `启用只创建实例，不会自动运行。${automation || ''}。`
 })
 
 const originLabel = (template) => (template.origin === 'preset' ? '官方模板' : '自建模板')
+const instanceName = (instance) => instance.display?.name || instance.bot_slug || 'Bot'
+const visibilityOf = (instance) => {
+  if (instance.visibility === 'workspace') return '工作区'
+  if (instance.visibility === 'team') return '团队'
+  return '个人'
+}
 
 const toolTiers = (template) =>
   Array.isArray(template.bot?.capabilities?.requires_tools)
@@ -324,16 +559,21 @@ const automationLabel = (template) => {
   return '仅派发'
 }
 
-const entryHint = (template) => {
-  const hints = template.bot?.entry_hints
-  return Array.isArray(hints) && hints.length ? hints[0].label : ''
+const templateHints = (template) => {
+  const hints = Array.isArray(template.bot?.entry_hints) ? template.bot.entry_hints : []
+  return hints
+    .map((hint) => (typeof hint?.label === 'string' ? hint.label.trim() : ''))
+    .filter(Boolean)
+    .slice(0, 2)
 }
 
 const instancesFor = (template) =>
   botsStore.instances.filter((instance) => instance.bot_slug === template.slug)
 
 const personalInstance = (template) =>
-  instancesFor(template).find((instance) => instance.visibility === 'personal' && instance.can_manage)
+  instancesFor(template).find(
+    (instance) => instance.visibility === 'personal' && instance.can_manage
+  )
 
 const teamInstance = (template) =>
   instancesFor(template).find((instance) => instance.visibility === 'team' && instance.can_manage)
@@ -355,10 +595,41 @@ const load = async () => {
     const templateResponse = await botApi.listTemplates()
     templates.value = Array.isArray(templateResponse?.templates) ? templateResponse.templates : []
     await botsStore.loadInstances({ force: true }).catch(() => undefined)
+    const archivedResponse = await botApi
+      .listInstances({ archived: 'only' })
+      .catch(() => ({ instances: [] }))
+    archivedInstances.value = Array.isArray(archivedResponse?.instances)
+      ? archivedResponse.instances
+      : []
   } catch (error) {
     loadError.value = error?.response?.data?.detail?.message || error?.message || '模板加载失败'
   } finally {
     loading.value = false
+  }
+}
+
+const reactivateArchived = async (instance) => {
+  if (reactivatingId.value) return
+  reactivatingId.value = instance.instance_id
+  notice.value = null
+  try {
+    const restored = await botApi.reactivateInstance(instance.instance_id, instance.revision)
+    await botsStore.loadInstances({ force: true }).catch(() => undefined)
+    archivedInstances.value = archivedInstances.value.filter(
+      (entry) => entry.instance_id !== instance.instance_id
+    )
+    notice.value = { kind: 'success', text: '已恢复原实例，历史与记忆继续保留。' }
+    if (restored?.instance_id) await router.push(`/bots/${restored.instance_id}`)
+  } catch (error) {
+    notice.value = {
+      kind: 'error',
+      text:
+        error?.response?.data?.detail?.message ||
+        error?.message ||
+        '重新启用失败，请先在 Plane 完成账号关联后重试'
+    }
+  } finally {
+    reactivatingId.value = ''
   }
 }
 
@@ -380,6 +651,69 @@ const loadTeamOptions = async (force = false) => {
   }
 }
 
+const selectDefaultWorkspace = () => {
+  const state = enableState.value
+  if (
+    !state ||
+    state.visibility !== 'workspace' ||
+    state.workspaceId ||
+    !manageableWorkspaces.value.length
+  )
+    return false
+  state.workspaceId = manageableWorkspaces.value[0].workspace_id
+  return true
+}
+
+const loadWorkspaceOptions = async (force = false) => {
+  if (!force && workspaceOptionsChecked.value) return selectDefaultWorkspace()
+  workspaceOptionsLoading.value = true
+  workspaceOptionsError.value = ''
+  try {
+    const response = await botApi.listManageableWorkspaces()
+    manageableWorkspaces.value = Array.isArray(response?.workspaces) ? response.workspaces : []
+    return selectDefaultWorkspace()
+  } catch (error) {
+    manageableWorkspaces.value = []
+    workspaceOptionsError.value =
+      error?.response?.data?.detail?.message ||
+      error?.response?.data?.message ||
+      error?.message ||
+      '可管理工作区加载失败'
+    return false
+  } finally {
+    workspaceOptionsLoading.value = false
+    workspaceOptionsChecked.value = true
+  }
+}
+
+const loadWorkspaceMembers = async () => {
+  const state = enableState.value
+  if (!state?.workspaceId) {
+    workspaceMembers.value = []
+    return
+  }
+  state.workspaceLoading = true
+  state.workspaceError = ''
+  try {
+    const view = await botApi.getWorkspaceManagement(state.workspaceId)
+    workspaceMembers.value = Array.isArray(view?.members) ? view.members : []
+  } catch (error) {
+    workspaceMembers.value = []
+    state.workspaceError =
+      error?.response?.data?.detail?.message ||
+      error?.response?.data?.message ||
+      error?.message ||
+      '工作区成员加载失败'
+  } finally {
+    state.workspaceLoading = false
+  }
+}
+
+const selectEnableVisibility = (visibility) => {
+  if (!enableState.value) return
+  enableState.value.visibility = visibility
+}
+
 const openEnable = async (template, visibility) => {
   detailTemplate.value = null
   notice.value = null
@@ -390,10 +724,20 @@ const openEnable = async (template, visibility) => {
     userUids: [],
     memberQuery: '',
     memoryEnabled: Boolean(template.bot?.memory?.enabled),
+    workspaceId: '',
+    workspaceScope: 'members',
+    workspaceUserIds: [],
+    workspaceLoading: false,
+    workspaceError: '',
+    requestId: '',
     saving: false,
     error: ''
   }
   if (visibility === 'team') await loadTeamOptions()
+  if (visibility === 'workspace') {
+    await loadWorkspaceOptions()
+    if (enableState.value?.workspaceId) await loadWorkspaceMembers()
+  }
 }
 
 const closeEnable = () => {
@@ -406,35 +750,77 @@ const confirmEnable = async () => {
   state.saving = true
   state.error = ''
   try {
-    const payload = {
-      bot_slug: state.template.slug,
-      visibility: state.visibility,
-      memory_enabled: state.memoryEnabled
-    }
-    if (state.visibility === 'team') {
-      payload.team = {
-        department_ids: state.departmentIds,
-        user_uids: state.userUids
+    let instance
+    if (state.visibility === 'workspace') {
+      if (!state.requestId) {
+        state.requestId = `bot-publish-${globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(16).slice(2)}`}`
       }
+      const result = await botApi.publishWorkspaceBot(state.workspaceId, {
+        request_id: state.requestId,
+        expected_revision: 0,
+        bot_slug: state.template.slug,
+        ask_scope: state.workspaceScope,
+        ask_user_ids: state.workspaceScope === 'users' ? [...state.workspaceUserIds] : [],
+        memory_enabled: state.memoryEnabled
+      })
+      instance = result?.instance
+    } else {
+      const payload = {
+        bot_slug: state.template.slug,
+        visibility: state.visibility,
+        memory_enabled: state.memoryEnabled
+      }
+      if (state.visibility === 'team') {
+        payload.team = {
+          department_ids: state.departmentIds,
+          user_uids: state.userUids
+        }
+      }
+      instance = await botApi.createInstance(payload)
     }
-    const instance = await botApi.createInstance(payload)
     await botsStore.loadInstances({ force: true }).catch(() => undefined)
     enableState.value = null
-    if (instance?.instance_id) await router.push(`/bots/${instance.instance_id}`)
+    if (instance?.instance_id) {
+      const suffix = state.visibility === 'workspace' ? '/settings/workspace?manage=1' : ''
+      await router.push(`/bots/${instance.instance_id}${suffix}`)
+    }
   } catch (error) {
-    state.error =
-      error?.response?.data?.detail?.message || error?.message || '启用失败，请稍后重试'
+    const code = error?.response?.data?.code || error?.response?.data?.error_code || ''
+    if (code === 'bot_binding_revision_conflict') {
+      state.requestId = ''
+      state.error = '内容已变化，请核对工作区状态后重新确认。'
+      await loadWorkspaceOptions(true)
+      if (state.workspaceId) await loadWorkspaceMembers()
+    } else {
+      state.error =
+        error?.response?.data?.detail?.message || error?.message || '启用失败，请稍后重试'
+    }
   } finally {
     state.saving = false
   }
 }
 
-onMounted(load)
+onMounted(() => {
+  void load()
+  void loadWorkspaceOptions()
+})
 
 watch(
   () => enableState.value?.visibility,
   (visibility) => {
     if (visibility === 'team') void loadTeamOptions()
+    if (visibility === 'workspace') {
+      void loadWorkspaceOptions().then((selected) => {
+        if (
+          selected &&
+          enableState.value?.workspaceId &&
+          !workspaceMembers.value.length &&
+          !enableState.value.workspaceLoading
+        ) {
+          void loadWorkspaceMembers()
+        }
+      })
+    }
   }
 )
 </script>
@@ -471,8 +857,11 @@ watch(
 
 h1 {
   margin: 0;
-  font-size: 24px;
-  font-weight: 600;
+  font-family: var(--font-editorial);
+  font-size: 26px;
+  font-weight: 500;
+  letter-spacing: -0.015em;
+  line-height: 1.35;
 }
 
 .lead {
@@ -488,6 +877,12 @@ h1 {
   color: var(--main-color);
   font-size: 12px;
   text-decoration: none;
+}
+
+.header-links {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 12px;
 }
 
 .toolbar {
@@ -533,6 +928,65 @@ h1 {
   gap: 12px;
 }
 
+.archived-section {
+  margin-top: 8px;
+  border-top: 1px solid var(--gray-150);
+}
+
+.archived-toggle {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 0 8px;
+  border: 0;
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.archived-toggle:hover {
+  color: var(--color-text);
+}
+
+.archived-list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.archived-list li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--gray-150);
+}
+
+.archived-copy {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.archived-copy strong {
+  overflow: hidden;
+  font-size: 12px;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.archived-copy small {
+  color: var(--color-text-tertiary);
+  font-size: 10px;
+}
+
 .card {
   display: flex;
   flex-direction: column;
@@ -558,6 +1012,40 @@ h1 {
   margin: 0;
   font-size: 14px;
   font-weight: 600;
+}
+
+.card-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.pending-chip {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--color-warning-50);
+  color: var(--color-warning-700);
+  font-size: 10px;
+  line-height: 17px;
+  white-space: nowrap;
+}
+
+.drawer .pending-note {
+  margin: 5px 0 0;
+  color: var(--color-warning-700);
+  font-size: 11px;
+}
+
+.hint-row {
+  display: block;
+  margin-bottom: 4px;
+  padding: 4px 7px;
+  border-radius: 6px;
+  background: var(--gray-50);
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  line-height: 1.45;
 }
 
 .card-title-wrap p {
@@ -742,6 +1230,13 @@ h1 {
   display: flex;
   align-items: flex-start;
   gap: 12px;
+}
+
+.drawer-head .card-title-wrap h2 {
+  font-family: var(--font-editorial);
+  font-size: 21px;
+  font-weight: 500;
+  line-height: 1.35;
 }
 
 .drawer h3 {
@@ -936,6 +1431,14 @@ h1 {
   .toolbar {
     align-items: flex-start;
     flex-direction: column;
+  }
+
+  .archived-list li {
+    flex-wrap: wrap;
+  }
+
+  .archived-copy {
+    flex-basis: calc(100% - 40px);
   }
 }
 </style>

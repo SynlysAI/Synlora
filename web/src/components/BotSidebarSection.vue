@@ -1,94 +1,120 @@
 <template>
   <section class="bot-sidebar-section" aria-label="常驻 Bot">
     <header class="bot-sidebar-header">
-      <span>常驻 Bot</span>
-      <button type="button" aria-label="刷新常驻 Bot" :disabled="isLoading" @click="refresh">
-        <RefreshCw :size="13" :class="{ spinning: isLoading }" />
-      </button>
-    </header>
-    <p v-if="isLoading && !instances.length" class="bot-sidebar-state" role="status">
-      <Loader2 :size="13" class="spinning" />
-      正在加载…
-    </p>
-    <button
-      v-else-if="error && !instances.length"
-      type="button"
-      class="bot-sidebar-state bot-sidebar-retry"
-      @click="refresh"
-    >
-      Bot 不可用 · 重试
-    </button>
-    <p v-else-if="!instances.length" class="bot-sidebar-state">暂无可用 Bot</p>
-    <nav v-else class="bot-sidebar-list" aria-label="可问的常驻 Bot">
-      <RouterLink
-        v-for="instance in sortedInstances"
-        :key="instance.instance_id"
-        :to="`/bots/${instance.instance_id}`"
-        class="bot-sidebar-item"
-        :class="{
-          active: route.params.instance_id === instance.instance_id,
-          'is-invalid': instance.status === 'INVALID'
-        }"
+      <button
+        type="button"
+        class="bot-sidebar-toggle"
+        :aria-expanded="expanded"
+        aria-controls="bot-sidebar-content"
+        @click="expanded = !expanded"
       >
-        <BotAvatar :avatar="instance.display?.avatar" :name="botName(instance)" :size="26" />
-        <span class="bot-sidebar-copy">
-          <span class="bot-sidebar-name">{{ botName(instance) }}</span>
-          <span class="bot-sidebar-meta">{{ botMeta(instance) }}</span>
-        </span>
-        <span
-          v-if="needsYou(instance)"
-          class="bot-sidebar-badge"
-          :aria-label="`${needsYou(instance)} 项待你处理`"
+        <span>常驻 Bot</span>
+        <ChevronDown
+          :size="13"
+          class="bot-sidebar-chevron"
+          :class="{ collapsed: !expanded }"
+          aria-hidden="true"
+        />
+      </button>
+      <span class="bot-sidebar-header-actions">
+        <RouterLink
+          to="/agent?prefill=%E5%B8%AE%E6%88%91%E5%88%9B%E5%BB%BA%E4%B8%80%E4%B8%AA%E5%B8%B8%E9%A9%BB%20Bot%EF%BC%9A"
+          class="bot-sidebar-create"
+          aria-label="新建 Bot"
+          title="新建 Bot"
         >
-          {{ needsYou(instance) > 99 ? '99+' : needsYou(instance) }}
-        </span>
-      </RouterLink>
-    </nav>
-    <div class="bot-sidebar-actions">
-      <RouterLink to="/bot-templates" class="bot-sidebar-action" :class="{ active: route.name === 'BotTemplates' }">
-        <Search :size="13" aria-hidden="true" />
-        模板库
-      </RouterLink>
-      <RouterLink to="/agent?prefill=%E5%B8%AE%E6%88%91%E5%88%9B%E5%BB%BA%E4%B8%80%E4%B8%AA%E5%B8%B8%E9%A9%BB%20Bot%EF%BC%9A" class="bot-sidebar-action">
-        <Plus :size="13" aria-hidden="true" />
-        新建 Bot
-      </RouterLink>
-    </div>
+          <Plus :size="13" aria-hidden="true" />
+        </RouterLink>
+        <button
+          type="button"
+          class="bot-sidebar-refresh"
+          aria-label="刷新常驻 Bot"
+          :disabled="isLoading"
+          @click="refresh"
+        >
+          <RefreshCw :size="13" :class="{ spinning: isLoading }" />
+        </button>
+      </span>
+    </header>
+    <CollapseTransition>
+      <div v-if="expanded" id="bot-sidebar-content" class="bot-sidebar-content">
+        <p v-if="isLoading && !instances.length" class="bot-sidebar-state" role="status">
+          <Loader2 :size="13" class="spinning" />
+          正在加载…
+        </p>
+        <button
+          v-else-if="error && !instances.length"
+          type="button"
+          class="bot-sidebar-state bot-sidebar-retry"
+          @click="refresh"
+        >
+          Bot 不可用 · 重试
+        </button>
+        <p v-else-if="!instances.length" class="bot-sidebar-state">暂无可用 Bot</p>
+        <nav v-else class="bot-sidebar-list" aria-label="可问的常驻 Bot">
+          <RouterLink
+            v-for="instance in sortedInstances"
+            :key="instance.instance_id"
+            :to="`/bots/${instance.instance_id}`"
+            :title="botPurpose(instance) || botName(instance)"
+            class="bot-sidebar-item"
+            :class="{
+              active: route.params.instance_id === instance.instance_id,
+              'has-error': needsAttention(instance)
+            }"
+          >
+            <BotAvatar :avatar="instance.display?.avatar" :name="botName(instance)" :size="26" />
+            <span class="bot-sidebar-copy">
+              <span class="bot-sidebar-name">{{ botName(instance) }}</span>
+              <span class="bot-sidebar-meta">{{ botMeta(instance) }}</span>
+            </span>
+            <span
+              v-if="needsYou(instance)"
+              class="bot-sidebar-badge"
+              :aria-label="`${needsYou(instance)} 项待你处理`"
+            >
+              {{ needsYou(instance) > 99 ? '99+' : needsYou(instance) }}
+            </span>
+          </RouterLink>
+        </nav>
+      </div>
+    </CollapseTransition>
   </section>
 </template>
 
 <script setup>
-import { computed, onMounted } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useRoute } from 'vue-router'
-import { Loader2, Plus, RefreshCw, Search } from '@lucide/vue'
+import { ChevronDown, Loader2, Plus, RefreshCw } from '@lucide/vue'
 import BotAvatar from '@/components/BotAvatar.vue'
+import CollapseTransition from '@/components/common/CollapseTransition.vue'
 import { useBotsStore } from '@/stores/bots'
+import {
+  botIsArchived,
+  botPurpose,
+  botStatusDetail,
+  sortBotInstances
+} from '@/utils/botPresentation'
+import { botUsesPlane } from '@/utils/botRuns'
 
 const route = useRoute()
 const botsStore = useBotsStore()
-const { instances, isLoading, error } = storeToRefs(botsStore)
+const { instances, isLoading, error, planeAccountLinked } = storeToRefs(botsStore)
+const expanded = ref(true)
 
-const sortedInstances = computed(() =>
-  [...instances.value].sort((left, right) => {
-    const leftNeeds = Number(left.counts?.needs_you || 0)
-    const rightNeeds = Number(right.counts?.needs_you || 0)
-    if (rightNeeds !== leftNeeds) return rightNeeds - leftNeeds
-    const leftActive = Number(left.status === 'ACTIVE')
-    const rightActive = Number(right.status === 'ACTIVE')
-    if (rightActive !== leftActive) return rightActive - leftActive
-    return String(right.last_activity_at || right.updated_at || '').localeCompare(
-      String(left.last_activity_at || left.updated_at || '')
-    )
-  })
-)
+const sortedInstances = computed(() => sortBotInstances(instances.value))
 
 const botName = (instance) => instance.display?.name || instance.bot_slug || 'Bot'
 const needsYou = (instance) => Number(instance.counts?.needs_you || 0)
+const needsAttention = (instance) =>
+  instance.status === 'INVALID' || Boolean(instance.binding_error || botIsArchived(instance))
 const botMeta = (instance) => {
+  if (needsAttention(instance)) return botStatusDetail(instance)
   if (instance.status === 'PENDING_BINDING') return '等待接入'
   if (instance.status === 'PAUSED') return '已暂停'
-  if (instance.status === 'INVALID') return '实例失效'
+  if (botUsesPlane(instance) && !instance.plane_workspace && planeAccountLinked.value)
+    return '未接入 Plane'
   const counts = instance.counts || {}
   if (needsYou(instance)) return `${needsYou(instance)} 待你处理`
   if (counts.in_progress) return `${counts.in_progress} 进行中`
@@ -117,13 +143,54 @@ onMounted(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   padding: 0 6px 4px;
   color: var(--color-text-tertiary);
   font-size: 11px;
   font-weight: 500;
 }
 
-.bot-sidebar-header button {
+.bot-sidebar-toggle {
+  display: inline-flex;
+  min-height: 24px;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+}
+
+.bot-sidebar-toggle:hover {
+  color: var(--color-text-secondary);
+}
+
+.bot-sidebar-toggle:focus-visible {
+  border-radius: 4px;
+  outline: 2px solid var(--main-300);
+  outline-offset: 2px;
+}
+
+.bot-sidebar-chevron {
+  opacity: 0.75;
+  transition:
+    opacity 0.15s ease,
+    transform 0.2s ease;
+}
+
+.bot-sidebar-toggle:hover .bot-sidebar-chevron,
+.bot-sidebar-toggle:focus-visible .bot-sidebar-chevron {
+  opacity: 1;
+}
+
+.bot-sidebar-chevron.collapsed {
+  transform: rotate(-90deg);
+}
+
+.bot-sidebar-create,
+.bot-sidebar-refresh {
   display: inline-flex;
   width: 24px;
   height: 24px;
@@ -136,7 +203,14 @@ onMounted(() => {
   cursor: pointer;
 }
 
-.bot-sidebar-header button:hover {
+.bot-sidebar-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.bot-sidebar-create:hover,
+.bot-sidebar-refresh:hover {
   background: var(--gray-100);
   color: var(--color-text-secondary);
 }
@@ -183,8 +257,7 @@ onMounted(() => {
   color: var(--color-text);
 }
 
-.bot-sidebar-item.is-invalid {
-  background: var(--color-error-50);
+.bot-sidebar-item.has-error .bot-sidebar-meta {
   color: var(--color-error-700);
 }
 
@@ -226,32 +299,6 @@ onMounted(() => {
   text-align: center;
 }
 
-.bot-sidebar-actions {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  margin-top: 6px;
-  padding-top: 6px;
-  border-top: 1px solid var(--gray-100);
-}
-
-.bot-sidebar-action {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 6px 7px;
-  border-radius: 7px;
-  color: var(--color-text-secondary);
-  font-size: 11px;
-  text-decoration: none;
-}
-
-.bot-sidebar-action:hover,
-.bot-sidebar-action.active {
-  background: var(--gray-100);
-  color: var(--color-text);
-}
-
 .spinning {
   animation: bot-spin 0.9s linear infinite;
 }
@@ -259,6 +306,12 @@ onMounted(() => {
 @keyframes bot-spin {
   to {
     transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bot-sidebar-chevron {
+    transition-duration: 0.01ms !important;
   }
 }
 </style>
