@@ -387,6 +387,38 @@ async def test_visible_instances_include_linked_workspaces_and_isolate_dock_scop
 
 
 @pytest.mark.asyncio
+async def test_visible_instances_batch_workspace_permission_checks(env, monkeypatch):
+    """多个工作区实例只发起一次批量 authorize-ask，而不是逐实例请求。"""
+    workspace_id = str(uuid.uuid4())
+    candidates = [
+        BotInstance(
+            id=str(uuid.uuid4()),
+            bot_slug=f"bot-batch-{index}",
+            visibility="workspace",
+            scope_key="workspace",
+            owner_uid=f"other-owner-{index}",
+            plane_workspace_id=workspace_id,
+            plane_workspace_key=workspace_id,
+            status="ACTIVE",
+        )
+        for index in range(2)
+    ]
+    calls = []
+
+    async def fake_authorize_ask(_db, *, user, workspace_id, instance_ids):
+        calls.append((str(workspace_id), list(instance_ids)))
+        return {"allowed": [{"instance_id": str(candidates[0].id)}]}
+
+    monkeypatch.setattr(bot_service.plane_bot_client, "authorize_ask", fake_authorize_ask)
+    async with env.factory() as db:
+        user = await _user(db, env)
+        visible = await bot_service._visible_instances(db, user=user, candidates=candidates)
+
+    assert [str(item.id) for item in visible] == [str(candidates[0].id)]
+    assert calls == [(workspace_id, [str(candidates[0].id), str(candidates[1].id)])]
+
+
+@pytest.mark.asyncio
 async def test_dispatch_creates_first_class_run_and_projects_completion(env):
     async with env.factory() as db:
         instance = await _create_instance(db, env)
@@ -680,17 +712,28 @@ async def test_decision_interrupt_answer_and_expiry(env):
         assert item.decision["questions"][0]["options"] == [{"key": "a", "label": "链 A"}]
         assert "item.needs_you" in await _events(db, str(item.id))
 
+        answer_request_id = f"answer-{uuid.uuid4().hex[:16]}"
         answered = await bot_service.answer_item(
             db,
             user=user,
             item=item,
-            request_id=f"answer-{uuid.uuid4().hex[:16]}",
+            request_id=answer_request_id,
             payload={"answers": {"q-1": "a"}},
         )
         assert answered.status == "IN_PROGRESS"
         assert answered.answer["payload"] == {"answers": {"q-1": "a"}}
         assert answered.run_id != run.id
         assert "item.answered" in await _events(db, str(item.id))
+
+        replay = await bot_service.answer_item(
+            db,
+            user=user,
+            item=answered,
+            request_id=answer_request_id,
+            payload={"answers": {"q-1": "a"}},
+        )
+        assert str(replay.id) == str(answered.id)
+        assert replay.run_id == answered.run_id
 
         # 同一决策不可重复回答。
         with pytest.raises(BotError) as excinfo:
@@ -978,6 +1021,61 @@ async def test_run_automation_now_returns_failed_item_when_start_fails(env, monk
         await db.refresh(automation)
         assert automation.last_status == "chat_model_not_found"
         assert automation.last_item_id == str(item.id)
+
+
+@pytest.mark.asyncio
+async def test_run_automation_now_replays_without_reopening_completed_item(env, monkeypatch):
+    """立即运行重放同一 request_id 时返回原事项，不重新起跑或回退终态。"""
+    async with env.factory() as db:
+        instance = await _create_instance(db, env)
+        _attach_test_workspace(instance)
+        user = await _user(db, env)
+
+        async def fake_authorize(*args, **kwargs):
+            return {
+                "run_grant_id": "grant-now-replay",
+                "expires_at": utc_now_naive() + timedelta(minutes=5),
+                "context": {"changed_chains": []},
+            }
+
+        monkeypatch.setattr(bot_service.plane_bot_client, "authorize_run", fake_authorize)
+        automation = await bot_service.create_automation(
+            db,
+            user=user,
+            instance=instance,
+            payload={
+                "request_id": f"auto-replay-{uuid.uuid4().hex[:12]}",
+                "kind": "SCHEDULE",
+                "schedule": {"every": "daily", "at": "08:00", "timezone": "Asia/Shanghai"},
+                "params": {"lookback_days": 3},
+                "enabled": True,
+            },
+        )
+        request_id = f"now-replay-{uuid.uuid4().hex[:12]}"
+        item = await bot_service.run_automation_now(
+            db,
+            user=user,
+            instance=instance,
+            automation=automation,
+            request_id=request_id,
+        )
+        item.status = "CLOSED"
+        item.closed_reason = "completed"
+        await db.commit()
+        before_events = await _events(db, str(item.id))
+
+        replay = await bot_service.run_automation_now(
+            db,
+            user=user,
+            instance=instance,
+            automation=automation,
+            request_id=request_id,
+        )
+        await db.refresh(replay)
+        assert str(replay.id) == str(item.id)
+        assert replay.status == "CLOSED"
+        assert replay.closed_reason == "completed"
+        assert await _events(db, str(item.id)) == before_events
 
 
 @pytest.mark.asyncio
@@ -3756,3 +3854,209 @@ async def test_unbound_plane_look_around_cannot_be_rerun(env):
             )
         assert refused.value.code == "bot_plane_binding_required"
         assert len(await BotRepository(db).list_items(instance_ids=[str(instance.id)], limit=10)) == 1
+
+
+@pytest.mark.asyncio
+async def test_dispatch_rejects_another_users_reused_request_id(env):
+    """幂等键不能把其他成员的派发事项返回给当前用户。"""
+    other_uid = f"bot-other-{uuid.uuid4().hex[:12]}"
+    async with env.factory() as db:
+        db.add(User(username=other_uid, uid=other_uid, password_hash="test", role="user"))
+        await db.commit()
+        try:
+            user = await _user(db, env)
+            other = await db.scalar(select(User).where(User.uid == other_uid))
+            instance = await _create_instance(
+                db,
+                env,
+                visibility="team",
+                team={"department_ids": [], "user_uids": [env.uid, other_uid]},
+            )
+            request_id = f"shared-request-{uuid.uuid4().hex[:12]}"
+            owner_item = await bot_service.dispatch(
+                db,
+                user=user,
+                instance=instance,
+                intent="检查本周变化",
+                request_id=request_id,
+            )
+
+            with pytest.raises(BotError) as conflict:
+                await bot_service.dispatch(
+                    db,
+                    user=other,
+                    instance=instance,
+                    intent="检查本周变化",
+                    request_id=request_id,
+                )
+            assert conflict.value.code == "bot_request_conflict"
+            assert str(owner_item.requester["uid"]) == str(user.uid)
+        finally:
+            await db.execute(delete(User).where(User.uid == other_uid))
+            await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_accept_suggestion_replays_the_same_request_without_a_new_run(env):
+    """接受建议应遵守 request_id 幂等，并在新请求上拒绝重复接受。"""
+    async with env.factory() as db:
+        user = await _user(db, env)
+        instance = await _create_instance(db, env, concurrency_limit=2)
+        item = await bot_service.create_item(
+            db,
+            instance=instance,
+            source="LOOK_AROUND",
+            status="SUGGESTED",
+            title="补充巡检",
+            intent="补充巡检",
+            requester={"kind": "user", "uid": str(user.uid), "label": user.username},
+            request_id=f"suggestion-{uuid.uuid4().hex[:12]}",
+        )
+        await db.commit()
+
+        accept_request_id = f"accept-{uuid.uuid4().hex[:12]}"
+        accepted = await bot_service.accept_suggestion(
+            db,
+            user=user,
+            item=item,
+            request_id=accept_request_id,
+        )
+        assert accepted.status == "IN_PROGRESS"
+        run_id = accepted.run_id
+
+        replay = await bot_service.accept_suggestion(
+            db,
+            user=user,
+            item=accepted,
+            request_id=accept_request_id,
+        )
+        assert str(replay.id) == str(accepted.id)
+        assert replay.run_id == run_id
+
+        with pytest.raises(BotError) as duplicate:
+            await bot_service.accept_suggestion(
+                db,
+                user=user,
+                item=replay,
+                request_id=f"accept-{uuid.uuid4().hex[:12]}",
+            )
+        assert duplicate.value.code == "bot_invalid_request"
+
+
+@pytest.mark.asyncio
+async def test_concurrent_close_requests_only_close_once(env, monkeypatch):
+    """两个并发关闭请求只能有一个成功，另一个必须看到已关闭事实。"""
+    async with env.factory() as db:
+        user = await _user(db, env)
+        instance = await _create_instance(db, env)
+        item = await bot_service.create_item(
+            db,
+            instance=instance,
+            source="DISPATCH",
+            title="待关闭事项",
+            intent="待关闭事项",
+            requester={"kind": "user", "uid": str(user.uid), "label": user.username},
+            request_id=f"closable-{uuid.uuid4().hex[:12]}",
+        )
+        await db.commit()
+        item_id = str(item.id)
+
+    async with env.factory() as lock_db:
+        locked = await BotRepository(lock_db).get_item(item_id, lock=True)
+        assert locked is not None
+        original_close = bot_service.close_item_action
+        arrived = 0
+        both_ready = asyncio.Event()
+
+        async def gated_close(*args, **kwargs):
+            nonlocal arrived
+            arrived += 1
+            if arrived == 2:
+                both_ready.set()
+            await asyncio.wait_for(both_ready.wait(), 2)
+            return await original_close(*args, **kwargs)
+
+        monkeypatch.setattr(bot_service, "close_item_action", gated_close)
+
+        async def close_once() -> BotItem:
+            async with env.factory() as db:
+                user = await _user(db, env)
+                visible = await bot_service.get_item_for_user(db, user=user, item_id=item_id)
+                return await bot_service.close_item_action(
+                    db,
+                    user=user,
+                    item=visible,
+                    request_id=f"close-{uuid.uuid4().hex[:12]}",
+                    reason="cancelled",
+                )
+
+        tasks = [asyncio.create_task(close_once()) for _ in range(2)]
+        await asyncio.wait_for(both_ready.wait(), 2)
+        await lock_db.rollback()
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+
+    assert sum(isinstance(result, BotItem) for result in results) == 1
+    failures = [result for result in results if isinstance(result, BotError)]
+    assert len(failures) == 1
+    assert failures[0].code == "bot_item_already_closed"
+
+    async with env.factory() as db:
+        events = await BotRepository(db).list_item_events(item_id)
+        assert sum(event.type == "item.closed" for event in events) == 1
+
+
+@pytest.mark.asyncio
+async def test_accept_and_rerun_respect_instance_concurrency(env):
+    """接受建议与重跑不能绕过实例正在运行的并发上限。"""
+    async with env.factory() as db:
+        user = await _user(db, env)
+        instance = await _create_instance(db, env, concurrency_limit=1)
+        await bot_service.dispatch(
+            db,
+            user=user,
+            instance=instance,
+            intent="占用唯一并发",
+            request_id=f"busy-{uuid.uuid4().hex[:12]}",
+        )
+        closed = await bot_service.create_item(
+            db,
+            instance=instance,
+            source="DISPATCH",
+            status="CLOSED",
+            title="等待重跑",
+            intent="等待重跑",
+            requester={"kind": "user", "uid": str(user.uid), "label": user.username},
+            request_id=f"closed-{uuid.uuid4().hex[:12]}",
+        )
+        closed.closed_reason = "completed"
+        suggestion = await bot_service.create_item(
+            db,
+            instance=instance,
+            source="LOOK_AROUND",
+            status="SUGGESTED",
+            title="等待接受",
+            intent="等待接受",
+            requester={"kind": "bot", "uid": str(instance.owner_uid)},
+            request_id=f"suggestion-{uuid.uuid4().hex[:12]}",
+        )
+        await db.commit()
+
+        with pytest.raises(BotError) as rerun_busy:
+            await bot_service.rerun_item(
+                db,
+                user=user,
+                item=closed,
+                request_id=f"rerun-{uuid.uuid4().hex[:12]}",
+            )
+        assert rerun_busy.value.code == "bot_run_busy"
+
+        with pytest.raises(BotError) as accept_busy:
+            await bot_service.accept_suggestion(
+                db,
+                user=user,
+                item=suggestion,
+                request_id=f"accept-{uuid.uuid4().hex[:12]}",
+            )
+        assert accept_busy.value.code == "bot_run_busy"
+        await db.refresh(suggestion)
+        assert suggestion.status == "SUGGESTED"

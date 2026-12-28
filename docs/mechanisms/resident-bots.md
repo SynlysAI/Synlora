@@ -19,7 +19,7 @@
 
 ## 跨 Bot 总览
 
-`GET /api/bots/overview/items` 与 `GET /api/v1/bots/overview/items` 只读聚合当前用户此刻可问的 `ACTIVE` 实例事项：只接受 `NEEDS_YOU` / `IN_PROGRESS`，默认 20 条、最大 100 条，响应为 `{ items: bot-item.v1[], next_cursor }`，按 `updated_at DESC, item_id DESC` 稳定分页。个人与团队实例沿用 Synlora 作用域；工作区实例在服务层按工作区分批调用 Plane `authorize-ask`，最终以 Plane 返回的可问名单为准，`plane_unavailable` 原样失败而不返回空列表。
+`GET /api/bots/overview/items` 与 `GET /api/v1/bots/overview/items` 只读聚合当前用户此刻可问的 `ACTIVE` 实例事项：只接受 `NEEDS_YOU` / `IN_PROGRESS`，默认 20 条、最大 100 条，响应为 `{ items: bot-item.v1[], next_cursor }`，按 `updated_at DESC, item_id DESC` 稳定分页。个人与团队实例沿用 Synlora 作用域；工作区实例在服务层按工作区分批调用 Plane `authorize-ask`，最终以 Plane 返回的可问名单为准，`plane_unavailable` 原样失败而不返回空列表。`/bots` 实例列表同样合并工作区权限请求，避免逐实例调用；列表读取只投影 `IN_PROGRESS` 事项，稳定的历史状态不再重复查询。
 
 总览不返回记忆正文、已关闭历史、建议、计划或已删除数据。`/bots` 未选择实例时渲染同构总览；事项行通过 `?panel=items&item={item_id}` 进入所属实例，由事项面板补齐缺失首屏数据并聚焦；总览用 `sessionStorage` 记录返回页签、滚动位置与触发项。Plane Dock 的总览由 BFF 在有效工作区绑定与决策收件人校验之后再向前端返回，并额外提供「Bot 总览」「待处理 N」入口。
 
@@ -33,9 +33,9 @@
 
 ## 运行与授权
 
-派发、定时、事件和四处看看先解析可见实例并创建事项；需要 Plane 数据的运行在起跑前调用 `authorize-run`，按提问者或启用者身份取得短时 grant。夜间整理不取 grant，也不装配本地工具或 Plane 工具。
+派发、定时、事件和四处看看先解析可见实例并创建事项；需要 Plane 数据的运行在起跑前调用 `authorize-run`，按提问者或启用者身份取得短时 grant。夜间整理不取 grant，也不装配本地工具或 Plane 工具。接受建议、重跑与自动化立即运行遵守实例和用户并发上限；人工派发、重跑与立即运行在容量锁后再次读取幂等事项，重放不会恢复终态或重复起跑。
 
-运行复用 AgentRun 的状态、lease 与输出事实，以 `run_type=bot` 隔离会话和 Workdir。终态写结果信封、关闭事项并调用 `settle`；授权失败、Plane 不可达、实例失效或并发额度不足均记录稳定错误码，不创建半成品运行。
+运行复用 AgentRun 的状态、lease 与输出事实，以 `run_type=bot` 隔离会话和 Workdir。终态写结果信封、关闭事项并调用 `settle`；授权失败、Plane 不可达、实例失效或并发额度不足均记录稳定错误码，不创建半成品运行。回答、接受建议与关闭先锁定并刷新事项行；同一人工动作重放按调用方、载荷与事项事件幂等，跨调用方或换载荷返回 `bot_request_conflict`。
 
 `plane-weekly-report` 只发布 `dispatch`，`action` 默认 `save_draft`，显式 `submit` 才正式提交。Plane 按动作签发一小时独立周报 grant，并在服务端把 `tools/list` 与 `execute` 都收窄到四个固定工具；令牌只进入当前线程的 Redis TTL 键，`origin_metadata` 只保留 URL、grant ID、动作、工具名与期限。运行只装配 `get_weekly_report_context`、`prepare_weekly_report_operation`、`execute_weekly_report_operation` 与 `get_weekly_report_operation`。`execute_weekly_report_operation` 必须通过工具审批，决策期限与一小时 grant 对齐；`settle` 和 Plane 过期兜底同时撤销通用连接与周报 grant，清空密文并写 revoke 审计。
 

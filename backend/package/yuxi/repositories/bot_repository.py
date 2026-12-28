@@ -54,7 +54,7 @@ class BotRepository:
     async def get_instance(self, instance_id: str, *, lock: bool = False) -> BotInstance | None:
         stmt = select(BotInstance).where(BotInstance.id == str(instance_id))
         if lock:
-            stmt = stmt.with_for_update()
+            stmt = stmt.with_for_update().execution_options(populate_existing=True)
         return await self.db.scalar(stmt)
 
     async def get_instance_by_scope(
@@ -151,7 +151,7 @@ class BotRepository:
     async def get_item(self, item_id: str, *, lock: bool = False) -> BotItem | None:
         stmt = select(BotItem).where(BotItem.id == str(item_id))
         if lock:
-            stmt = stmt.with_for_update()
+            stmt = stmt.with_for_update().execution_options(populate_existing=True)
         return await self.db.scalar(stmt)
 
     async def get_item_by_creation_request(self, request_id: str) -> BotItem | None:
@@ -422,6 +422,10 @@ class BotRepository:
         return list(result.scalars().all())
 
     # ------------------------------------------------------------------ 事件
+    async def get_event_by_source_key(self, source_key: str) -> BotItemEvent | None:
+        """按幂等源键读取事项事件，供用户动作重放判断。"""
+        return await self.db.scalar(select(BotItemEvent).where(BotItemEvent.source_key == str(source_key)))
+
     async def append_event(
         self,
         *,
