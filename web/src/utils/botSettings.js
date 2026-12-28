@@ -11,11 +11,6 @@ export const cloneBotNotification = (notification = {}) => ({
     mode: notification.escalation?.mode || 'owner',
     roles: Array.isArray(notification.escalation?.roles) ? [...notification.escalation.roles] : []
   },
-  channels: {
-    inbox: notification.channels?.inbox !== false,
-    email: notification.channels?.email === true,
-    webhook: notification.channels?.webhook === true
-  },
   limits: {
     daily_cap: Number(notification.limits?.daily_cap ?? 5),
     cooldown_hours: Number(notification.limits?.cooldown_hours ?? 24)
@@ -34,7 +29,7 @@ export const sanitizeBotNotification = (notification = {}) => {
 export const buildBotNotificationPatch = (notification, baseline = {}) => {
   const current = sanitizeBotNotification(notification)
   const patch = {}
-  for (const section of ['recipients', 'escalation', 'channels', 'limits']) {
+  for (const section of ['recipients', 'escalation', 'limits']) {
     const changed = {}
     for (const key of Object.keys(current[section] || {})) {
       if (JSON.stringify(current[section][key]) !== JSON.stringify(baseline[section]?.[key])) {

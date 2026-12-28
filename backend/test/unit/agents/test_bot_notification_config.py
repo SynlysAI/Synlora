@@ -51,10 +51,12 @@ def _instance(**changes) -> BotInstance:
 
 
 def test_parse_notification_config_keeps_explicit_fields_only():
-    """部分覆盖只回传显式设置的字段，不把默认值写成覆盖。"""
-    parsed = parse_notification_config({"channels": {"email": True}, "limits": {"daily_cap": 3}})
+    """部分覆盖只回传显式设置的字段；渠道配置不再由 Synlora 写入。"""
+    parsed = parse_notification_config({"limits": {"daily_cap": 3}})
 
-    assert parsed == {"channels": {"email": True}, "limits": {"daily_cap": 3}}
+    assert parsed == {"limits": {"daily_cap": 3}}
+    with pytest.raises(BotDeclarationError):
+        parse_notification_config({"channels": {"email": True}})
 
 
 def test_parse_notification_config_accepts_empty_and_rejects_bad_shapes():
@@ -81,7 +83,9 @@ def test_validate_notification_wraps_declaration_error_as_bot_error():
         bot_service._validate_notification({"recipients": {"mode": "roles"}})
 
     assert excinfo.value.code == "bot_invalid_request"
-    assert bot_service._validate_notification({"channels": {"email": True}}) == {"channels": {"email": True}}
+    with pytest.raises(BotError) as channel_error:
+        bot_service._validate_notification({"channels": {"email": True}})
+    assert channel_error.value.code == "bot_invalid_request"
 
 
 def test_notification_config_merges_declaration_defaults_and_instance_overrides():
@@ -91,33 +95,33 @@ def test_notification_config_merges_declaration_defaults_and_instance_overrides(
             "notification_defaults": {
                 "recipients": {"mode": "roles", "roles": ["mentor", "main_pi"], "include_owner": True},
                 "escalation": {"enabled": True, "after_hours": 24, "mode": "roles", "roles": ["main_pi"]},
-                "channels": {"inbox": True, "email": False, "webhook": False},
                 "limits": {"daily_cap": 5, "cooldown_hours": 24},
             }
         },
-        notification_config={"limits": {"daily_cap": 2}, "channels": {"email": True}},
+        notification_config={"limits": {"daily_cap": 2}},
     )
 
-    merged = bot_service._notification_config(instance)
+    merged = bot_service.effective_notification_config(instance)
 
     assert merged["recipients"] == {"mode": "roles", "roles": ["mentor", "main_pi"], "include_owner": True}
     assert merged["escalation"]["after_hours"] == 24
-    assert merged["channels"] == {"inbox": True, "email": True, "webhook": False}
     assert merged["limits"] == {"daily_cap": 2, "cooldown_hours": 24}
+    assert "channels" not in merged
 
 
 def test_serialize_instance_and_bind_payload_include_notification():
     """有配置时实例序列化与绑定请求都带 notification；无配置时省略。"""
     instance = _instance(
-        manifest_snapshot={"notification_defaults": {"channels": {"inbox": True}}},
-        notification_config={"recipients": {"mode": "owner"}},
+        manifest_snapshot={"notification_defaults": {"limits": {"daily_cap": 5}}},
+        notification_config={"recipients": {"mode": "owner"}, "channels": {"email": True}},
     )
 
     payload = bot_service.serialize_instance(instance)
     bind_payload = bot_service.bind_payload(instance)
 
-    assert payload["notification"]["channels"] == {"inbox": True}
+    assert "channels" not in payload["notification"]
     assert payload["notification"]["recipients"] == {"mode": "owner"}
+    assert payload["notification"]["limits"] == {"daily_cap": 5}
     assert bind_payload["notification"] == payload["notification"]
 
     empty = _instance()

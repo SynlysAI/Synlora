@@ -9,9 +9,18 @@
             每位 Bot 都有自己的职责与事项。没有绑定 Plane，也能在这里完成协作。
           </p>
         </div>
-        <div v-if="instances.length" class="overview-header-actions">
-          <RouterLink to="/bot-templates" class="btn">模板库</RouterLink>
-          <RouterLink :to="createHref" class="btn btn-primary">一句话创建</RouterLink>
+        <div class="overview-header-actions">
+          <RouterLink
+            v-if="planeAccountLinked"
+            :to="{ path: '/bots', query: { scope: 'manageable' } }"
+            class="btn"
+          >
+            管理工作区 Bot
+          </RouterLink>
+          <template v-if="instances.length">
+            <RouterLink to="/bot-templates" class="btn">模板库</RouterLink>
+            <RouterLink :to="createHref" class="btn btn-primary">一句话创建</RouterLink>
+          </template>
         </div>
       </header>
 
@@ -283,7 +292,8 @@ const {
   instances,
   isLoading: instancesLoading,
   hasLoaded: instancesLoaded,
-  error: instancesError
+  error: instancesError,
+  planeAccountLinked
 } = storeToRefs(botsStore)
 
 const activeTab = ref(overviewTabFromQuery(route.query.tab))

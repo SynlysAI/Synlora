@@ -16,7 +16,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from yuxi.agents.bot_manifest import BOT_EVENT_KEYS
 from yuxi.repositories.agent_repository import AgentRepository
 from yuxi.repositories.bot_repository import BotRepository
-from yuxi.services import bot_memory_service, bot_observability_service, bot_scheduler, bot_service
+from yuxi.services import (
+    bot_memory_service,
+    bot_observability_service,
+    bot_scheduler,
+    bot_service,
+    bot_workspace_service,
+)
 from yuxi.services.bot_config import TRIGGER_PAYLOAD_LIMIT, bot_trigger_secret
 from yuxi.services.bot_errors import BotError
 from yuxi.services.plane_auth_service import plane_config
@@ -83,6 +89,23 @@ def _require_delegated_workspace(authorization: str | None, workspace_id: str | 
     claimed = claims.get("plane_workspace_id")
     if claimed and str(claimed) != str(workspace_id):
         raise HTTPException(403, "委托令牌与请求的工作区不一致")
+
+
+def _reject_workspace_creation(payload: dict[str, Any]) -> None:
+    """工作区实例只能通过两阶段上架命令创建。"""
+    if payload.get("visibility") == "workspace":
+        raise BotError("bot_binding_command_required", "工作区上架必须使用专用绑定命令")
+
+
+def _reject_workspace_binding_mutation(payload: dict[str, Any], *, instance) -> None:
+    """兼容更新接口不能直接修改工作区绑定、提问范围或工作区实例状态。"""
+    if payload.get("visibility") == "workspace":
+        raise BotError("bot_binding_command_required", "工作区上架必须使用专用绑定命令")
+    if any(key in payload for key in ("plane_workspace", "ask_scope", "ask_user_ids")):
+        raise BotError("bot_binding_command_required", "工作区绑定与提问范围必须使用专用绑定命令")
+    if instance.visibility == "workspace":
+        if any(key in payload for key in ("visibility", "status")):
+            raise BotError("bot_binding_command_required", "工作区实例的状态与可见性必须使用专用绑定命令")
 
 
 def _verify_trigger_signature(raw_body: bytes, header: str) -> bool:
@@ -182,6 +205,7 @@ async def create_bot(
 ) -> dict[str, Any]:
     """启用实例（个人或工作区）。"""
     _require_user(user)
+    _reject_workspace_creation(payload)
     plane_workspace = payload.get("plane_workspace") if isinstance(payload.get("plane_workspace"), dict) else {}
     _require_delegated_workspace(authorization, plane_workspace.get("workspace_id"))
     instance = await bot_service.create_instance(db, user=user, payload=payload)
@@ -304,6 +328,122 @@ async def list_overview_items(
     return {"items": items, "next_cursor": next_cursor}
 
 
+@bot_compat.get("/bots/workspace-management/workspaces")
+async def list_manageable_workspaces(
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """兼容面：当前账号可管理的 Plane 工作区。"""
+    _require_user(user)
+    return await bot_workspace_service.list_manageable_workspaces(db, user=user)
+
+
+@bot_compat.get("/bots/workspace-management/workspaces/{workspace_id}")
+async def get_workspace_management(
+    workspace_id: str,
+    instance_id: str | None = Query(None),
+    authorization: str | None = Header(None),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """兼容面：一个 Plane 工作区的 Bot 管理视图。"""
+    _require_user(user)
+    _require_delegated_workspace(authorization, workspace_id)
+    return await bot_workspace_service.get_workspace_management(
+        db,
+        user=user,
+        workspace_id=workspace_id,
+        instance_id=instance_id,
+    )
+
+
+@bot_compat.post("/bots/workspace-management/workspaces/{workspace_id}/publish")
+async def publish_workspace_bot(
+    workspace_id: str,
+    payload: dict = Body(...),
+    authorization: str | None = Header(None),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """兼容面：经两阶段绑定上架工作区 Bot。"""
+    _require_user(user)
+    _require_delegated_workspace(authorization, workspace_id)
+    return await bot_workspace_service.publish_workspace_bot(
+        db,
+        user=user,
+        workspace_id=workspace_id,
+        payload=payload,
+    )
+
+
+@bot_compat.post("/bots/workspace-management/bindings/{instance_id}/scope")
+async def update_workspace_scope(
+    instance_id: str,
+    payload: dict = Body(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """兼容面：修改工作区 Bot 提问范围。"""
+    _require_user(user)
+    return await bot_workspace_service.set_workspace_scope(
+        db,
+        user=user,
+        instance_id=instance_id,
+        payload=payload,
+    )
+
+
+@bot_compat.post("/bots/workspace-management/bindings/{instance_id}/pause")
+async def pause_workspace_bot(
+    instance_id: str,
+    payload: dict = Body(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """兼容面：暂停工作区 Bot。"""
+    _require_user(user)
+    return await bot_workspace_service.pause_workspace_bot(
+        db,
+        user=user,
+        instance_id=instance_id,
+        payload=payload,
+    )
+
+
+@bot_compat.post("/bots/workspace-management/bindings/{instance_id}/resume")
+async def resume_workspace_bot(
+    instance_id: str,
+    payload: dict = Body(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """兼容面：恢复工作区 Bot。"""
+    _require_user(user)
+    return await bot_workspace_service.resume_workspace_bot(
+        db,
+        user=user,
+        instance_id=instance_id,
+        payload=payload,
+    )
+
+
+@bot_compat.post("/bots/workspace-management/bindings/{instance_id}/unpublish")
+async def unpublish_workspace_bot(
+    instance_id: str,
+    payload: dict = Body(...),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """兼容面：三阶段下架工作区 Bot。"""
+    _require_user(user)
+    return await bot_workspace_service.unpublish_workspace_bot(
+        db,
+        user=user,
+        instance_id=instance_id,
+        payload=payload,
+    )
+
+
 @bot_compat.get("/bots/{instance_id}")
 async def get_bot(
     instance_id: str,
@@ -352,6 +492,7 @@ async def patch_bot(
     """设置、暂停、恢复与关闭。"""
     _require_user(user)
     instance = await bot_service.get_instance(db, user=user, instance_id=instance_id, for_manage=True)
+    _reject_workspace_binding_mutation(payload, instance=instance)
     instance = await bot_service.update_instance(db, user=user, instance=instance, payload=payload)
     return await _serialize_instance(db, instance, user=user)
 
@@ -540,7 +681,7 @@ async def get_memory(
     """记忆正文与修订列表。"""
     bot_service.require_enabled()
     _require_user(user)
-    instance = await bot_service.get_instance(db, user=user, instance_id=instance_id)
+    instance = await bot_service.get_instance(db, user=user, instance_id=instance_id, for_manage=True)
     return await bot_memory_service.read_memory(db, instance=instance, user=user)
 
 
@@ -554,7 +695,7 @@ async def get_memory_revision(
     """读取指定版本的记忆正文。"""
     bot_service.require_enabled()
     _require_user(user)
-    instance = await bot_service.get_instance(db, user=user, instance_id=instance_id)
+    instance = await bot_service.get_instance(db, user=user, instance_id=instance_id, for_manage=True)
     return await bot_memory_service.read_memory_revision(db, instance=instance, user=user, revision=revision)
 
 

@@ -169,7 +169,6 @@ def test_item_serialization_matches_contract():
         ),
     )
 
-
     _validate(
         "bot-item.v1",
         bot_service.serialize_item(

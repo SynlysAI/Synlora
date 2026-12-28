@@ -29,12 +29,10 @@ UPKEEP_PROMPT = """你是这个 Bot 的记忆整理员。下面 <memory_data> �
 
 
 def can_read_memory(instance: BotInstance, user: User) -> bool:
-    """记忆只对 owner 与绑定同一工作区的 Plane 管理员可见。"""
-    if str(instance.owner_uid) == str(user.uid):
-        return True
-    admin_workspace = str(getattr(user, "plane_admin_workspace_id", "") or "")
+    """个人/团队记忆归 owner；工作区记忆只对实时 Plane 管理员可见。"""
     if instance.visibility != "workspace":
-        return False
+        return str(instance.owner_uid) == str(user.uid)
+    admin_workspace = str(getattr(user, "plane_admin_workspace_id", "") or "")
     return bool(admin_workspace and instance.plane_workspace_id and str(instance.plane_workspace_id) == admin_workspace)
 
 

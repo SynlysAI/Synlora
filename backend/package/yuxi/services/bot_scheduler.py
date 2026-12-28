@@ -36,6 +36,8 @@ def _utc_day_start(now: datetime) -> datetime:
 async def _skip_reason(db, *, instance: BotInstance, automation: BotAutomation, now: datetime) -> str | None:
     """并发、每日配额与实例开关判断；返回跳过原因或 None。"""
     repo = BotRepository(db)
+    if await repo.has_blocking_workspace_operation(str(instance.id)):
+        return "instance_unpublishing"
     if instance.status != "ACTIVE":
         return "instance_inactive"
     try:
@@ -199,7 +201,7 @@ async def _execute_call(db, call: BotOutboxCall) -> None:
             workspace_id=workspace_id,
             payload=bot_service.bind_payload(instance),
         )
-        became_active = instance.status == "PENDING_BINDING"
+        became_active = instance.status == "PENDING_BINDING" and instance.visibility != "workspace"
         if became_active:
             instance.status = "ACTIVE"
             instance.pending_binding_since = None

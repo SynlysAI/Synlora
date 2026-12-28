@@ -18,6 +18,7 @@ from yuxi.services import (
     bot_memory_service,
     bot_observability_service,
     bot_service,
+    bot_workspace_service,
 )
 from yuxi.services import plane_bot_client
 from yuxi.services.bot_config import bots_enabled
@@ -43,6 +44,8 @@ def _reject_delegated_binding_fields(payload: dict, *, instance=None) -> None:
         raise BotError("bot_forbidden", "工作区实例只能在 Plane 工作区设置中上架")
     if instance is not None and instance.visibility == "workspace" and "visibility" in payload:
         raise BotError("bot_forbidden", "工作区实例的可见性只能由 Plane 工作区设置调整")
+    if instance is not None and instance.visibility == "workspace" and "status" in payload:
+        raise BotError("bot_binding_command_required", "工作区实例的暂停与恢复必须使用专用绑定命令")
 
 
 async def _instance_with_counts(db: AsyncSession, instance, *, user) -> dict[str, Any]:
@@ -426,6 +429,111 @@ async def list_plane_workspaces(
     return {"workspaces": workspaces}
 
 
+@bot_router.get("/workspace-management/workspaces")
+async def list_manageable_workspaces(
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """当前账号可管理的 Plane 工作区。"""
+    return await bot_workspace_service.list_manageable_workspaces(db, user=user)
+
+
+@bot_router.get("/workspace-management/workspaces/{workspace_id}")
+async def get_workspace_management(
+    workspace_id: str,
+    instance_id: str | None = Query(None),
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """一个 Plane 工作区的 Bot 管理视图。"""
+    return await bot_workspace_service.get_workspace_management(
+        db,
+        user=user,
+        workspace_id=workspace_id,
+        instance_id=instance_id,
+    )
+
+
+@bot_router.post("/workspace-management/workspaces/{workspace_id}/publish")
+async def publish_workspace_bot(
+    workspace_id: str,
+    payload: dict = Body(...),
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """新建或复用原实例，经两阶段绑定上架到工作区。"""
+    return await bot_workspace_service.publish_workspace_bot(
+        db,
+        user=user,
+        workspace_id=workspace_id,
+        payload=payload,
+    )
+
+
+@bot_router.post("/workspace-management/bindings/{instance_id}/scope")
+async def update_workspace_scope(
+    instance_id: str,
+    payload: dict = Body(...),
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """通过 Plane 专用命令修改工作区 Bot 提问范围。"""
+    return await bot_workspace_service.set_workspace_scope(
+        db,
+        user=user,
+        instance_id=instance_id,
+        payload=payload,
+    )
+
+
+@bot_router.post("/workspace-management/bindings/{instance_id}/pause")
+async def pause_workspace_bot(
+    instance_id: str,
+    payload: dict = Body(...),
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """先冻结 Plane 访问，再暂停 Synlora 实例。"""
+    return await bot_workspace_service.pause_workspace_bot(
+        db,
+        user=user,
+        instance_id=instance_id,
+        payload=payload,
+    )
+
+
+@bot_router.post("/workspace-management/bindings/{instance_id}/resume")
+async def resume_workspace_bot(
+    instance_id: str,
+    payload: dict = Body(...),
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """先恢复 Plane 访问，再恢复 Synlora 实例。"""
+    return await bot_workspace_service.resume_workspace_bot(
+        db,
+        user=user,
+        instance_id=instance_id,
+        payload=payload,
+    )
+
+
+@bot_router.post("/workspace-management/bindings/{instance_id}/unpublish")
+async def unpublish_workspace_bot(
+    instance_id: str,
+    payload: dict = Body(...),
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """经阻断、暂停与撤销三阶段下架工作区 Bot。"""
+    return await bot_workspace_service.unpublish_workspace_bot(
+        db,
+        user=user,
+        instance_id=instance_id,
+        payload=payload,
+    )
+
+
 @bot_router.get("/overview/items")
 async def list_overview_items(
     status: str | None = None,
@@ -449,12 +557,18 @@ async def list_overview_items(
 @bot_router.get("/{instance_id}")
 async def get_bot(
     instance_id: str,
+    manage: bool = Query(False),
     user: User = Depends(get_required_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     """实例详情。"""
     _require_enabled()
-    instance = await bot_service.get_instance(db, user=user, instance_id=instance_id)
+    instance = await bot_service.get_instance(
+        db,
+        user=user,
+        instance_id=instance_id,
+        for_manage=manage,
+    )
     return await _instance_with_counts(db, instance, user=user)
 
 
@@ -526,7 +640,7 @@ async def get_definition(
 ) -> dict[str, Any]:
     """Bot 定义概要（owner 与管理员）。"""
     _require_enabled()
-    instance = await bot_service.get_instance(db, user=user, instance_id=instance_id)
+    instance = await bot_service.get_instance(db, user=user, instance_id=instance_id, for_manage=True)
     return await bot_service.get_bot_definition(db, user=user, instance=instance)
 
 
@@ -700,7 +814,7 @@ async def get_memory(
 ) -> dict[str, Any]:
     """记忆正文与修订列表。"""
     _require_enabled()
-    instance = await bot_service.get_instance(db, user=user, instance_id=instance_id)
+    instance = await bot_service.get_instance(db, user=user, instance_id=instance_id, for_manage=True)
     return await bot_memory_service.read_memory(db, instance=instance, user=user)
 
 
@@ -713,7 +827,7 @@ async def get_memory_revision(
 ) -> dict[str, Any]:
     """读取指定版本的记忆正文（owner 与管理员）。"""
     _require_enabled()
-    instance = await bot_service.get_instance(db, user=user, instance_id=instance_id)
+    instance = await bot_service.get_instance(db, user=user, instance_id=instance_id, for_manage=True)
     return await bot_memory_service.read_memory_revision(db, instance=instance, user=user, revision=revision)
 
 

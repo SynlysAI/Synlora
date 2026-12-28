@@ -1,6 +1,7 @@
 <template>
   <main class="bots-view">
-    <BotOverview v-if="!instanceId" />
+    <WorkspaceBotManagementList v-if="!instanceId && route.query.scope === 'manageable'" />
+    <BotOverview v-else-if="!instanceId" />
     <div v-else-if="instancesLoading && !instance" class="page-state" role="status">
       <Loader2 :size="16" class="spinning" />
       正在加载 Bot…
@@ -294,6 +295,7 @@ import BotChatPanel from '@/components/bots/BotChatPanel.vue'
 import BotItemsPanel from '@/components/bots/BotItemsPanel.vue'
 import BotMemoryPanel from '@/components/bots/BotMemoryPanel.vue'
 import BotOverview from '@/components/bots/BotOverview.vue'
+import WorkspaceBotManagementList from '@/components/bots/WorkspaceBotManagementList.vue'
 import BotRunsPanel from '@/components/bots/BotRunsPanel.vue'
 import BotWorkAgreement from '@/components/bots/BotWorkAgreement.vue'
 import { useVisiblePolling } from '@/composables/useVisiblePolling'

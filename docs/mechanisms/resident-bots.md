@@ -77,6 +77,30 @@ Plane 导出的每项旧计划带稳定 `plan_id`、`legacy-plan-<plan_id>` 幂�
 
 归档后即使绑定或订阅同步仍有失败重试，列表可见性、调度领取、事件匹配、任务订阅和派发校验都会先排除 `archived_at`。数据库迁移 business schema v21 增加 `archived_at` 与 `binding_error`；历史 `INVALID(binding_revoked)` 仅作为旧数据保留并按接入失败展示，不再生成新记录。
 
+## 工作区绑定与生命周期命令
+
+工作区 Bot 的授权事实由 Plane 绑定持有，Synlora 保存实例、展示副本与操作追踪。浏览器只访问 Synlora；Synlora 后端从当前用户的 `plane_account_links` 解析 Plane 身份，使用服务凭据调用 Plane 管理视图和命令端点，不接受浏览器提交的 Plane 用户身份。
+
+Plane 绑定状态为 `PENDING`、`ACTIVE`、`PAUSED`、`REVOKING`、`REVOKED`。普通用户列表、提问授权与运行授权只接受 `ACTIVE`；`PAUSED` 保留历史但不可问；`REVOKING` 是内部阻断状态，不进入普通列表，也不授权新运行；`REVOKED` 保留历史并允许原实例重新上架。
+
+命令统一携带 `request_id` 与 `expected_revision`：
+
+| 命令 | Plane 状态迁移 | Synlora 协调 |
+| ---- | -------------- | ------------ |
+| `publish` | 无 → `PENDING`，或 `REVOKED` → `PENDING` | 创建/复用 `PENDING_BINDING` 实例 |
+| `activate` | `PENDING` → `ACTIVE` | 实例先转 `ACTIVE`，再调用 Plane |
+| `set_scope` | `ACTIVE` / `PAUSED` 内更新提问范围 | 更新展示副本，不作为授权依据 |
+| `pause` | `ACTIVE` → `PAUSED` | Plane 成功后实例转 `PAUSED` |
+| `resume` | `PAUSED` → `ACTIVE` | Plane 成功后实例转 `ACTIVE` 并同步订阅 |
+| `unpublish_begin` | `ACTIVE` / `PAUSED` / `PENDING` → `REVOKING` | 先登记阻断操作，再暂停实例 |
+| `unpublish_finish` | `REVOKING` → `REVOKED` | 清理订阅并完成操作记录 |
+
+Plane 在同一事务内写入命令结果与审计，按 `(workspace, request_id, action)` 唯一；Synlora 在 `bot_workspace_operations` 按同一 `request_id` 记录阶段、Plane 绑定版本、最后错误与结果。重放相同编号与载荷返回原结果；换载荷复用返回 `bot_request_conflict`。`expected_revision` 与当前绑定版本不一致返回 `bot_binding_revision_conflict`，由界面刷新并等待用户确认。
+
+同一工作区的其他实时管理员可以沿用原操作编号接续未完成操作；两端在返回或继续任何操作记录前都重新执行实时管理员校验。请求摘要只绑定动作、工作区、期望版本与该动作的业务字段，不因设置页补入已发现的实例 ID 或省略创建时的展示参数而变成另一项操作。失去管理员身份的绑定所有者只能读取自己的单条绑定，服务端固定移除成员列表和可执行动作。
+
+下架开始时先写入未完成的 `unpublish` 操作，列表、订阅、调度和派发会立即排除该实例；即使 Plane 调用中断，管理员界面仍显示「已禁止新运行，下架未完成」，重试复用原编号。Plane 侧 `REVOKING` 同时阻断 `authorize-ask`、`authorize-run` 与新的事件投递；已经开始的一次性任务可在原授权边界内结束。
+
 ## 失败与恢复
 
 - 导入的创建者未绑定、绑定歧义或用户停用时返回 `needs_attention`；Bot 缺失、未批准、作用域冲突或参数不合法也保留源计划并等重试或人工处理。

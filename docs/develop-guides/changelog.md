@@ -4,6 +4,16 @@
 
 同一版本的多次更新按功能归并。后续修复某项功能引入的问题时，直接更新原条目，避免同一问题在多个位置重复出现。当前版本的条目优先说明用户影响、操作变化和验证边界；实现细节只保留对升级、排障或贡献有帮助的部分。
 
+## v0.30.0.dev1
+
+### 工作区 Bot 配置与生命周期统一
+
+- 模板库可按工作区上架，Bot 设置展示当前工作区、实时管理员状态与提问范围，并提供上架、暂停、恢复、下架与重新上架；失去管理员身份的绑定所有者只读保留自己的绑定。
+- 新增 `bot_workspace_operations` 操作账本（business schema v23）：上架分两阶段、下架分三阶段并支持 `REVOKING` 阻断，稳定 `request_id` 与绑定版本校验可恢复中断和响应丢失，同一工作区的另一位实时管理员可接续未完成操作。
+- 工作区访问改为专用绑定命令：`/bind` 与原生更新接口拒绝直接修改 `plane_workspace`、`ask_scope`、`ask_user_ids`、工作区可见性与工作区实例状态；每次命令与重放都实时校验 Plane 工作区管理员。
+- 通知快照移除 `channels`：只保留 `recipients`、`escalation` 与 `limits`，站内、邮件与 Webhook 投递渠道统一由 Plane「工作区设置 › 通知」的 `WorkspaceBotNotificationPolicy` 控制。
+- 迁移：启动时自动应用 business v23（新增工作区操作账本表），不修改既有实例；配套 Plane `15.15.0`。决策见 [工作区 Bot 配置统一到 Synlora](./decisions/implemented/2026-12-28-workspace-bot-config-migration.md)。
+
 ## v0.29.0.dev1
 
 ### 常驻 Bot 定义修订历史

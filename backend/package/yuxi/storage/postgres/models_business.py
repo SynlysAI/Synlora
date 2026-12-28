@@ -1786,6 +1786,30 @@ class BotOutboxCall(Base):
     updated_at = Column(DateTime, default=utc_now_naive, onupdate=utc_now_naive, nullable=False)
 
 
+class BotWorkspaceOperation(Base):
+    """工作区 Bot 生命周期操作：同一 request_id 跨 Plane 与 Synlora 追踪阶段。"""
+
+    __tablename__ = "bot_workspace_operations"
+    __table_args__ = (
+        Index("ix_bot_workspace_operations_instance", "instance_id", "updated_at"),
+        Index("ix_bot_workspace_operations_workspace_phase", "workspace_id", "phase"),
+    )
+
+    request_id = Column(String(64), primary_key=True)
+    workspace_id = Column(String(64), nullable=False, index=True)
+    instance_id = Column(String(64), nullable=True, index=True)
+    action = Column(String(16), nullable=False)
+    actor_uid = Column(String(64), nullable=False)
+    expected_revision = Column(Integer, nullable=True)
+    request_hash = Column(String(64), nullable=False)
+    phase = Column(String(32), nullable=False, default="started")
+    plane_revision = Column(Integer, nullable=True)
+    last_error = Column(String(64), nullable=False, default="")
+    result = Column(JSON_VALUE, nullable=False, default=dict)
+    created_at = Column(DateTime, default=utc_now_naive, nullable=False)
+    updated_at = Column(DateTime, default=utc_now_naive, onupdate=utc_now_naive, nullable=False)
+
+
 class BotPlanImportRequest(Base):
     """旧计划导入/回滚请求的幂等结果；重放相同载荷返回原结果。"""
 

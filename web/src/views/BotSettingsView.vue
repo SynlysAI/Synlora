@@ -32,9 +32,12 @@
       <div class="settings-layout">
         <aside class="settings-nav" aria-label="设置模块">
           <RouterLink
-            v-for="module in modules"
+            v-for="module in visibleModules"
             :key="module.id"
-            :to="`/bots/${instance.instance_id}/settings/${module.id}`"
+            :to="{
+              path: `/bots/${instance.instance_id}/settings/${module.id}`,
+              query: manageContext ? { manage: '1' } : {}
+            }"
             class="nav-item"
             :class="{ active: activeSection === module.id }"
             :aria-current="activeSection === module.id ? 'page' : undefined"
@@ -52,8 +55,13 @@
             <h2>{{ activeModule.label }}</h2>
             <span>{{ activeModule.description }}</span>
           </header>
+          <BotWorkspaceBindingPanel
+            v-if="activeSection === 'workspace'"
+            :instance="instance"
+            @updated="onUpdated"
+          />
           <BotLifecyclePanel
-            v-if="activeSection === 'lifecycle'"
+            v-else-if="activeSection === 'lifecycle'"
             :instance="instance"
             :can-manage="instance.can_manage === true"
             @updated="onUpdated"
@@ -77,6 +85,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useRoute, useRouter } from 'vue-router'
 import {
+  Building2,
   CalendarClock,
   CircleUserRound,
   ListChecks,
@@ -89,6 +98,7 @@ import {
 import BotAvatar from '@/components/BotAvatar.vue'
 import BotLifecyclePanel from '@/components/bots/BotLifecyclePanel.vue'
 import BotSettingsPanel from '@/components/bots/BotSettingsPanel.vue'
+import BotWorkspaceBindingPanel from '@/components/bots/BotWorkspaceBindingPanel.vue'
 import { botApi } from '@/apis/bot_api'
 import { useBotsStore } from '@/stores/bots'
 import { botIsArchived } from '@/utils/botPresentation'
@@ -107,6 +117,12 @@ const modules = [
     icon: ShieldCheck
   },
   {
+    id: 'workspace',
+    label: '工作区',
+    description: '绑定、谁能问与上下架',
+    icon: Building2
+  },
+  {
     id: 'automation',
     label: '自动化与记忆',
     description: '无人值守和实例记忆',
@@ -121,7 +137,7 @@ const modules = [
   {
     id: 'notifications',
     label: '通知与升级',
-    description: '收件人、渠道与超时升级',
+    description: '收件人、升级与频率',
     icon: MessageSquare
   },
   {
@@ -147,12 +163,30 @@ const instance = ref(null)
 const loading = ref(false)
 const loadError = ref('')
 const instanceId = computed(() => String(route.params.instance_id || ''))
+const manageContext = computed(() => String(route.query.manage || '') === '1')
+const visibleModules = computed(() =>
+  modules.filter((module) => {
+    const current = instance.value
+    if (current?.visibility === 'workspace' && current?.can_manage !== true) {
+      return module.id === 'workspace'
+    }
+    if (module.id === 'workspace') {
+      return current?.visibility === 'workspace'
+    }
+    if (module.id === 'lifecycle') return current?.visibility !== 'workspace'
+    return true
+  })
+)
 const activeSection = computed(() => {
   const value = String(route.params.section || 'profile')
-  return modules.some((module) => module.id === value) ? value : 'profile'
+  return visibleModules.value.some((module) => module.id === value)
+    ? value
+    : visibleModules.value[0]?.id || 'profile'
 })
 const activeModule = computed(
-  () => modules.find((module) => module.id === activeSection.value) || modules[0]
+  () =>
+    visibleModules.value.find((module) => module.id === activeSection.value) ||
+    visibleModules.value[0]
 )
 const botName = computed(() => instance.value?.display?.name || instance.value?.bot_slug || 'Bot')
 
@@ -164,7 +198,7 @@ const refresh = async () => {
   loading.value = true
   loadError.value = ''
   try {
-    instance.value = await botApi.getInstance(instanceId.value)
+    instance.value = await botApi.getInstance(instanceId.value, { manage: manageContext.value })
   } catch (failure) {
     loadError.value =
       failure?.response?.data?.detail?.message || failure?.message || '无法读取 Bot 设置'

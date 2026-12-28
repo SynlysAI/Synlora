@@ -116,10 +116,7 @@
                 {{ formatBotTimestamp(instance.archived_at) || '较早时间' }}
               </small>
             </span>
-            <RouterLink
-              :to="`/bots/${instance.instance_id}/settings/lifecycle`"
-              class="btn"
-            >
+            <RouterLink :to="`/bots/${instance.instance_id}/settings/lifecycle`" class="btn">
               查看
             </RouterLink>
             <button
@@ -187,15 +184,15 @@
           </dd>
         </dl>
       </section>
-        <section>
-          <h3>模板规则</h3>
-          <dl class="kv">
-            <template v-for="item in botTemplatePolicy(detailTemplate)" :key="item.label">
-              <dt>{{ item.label }}</dt>
-              <dd>{{ item.value }}</dd>
-            </template>
-          </dl>
-        </section>
+      <section>
+        <h3>模板规则</h3>
+        <dl class="kv">
+          <template v-for="item in botTemplatePolicy(detailTemplate)" :key="item.label">
+            <dt>{{ item.label }}</dt>
+            <dd>{{ item.value }}</dd>
+          </template>
+        </dl>
+      </section>
       <p class="drawer-note">
         <Lock :size="13" aria-hidden="true" />
         详情不展示提示词与工具参数全文。
@@ -233,9 +230,11 @@
       v-if="enableState"
       :open="true"
       :title="
-        enableState.visibility === 'team'
-          ? `启用「${enableState.template.name}」作为团队实例`
-          : `启用「${enableState.template.name}」作为个人实例`
+        enableState.visibility === 'workspace'
+          ? `上架「${enableState.template.name}」到工作区`
+          : enableState.visibility === 'team'
+            ? `启用「${enableState.template.name}」作为团队实例`
+            : `启用「${enableState.template.name}」作为个人实例`
       "
       :footer="null"
       :width="560"
@@ -261,13 +260,114 @@
             >
               团队
             </button>
+            <button
+              type="button"
+              :class="{ 'is-on': enableState.visibility === 'workspace' }"
+              :aria-pressed="enableState.visibility === 'workspace'"
+              :disabled="
+                workspaceOptionsLoading ||
+                !workspaceOptionsChecked ||
+                (!manageableWorkspaces.length && !workspaceOptionsError)
+              "
+              @click="selectEnableVisibility('workspace')"
+            >
+              工作区
+            </button>
           </div>
-          <p class="muted small">工作区实例请由管理员在 Plane「工作区设置 › Bot」上架。</p>
+          <p class="muted small">
+            上架到工作区会创建独立实例，不改写个人或团队实例；只有实时工作区管理员可以操作。
+          </p>
           <p v-if="planeAccountLinked" class="muted small">
             个人/团队实例会接入你已绑定的 Plane 工作区，并出现在 Plane 助手里。
           </p>
+          <p
+            v-if="
+              workspaceOptionsChecked &&
+              !workspaceOptionsLoading &&
+              !workspaceOptionsError &&
+              !manageableWorkspaces.length
+            "
+            class="muted small"
+          >
+            当前账号没有可管理的 Plane 工作区；需要先成为工作区管理员并完成账号关联。
+          </p>
           <p class="muted small">{{ enableBoundary }}</p>
         </div>
+
+        <template v-if="enableState.visibility === 'workspace'">
+          <p v-if="workspaceOptionsLoading" class="muted small" role="status">
+            正在读取可管理的工作区…
+          </p>
+          <p v-else-if="workspaceOptionsError" class="notice notice--error" role="alert">
+            {{ workspaceOptionsError }}
+            <button type="button" class="text-btn" @click="loadWorkspaceOptions(true)">重试</button>
+          </p>
+          <p v-else-if="!manageableWorkspaces.length" class="notice notice--warning" role="status">
+            当前账号没有可管理的 Plane 工作区；需要先成为工作区管理员并完成账号关联。
+          </p>
+          <template v-else>
+            <div class="field">
+              <span class="field-label">工作区</span>
+              <select
+                v-model="enableState.workspaceId"
+                class="select"
+                @change="loadWorkspaceMembers"
+              >
+                <option
+                  v-for="workspace in manageableWorkspaces"
+                  :key="workspace.workspace_id"
+                  :value="workspace.workspace_id"
+                >
+                  {{ workspace.workspace_name || workspace.workspace_slug }}
+                </option>
+              </select>
+            </div>
+            <div class="field">
+              <span class="field-label">谁能问</span>
+              <div class="seg" role="group" aria-label="工作区提问范围">
+                <button
+                  type="button"
+                  :class="{ 'is-on': enableState.workspaceScope === 'members' }"
+                  :aria-pressed="enableState.workspaceScope === 'members'"
+                  @click="enableState.workspaceScope = 'members'"
+                >
+                  全部可提问成员
+                </button>
+                <button
+                  type="button"
+                  :class="{ 'is-on': enableState.workspaceScope === 'users' }"
+                  :aria-pressed="enableState.workspaceScope === 'users'"
+                  @click="enableState.workspaceScope = 'users'"
+                >
+                  指定成员
+                </button>
+              </div>
+            </div>
+            <template v-if="enableState.workspaceScope === 'users'">
+              <p v-if="enableState.workspaceLoading" class="muted small" role="status">
+                正在读取工作区成员…
+              </p>
+              <p v-else-if="enableState.workspaceError" class="notice notice--error" role="alert">
+                {{ enableState.workspaceError }}
+                <button type="button" class="text-btn" @click="loadWorkspaceMembers">重试</button>
+              </p>
+              <template v-else>
+                <input v-model="enableState.memberQuery" type="search" placeholder="搜索成员" />
+                <div class="option-grid option-grid--members workspace-members">
+                  <label v-for="member in filteredMembers" :key="member.id" class="option">
+                    <input
+                      v-model="enableState.workspaceUserIds"
+                      type="checkbox"
+                      :value="member.id"
+                    />
+                    <span>{{ member.display_name || member.email || member.username }}</span>
+                  </label>
+                </div>
+                <p v-if="!filteredMembers.length" class="muted small">没有匹配的有效成员。</p>
+              </template>
+            </template>
+          </template>
+        </template>
 
         <template v-if="enableState.visibility === 'team'">
           <p v-if="teamOptionsLoading" class="muted small" role="status">正在加载团队候选项…</p>
@@ -318,7 +418,7 @@
             @click="confirmEnable"
           >
             <Loader2 v-if="enableState.saving" :size="14" class="spinning" />
-            确认启用
+            {{ enableState.visibility === 'workspace' ? '确认上架' : '确认启用' }}
           </button>
         </div>
       </div>
@@ -358,6 +458,11 @@ const enableState = ref(null)
 const teamOptions = reactive({ departments: [], users: [] })
 const teamOptionsLoading = ref(false)
 const teamOptionsError = ref('')
+const manageableWorkspaces = ref([])
+const workspaceOptionsLoading = ref(false)
+const workspaceOptionsChecked = ref(false)
+const workspaceOptionsError = ref('')
+const workspaceMembers = ref([])
 
 const filteredTemplates = computed(() => {
   const needle = keyword.value.trim().toLowerCase()
@@ -381,12 +486,24 @@ const filteredMembers = computed(() => {
   const needle = String(enableState.value?.memberQuery || '')
     .trim()
     .toLowerCase()
-  if (!needle) return teamOptions.users
-  return teamOptions.users.filter((member) => String(member.name).toLowerCase().includes(needle))
+  const members =
+    enableState.value?.visibility === 'workspace' ? workspaceMembers.value : teamOptions.users
+  if (!needle) return members
+  return members.filter((member) =>
+    `${member.name || ''} ${member.display_name || ''} ${member.email || ''} ${member.uid || ''}`
+      .toLowerCase()
+      .includes(needle)
+  )
 })
 
 const enableStateValid = computed(() => {
   if (!enableState.value) return false
+  if (enableState.value.visibility === 'workspace') {
+    if (!enableState.value.workspaceId) return false
+    if (enableState.value.workspaceScope === 'users')
+      return enableState.value.workspaceUserIds.length > 0
+    return true
+  }
   if (enableState.value.visibility !== 'team') return true
   return enableState.value.departmentIds.length > 0 || enableState.value.userUids.length > 0
 })
@@ -496,10 +613,7 @@ const reactivateArchived = async (instance) => {
   reactivatingId.value = instance.instance_id
   notice.value = null
   try {
-    const restored = await botApi.reactivateInstance(
-      instance.instance_id,
-      instance.revision
-    )
+    const restored = await botApi.reactivateInstance(instance.instance_id, instance.revision)
     await botsStore.loadInstances({ force: true }).catch(() => undefined)
     archivedInstances.value = archivedInstances.value.filter(
       (entry) => entry.instance_id !== instance.instance_id
@@ -537,6 +651,69 @@ const loadTeamOptions = async (force = false) => {
   }
 }
 
+const selectDefaultWorkspace = () => {
+  const state = enableState.value
+  if (
+    !state ||
+    state.visibility !== 'workspace' ||
+    state.workspaceId ||
+    !manageableWorkspaces.value.length
+  )
+    return false
+  state.workspaceId = manageableWorkspaces.value[0].workspace_id
+  return true
+}
+
+const loadWorkspaceOptions = async (force = false) => {
+  if (!force && workspaceOptionsChecked.value) return selectDefaultWorkspace()
+  workspaceOptionsLoading.value = true
+  workspaceOptionsError.value = ''
+  try {
+    const response = await botApi.listManageableWorkspaces()
+    manageableWorkspaces.value = Array.isArray(response?.workspaces) ? response.workspaces : []
+    return selectDefaultWorkspace()
+  } catch (error) {
+    manageableWorkspaces.value = []
+    workspaceOptionsError.value =
+      error?.response?.data?.detail?.message ||
+      error?.response?.data?.message ||
+      error?.message ||
+      '可管理工作区加载失败'
+    return false
+  } finally {
+    workspaceOptionsLoading.value = false
+    workspaceOptionsChecked.value = true
+  }
+}
+
+const loadWorkspaceMembers = async () => {
+  const state = enableState.value
+  if (!state?.workspaceId) {
+    workspaceMembers.value = []
+    return
+  }
+  state.workspaceLoading = true
+  state.workspaceError = ''
+  try {
+    const view = await botApi.getWorkspaceManagement(state.workspaceId)
+    workspaceMembers.value = Array.isArray(view?.members) ? view.members : []
+  } catch (error) {
+    workspaceMembers.value = []
+    state.workspaceError =
+      error?.response?.data?.detail?.message ||
+      error?.response?.data?.message ||
+      error?.message ||
+      '工作区成员加载失败'
+  } finally {
+    state.workspaceLoading = false
+  }
+}
+
+const selectEnableVisibility = (visibility) => {
+  if (!enableState.value) return
+  enableState.value.visibility = visibility
+}
+
 const openEnable = async (template, visibility) => {
   detailTemplate.value = null
   notice.value = null
@@ -547,10 +724,20 @@ const openEnable = async (template, visibility) => {
     userUids: [],
     memberQuery: '',
     memoryEnabled: Boolean(template.bot?.memory?.enabled),
+    workspaceId: '',
+    workspaceScope: 'members',
+    workspaceUserIds: [],
+    workspaceLoading: false,
+    workspaceError: '',
+    requestId: '',
     saving: false,
     error: ''
   }
   if (visibility === 'team') await loadTeamOptions()
+  if (visibility === 'workspace') {
+    await loadWorkspaceOptions()
+    if (enableState.value?.workspaceId) await loadWorkspaceMembers()
+  }
 }
 
 const closeEnable = () => {
@@ -563,34 +750,77 @@ const confirmEnable = async () => {
   state.saving = true
   state.error = ''
   try {
-    const payload = {
-      bot_slug: state.template.slug,
-      visibility: state.visibility,
-      memory_enabled: state.memoryEnabled
-    }
-    if (state.visibility === 'team') {
-      payload.team = {
-        department_ids: state.departmentIds,
-        user_uids: state.userUids
+    let instance
+    if (state.visibility === 'workspace') {
+      if (!state.requestId) {
+        state.requestId = `bot-publish-${globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(16).slice(2)}`}`
       }
+      const result = await botApi.publishWorkspaceBot(state.workspaceId, {
+        request_id: state.requestId,
+        expected_revision: 0,
+        bot_slug: state.template.slug,
+        ask_scope: state.workspaceScope,
+        ask_user_ids: state.workspaceScope === 'users' ? [...state.workspaceUserIds] : [],
+        memory_enabled: state.memoryEnabled
+      })
+      instance = result?.instance
+    } else {
+      const payload = {
+        bot_slug: state.template.slug,
+        visibility: state.visibility,
+        memory_enabled: state.memoryEnabled
+      }
+      if (state.visibility === 'team') {
+        payload.team = {
+          department_ids: state.departmentIds,
+          user_uids: state.userUids
+        }
+      }
+      instance = await botApi.createInstance(payload)
     }
-    const instance = await botApi.createInstance(payload)
     await botsStore.loadInstances({ force: true }).catch(() => undefined)
     enableState.value = null
-    if (instance?.instance_id) await router.push(`/bots/${instance.instance_id}`)
+    if (instance?.instance_id) {
+      const suffix = state.visibility === 'workspace' ? '/settings/workspace?manage=1' : ''
+      await router.push(`/bots/${instance.instance_id}${suffix}`)
+    }
   } catch (error) {
-    state.error = error?.response?.data?.detail?.message || error?.message || '启用失败，请稍后重试'
+    const code = error?.response?.data?.code || error?.response?.data?.error_code || ''
+    if (code === 'bot_binding_revision_conflict') {
+      state.requestId = ''
+      state.error = '内容已变化，请核对工作区状态后重新确认。'
+      await loadWorkspaceOptions(true)
+      if (state.workspaceId) await loadWorkspaceMembers()
+    } else {
+      state.error =
+        error?.response?.data?.detail?.message || error?.message || '启用失败，请稍后重试'
+    }
   } finally {
     state.saving = false
   }
 }
 
-onMounted(load)
+onMounted(() => {
+  void load()
+  void loadWorkspaceOptions()
+})
 
 watch(
   () => enableState.value?.visibility,
   (visibility) => {
     if (visibility === 'team') void loadTeamOptions()
+    if (visibility === 'workspace') {
+      void loadWorkspaceOptions().then((selected) => {
+        if (
+          selected &&
+          enableState.value?.workspaceId &&
+          !workspaceMembers.value.length &&
+          !enableState.value.workspaceLoading
+        ) {
+          void loadWorkspaceMembers()
+        }
+      })
+    }
   }
 )
 </script>

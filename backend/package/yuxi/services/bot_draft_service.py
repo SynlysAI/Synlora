@@ -168,6 +168,11 @@ def build_declaration(
     elif "memory" not in declaration:
         declaration["memory"] = {"enabled": False}
     if isinstance(payload.get("notification_defaults"), dict):
+        if "channels" in payload["notification_defaults"]:
+            raise BotError(
+                "bot_manifest_invalid",
+                "notification_defaults.channels 已迁移到 Plane 工作区通知设置",
+            )
         declaration["notification_defaults"] = payload["notification_defaults"]
 
     try:

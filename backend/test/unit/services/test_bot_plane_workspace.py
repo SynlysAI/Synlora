@@ -57,6 +57,8 @@ def _instance(
                 "requires_tools": ["research.read"],
             }
         },
+        manifest_revision="",
+        notification_config={},
         plane_workspace_id=plane_workspace_id,
         plane_workspace_key=plane_workspace_id,
         plane_workspace_slug="public" if plane_workspace_id else "",
@@ -216,6 +218,27 @@ async def test_attach_workspace_preserves_paused_status(plane_links, plane_works
     )
     assert updated.status == "PAUSED"
     assert updated.pending_binding_since is None
+
+
+def test_bind_payload_workspace_only_syncs_metadata():
+    """工作区绑定的快照同步不携带状态与提问范围等受保护字段。"""
+    instance = _instance(plane_workspace_id=str(uuid.uuid4()), status="PAUSED")
+    instance.visibility = "workspace"
+    instance.manifest_revision = "rev-1"
+    instance.notification_config = {"limits": {"daily_cap": 3}}
+    payload = bot_service.bind_payload(instance)
+    assert payload["visibility"] == "workspace"
+    assert payload["manifest_revision"] == "rev-1"
+    assert payload["notification"] == {"limits": {"daily_cap": 3}}
+    assert "status" not in payload
+    assert "ask_scope" not in payload
+    assert "ask_user_ids" not in payload
+
+    personal = _instance(plane_workspace_id=str(uuid.uuid4()), status="PAUSED")
+    personal_payload = bot_service.bind_payload(personal)
+    assert personal_payload["status"] == "PAUSED"
+    assert personal_payload["ask_scope"] == "members"
+    assert personal_payload["ask_user_ids"] == []
 
 
 async def test_attach_workspace_requires_existing_plane_link(plane_links, plane_workspace):

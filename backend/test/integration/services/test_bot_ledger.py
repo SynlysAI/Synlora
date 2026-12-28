@@ -23,6 +23,7 @@ from yuxi.services import (
     bot_run_service,
     bot_scheduler,
     bot_service,
+    bot_workspace_service,
     conversation_service,
 )
 from yuxi.services.bot_errors import BotError
@@ -32,6 +33,7 @@ from yuxi.storage.postgres.models_business import (
     BotInstance,
     BotItem,
     BotOutboxCall,
+    BotWorkspaceOperation,
     Conversation,
     ConversationStats,
     Message,
@@ -189,6 +191,47 @@ def _attach_test_workspace(instance):
     return instance
 
 
+def _management_view(
+    workspace_id: str,
+    instance_id: str,
+    *,
+    status: str = "ACTIVE",
+    revision: int = 2,
+    can_manage: bool = False,
+    owner_id: str = "",
+) -> dict:
+    """构造测试用最小 Plane 工作区管理视图。"""
+    binding = {
+        "instance_id": str(instance_id),
+        "status": status,
+        "revision": revision,
+        "ask_scope": "members",
+        "ask_user_ids": [],
+        "owner_id": owner_id or "plane-owner",
+    }
+    return {
+        "workspace": {
+            "workspace_id": str(workspace_id),
+            "workspace_slug": "lab",
+            "workspace_name": "Lab",
+            "feature_enabled": True,
+        },
+        "can_manage": can_manage,
+        "members": [],
+        "bindings": [binding],
+        "bots": [
+            {
+                "instance_id": str(instance_id),
+                "binding": binding,
+                "operation": None,
+                "allowed_actions": [],
+                "effective_status": "active" if status == "ACTIVE" else status.lower(),
+                "effective": status == "ACTIVE",
+            }
+        ],
+    }
+
+
 async def _events(db, item_id: str) -> list[str]:
     rows = await BotRepository(db).list_item_events(item_id)
     return [row.type for row in rows]
@@ -235,62 +278,120 @@ async def test_instance_creation_is_idempotent_and_scoped(env):
 
 @pytest.mark.asyncio
 async def test_workspace_reenable_rebinds_existing_instance(env, monkeypatch):
-    """工作区下架暂停实例；再次上架复用原实例并应用新的谁能问与记忆设置。"""
-    bind_calls: list[tuple[str, str, list[str], bool]] = []
-
-    async def fake_bind(db, *, instance):
-        bind_calls.append(
-            (
-                instance.status,
-                instance.plane_ask_scope,
-                list(instance.plane_ask_user_ids or []),
-                bool(instance.memory_enabled),
-            )
-        )
-        instance.status = "ACTIVE"
-        return True
-
-    monkeypatch.setattr(bot_service, "bind_instance_now", fake_bind)
+    """已下架实例重新上架时复用原实例和绑定，并应用新的提问范围。"""
     workspace_id = str(uuid.uuid4())
-    first_payload = {
-        "bot_slug": env.slug,
-        "visibility": "workspace",
-        "plane_workspace": {"workspace_id": workspace_id, "workspace_slug": "lab"},
-    }
+    plane_member_id = str(uuid.uuid4())
+    binding_state: dict[str, object] = {"binding": None}
+
+    async def fake_management(_db, *, user, workspace_id, instance_id=None):
+        del user, instance_id
+        binding = binding_state["binding"]
+        return {
+            "workspace": {
+                "workspace_id": workspace_id,
+                "workspace_slug": "lab",
+                "workspace_name": "Lab",
+                "feature_enabled": True,
+            },
+            "can_manage": True,
+            "members": [{"id": plane_member_id, "display_name": "Owner"}],
+            "bindings": [binding] if binding else [],
+        }
+
+    async def fake_command(_db, *, user, workspace_id, payload):
+        del user, workspace_id
+        action = str(payload["action"])
+        expected = int(payload["expected_revision"])
+        binding = binding_state["binding"]
+        if action == "publish":
+            if binding is None:
+                assert expected == 0
+                binding_state["binding"] = {
+                    "instance_id": str(payload["instance_id"]),
+                    "status": "PENDING",
+                    "revision": 1,
+                    "ask_scope": payload["ask_scope"],
+                    "ask_user_ids": list(payload.get("ask_user_ids") or []),
+                    "owner_id": payload["owner_user_id"],
+                }
+            else:
+                assert binding["status"] == "REVOKED" and expected == binding["revision"]
+                binding["status"] = "PENDING"
+                binding["revision"] += 1
+                binding["ask_scope"] = payload["ask_scope"]
+                binding["ask_user_ids"] = list(payload.get("ask_user_ids") or [])
+        elif action == "activate":
+            assert binding["status"] == "PENDING" and expected == binding["revision"]
+            binding["status"] = "ACTIVE"
+            binding["revision"] += 1
+        elif action == "unpublish_begin":
+            assert binding["status"] == "ACTIVE" and expected == binding["revision"]
+            binding["status"] = "REVOKING"
+            binding["revision"] += 1
+        elif action == "unpublish_finish":
+            assert binding["status"] == "REVOKING" and expected == binding["revision"]
+            binding["status"] = "REVOKED"
+            binding["revision"] += 1
+        else:
+            raise AssertionError(action)
+        return {"binding": binding_state["binding"]}
+
+    async def noop(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(bot_workspace_service.plane_bot_client, "workspace_management", fake_management)
+    monkeypatch.setattr(bot_workspace_service.plane_bot_client, "execute_workspace_command", fake_command)
+    monkeypatch.setattr(bot_workspace_service.bot_service, "sync_instance_subscriptions", noop)
+
     async with env.factory() as db:
         user = await _user(db, env)
         await _link_plane_workspace(db, user, workspace_id)
-        first = await bot_service.create_instance(
-            db,
-            user=user,
-            payload={**first_payload, "request_id": f"workspace-first-{uuid.uuid4().hex[:12]}"},
-        )
-        first.status = "PAUSED"
-        await db.commit()
-        bind_calls.clear()
-        allowed_user = str(uuid.uuid4())
-        bridged = await bot_service.create_instance(
-            db,
-            user=user,
-            payload={
-                **first_payload,
-                "plane_workspace": {
-                    "workspace_id": workspace_id,
-                    "workspace_slug": "lab",
-                    "ask_scope": "users",
-                    "ask_user_ids": [allowed_user],
+        try:
+            published = await bot_workspace_service.publish_workspace_bot(
+                db,
+                user=user,
+                workspace_id=workspace_id,
+                payload={
+                    "request_id": f"workspace-first-{uuid.uuid4().hex[:12]}",
+                    "expected_revision": 0,
+                    "bot_slug": env.slug,
+                    "ask_scope": "members",
+                    "ask_user_ids": [],
                 },
-                "memory_enabled": False,
-                "request_id": f"workspace-again-{uuid.uuid4().hex[:12]}",
-            },
-        )
-        assert str(bridged.id) == str(first.id)
-        assert bridged.plane_workspace_id == workspace_id
-        assert bridged.plane_ask_scope == "users"
-        assert bridged.plane_ask_user_ids == [allowed_user]
-        assert bridged.memory_enabled is False
-        assert bridged.status == "ACTIVE"
-        assert bind_calls == [("PENDING_BINDING", "users", [allowed_user], False)]
+            )
+            instance_id = str(published["instance"]["instance_id"])
+            await bot_workspace_service.unpublish_workspace_bot(
+                db,
+                user=user,
+                instance_id=instance_id,
+                payload={
+                    "request_id": f"workspace-off-{uuid.uuid4().hex[:12]}",
+                    "expected_revision": 2,
+                },
+            )
+            republished = await bot_workspace_service.publish_workspace_bot(
+                db,
+                user=user,
+                workspace_id=workspace_id,
+                payload={
+                    "request_id": f"workspace-again-{uuid.uuid4().hex[:12]}",
+                    "expected_revision": 4,
+                    "instance_id": instance_id,
+                    "bot_slug": env.slug,
+                    "ask_scope": "users",
+                    "ask_user_ids": [plane_member_id],
+                },
+            )
+            assert republished["instance"]["instance_id"] == instance_id
+            assert republished["binding"]["ask_scope"] == "users"
+            assert republished["binding"]["ask_user_ids"] == [plane_member_id]
+            assert republished["instance"]["status"] == "ACTIVE"
+            rows = await BotRepository(db).list_instances_for_workspace(workspace_id)
+            assert [str(row.id) for row in rows] == [instance_id]
+        finally:
+            await db.execute(delete(BotWorkspaceOperation).where(BotWorkspaceOperation.workspace_id == workspace_id))
+            await db.execute(delete(BotInstance).where(BotInstance.plane_workspace_id == workspace_id))
+            await db.commit()
 
 
 @pytest.mark.asyncio
@@ -328,13 +429,29 @@ async def test_successive_notification_deltas_merge_overrides(env):
 
 
 @pytest.mark.asyncio
-async def test_visible_instances_include_linked_workspaces_and_isolate_dock_scope(env):
+async def test_visible_instances_include_linked_workspaces_and_isolate_dock_scope(env, monkeypatch):
     async with env.factory() as db:
         user = await _user(db, env)
         personal = await _create_instance(db, env)
         workspace_one_id = str(uuid.uuid4())
         workspace_two_id = str(uuid.uuid4())
         workspace_owned_id = str(uuid.uuid4())
+
+        async def fake_authorize_ask(_db, *, user, workspace_id, instance_ids):
+            if str(user.uid) == env.uid and str(workspace_id) == workspace_one_id:
+                return {
+                    "allowed": [
+                        {"instance_id": str(item), "visibility": "workspace", "ask_scope": "members"}
+                        for item in instance_ids
+                    ],
+                    "denied": [],
+                }
+            return {
+                "allowed": [],
+                "denied": [{"instance_id": str(item), "reason": "not_member"} for item in instance_ids],
+            }
+
+        monkeypatch.setattr(bot_service.plane_bot_client, "authorize_ask", fake_authorize_ask)
         for linked_workspace in (workspace_one_id, workspace_two_id, workspace_owned_id):
             await _link_plane_workspace(db, user, linked_workspace)
         workspace_one = await bot_service.create_instance(
@@ -376,6 +493,9 @@ async def test_visible_instances_include_linked_workspaces_and_isolate_dock_scop
         db.add(other_user)
         await db.flush()
         workspace_two.owner_uid = other_user.uid
+        for workspace in (workspace_one, workspace_two, owned_without_link):
+            workspace.status = "ACTIVE"
+            workspace.pending_binding_since = None
         db.add(
             PlaneAccountLink(
                 account_link_id=f"link-{uuid.uuid4().hex}",
@@ -391,7 +511,7 @@ async def test_visible_instances_include_linked_workspaces_and_isolate_dock_scop
         native_ids = {item["instance_id"] for item in native}
         assert str(personal.id) in native_ids
         assert str(workspace_one.id) in native_ids
-        assert str(owned_without_link.id) in native_ids
+        assert str(owned_without_link.id) not in native_ids
         assert str(workspace_two.id) not in native_ids
 
         dock, _ = await bot_service.list_visible_instances(
@@ -1152,7 +1272,15 @@ async def test_memory_is_instance_scoped_and_owner_only(env):
 
 
 @pytest.mark.asyncio
-async def test_workspace_instance_events_dedup_and_subscriptions(env):
+async def test_workspace_instance_events_dedup_and_subscriptions(env, monkeypatch):
+    async def fake_admin(*args, **kwargs):
+        return True
+
+    async def unavailable_management(*args, **kwargs):
+        raise BotError("plane_unavailable", "Plane 不可达")
+
+    monkeypatch.setattr(bot_service, "_is_live_workspace_admin", fake_admin)
+    monkeypatch.setattr(bot_service.plane_bot_client, "workspace_management", unavailable_management)
     async with env.factory() as db:
         user = await _user(db, env)
         chain_one = "11111111-1111-1111-1111-111111111111"
@@ -1763,7 +1891,6 @@ async def test_bind_outbox_success_syncs_instance_subscriptions(env, monkeypatch
     async with env.factory() as db:
         instance = await _create_instance(db, env)
         workspace_id = str(uuid.uuid4())
-        instance.visibility = "workspace"
         instance.plane_workspace_id = workspace_id
         instance.plane_workspace_key = workspace_id
         instance.plane_workspace_slug = "public"
@@ -1791,6 +1918,44 @@ async def test_bind_outbox_success_syncs_instance_subscriptions(env, monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_workspace_bind_outbox_does_not_activate_pending_instance(env, monkeypatch):
+    """工作区元数据同步不能替代两阶段上架命令，也不能提前把实例置为 ACTIVE。"""
+    from yuxi.services import plane_bot_client
+
+    uploaded: list[dict] = []
+
+    async def bind_success(*args, **kwargs):
+        uploaded.append(kwargs["payload"])
+
+    monkeypatch.setattr(plane_bot_client, "bind_instance", bind_success)
+    async with env.factory() as db:
+        instance = await _create_instance(db, env)
+        instance.visibility = "workspace"
+        workspace_id = str(uuid.uuid4())
+        instance.plane_workspace_id = workspace_id
+        instance.plane_workspace_key = workspace_id
+        instance.status = "PENDING_BINDING"
+        instance.pending_binding_since = utc_now_naive()
+        await db.commit()
+        await BotRepository(db).enqueue_call(
+            call_id=f"bind:{instance.id}",
+            kind="bind",
+            payload={"uid": str(instance.owner_uid), "workspace_id": workspace_id, "instance_id": str(instance.id)},
+            next_attempt_at=utc_now_naive() - timedelta(seconds=1),
+        )
+        await db.commit()
+
+        summary = await bot_scheduler.process_outbox_calls(limit=5)
+        assert summary["succeeded"] == 1
+        await db.refresh(instance)
+        assert instance.status == "PENDING_BINDING"
+        assert uploaded
+        assert "status" not in uploaded[-1]
+        assert "ask_scope" not in uploaded[-1]
+        assert "ask_user_ids" not in uploaded[-1]
+
+
+@pytest.mark.asyncio
 async def test_revoke_retry_exhaustion_preserves_local_state(env, monkeypatch):
     """撤绑重试耗尽后保留本地目标状态，不把临时故障伪装成绑定已撤销。"""
     from yuxi.services import plane_bot_client
@@ -1798,30 +1963,32 @@ async def test_revoke_retry_exhaustion_preserves_local_state(env, monkeypatch):
     async def unavailable(*args, **kwargs):
         raise BotError("plane_unavailable", "Plane 不可达")
 
+    async def noop_sync(*args, **kwargs):
+        return None
+
     monkeypatch.setattr(plane_bot_client, "bind_instance", unavailable)
+    monkeypatch.setattr(bot_service, "sync_instance_subscriptions", noop_sync)
     async with env.factory() as db:
         user = await _user(db, env)
         instance = await _create_instance(db, env)
         workspace_id = str(uuid.uuid4())
-        instance.visibility = "workspace"
         instance.plane_workspace_id = workspace_id
         instance.plane_workspace_key = workspace_id
         instance.plane_workspace_slug = "lab"
         instance.plane_ask_scope = "members"
-        instance.status = "ACTIVE"
         await db.commit()
 
-        updated = await bot_service.update_instance(
+        updated = await bot_service.archive_instance(
             db,
             user=user,
             instance=instance,
             payload={
-                "request_id": f"leave-{uuid.uuid4().hex[:12]}",
+                "request_id": f"archive-{uuid.uuid4().hex[:12]}",
                 "revision": instance.revision,
-                "visibility": "personal",
             },
         )
-        assert updated.plane_workspace_id is None
+        assert updated.archived_at is not None
+        assert updated.status == "PAUSED"
         call_id = f"revoke:{instance.id}:{workspace_id}"
         queued = await db.scalar(select(BotOutboxCall).where(BotOutboxCall.id == call_id))
         assert queued is not None
@@ -1835,7 +2002,8 @@ async def test_revoke_retry_exhaustion_preserves_local_state(env, monkeypatch):
                 break
 
         await db.refresh(instance)
-        assert instance.status == "ACTIVE"
+        assert instance.archived_at is not None
+        assert instance.status == "PAUSED"
         assert instance.binding_error == "binding_failed"
         assert instance.invalid_reason == ""
         assert queued is None
@@ -2647,7 +2815,7 @@ async def test_automation_update_requires_enabled_feature_toggle(env):
 
 @pytest.mark.asyncio
 async def test_revoke_retry_uses_owner_identity_and_ignores_stale_workspace(env, monkeypatch):
-    """管理员操作下撤绑仍以 owner 身份入队；旧工作区撤绑耗尽不误标新绑定实例。"""
+    """撤绑以 owner 身份入队；旧工作区撤绑耗尽不误标新绑定实例。"""
     from yuxi.services import plane_bot_client
 
     captured: list[str] = []
@@ -2655,69 +2823,75 @@ async def test_revoke_retry_uses_owner_identity_and_ignores_stale_workspace(env,
     async def capture_bind(_db, *, user, workspace_id, payload):
         captured.append(str(user.uid))
 
+    async def noop_sync(*args, **kwargs):
+        return None
+
     monkeypatch.setattr(plane_bot_client, "bind_instance", capture_bind)
+    monkeypatch.setattr(bot_service, "sync_instance_subscriptions", noop_sync)
     async with env.factory() as db:
         owner = await _user(db, env)
-        admin = User(
-            username=f"{env.uid}-admin",
-            uid=f"{env.uid}-admin",
-            password_hash="test",
-            role="admin",
-        )
-        db.add(admin)
-        await db.commit()
         workspace_one = str(uuid.uuid4())
         workspace_two = str(uuid.uuid4())
-        admin.plane_admin_workspace_id = workspace_one
         await _link_plane_workspace(db, owner, workspace_one)
-        try:
-            instance = await bot_service.create_instance(
-                db,
-                user=owner,
-                payload={
-                    "request_id": f"revoke-owner-{uuid.uuid4().hex[:16]}",
-                    "bot_slug": env.slug,
-                    "visibility": "workspace",
-                    "plane_workspace": {"workspace_id": workspace_one, "workspace_slug": "one"},
-                },
-            )
-            captured.clear()
-            await bot_service.update_instance(
-                db,
-                user=admin,
-                instance=instance,
-                payload={
-                    "request_id": f"revoke-admin-{uuid.uuid4().hex[:12]}",
-                    "revision": instance.revision,
-                    "visibility": "personal",
-                },
-            )
-            assert captured == [env.uid]
+        instance = await _create_instance(db, env)
+        instance.plane_workspace_id = workspace_one
+        instance.plane_workspace_key = workspace_one
+        instance.plane_workspace_slug = "one"
+        await db.commit()
+        captured.clear()
+        await bot_service.archive_instance(
+            db,
+            user=owner,
+            instance=instance,
+            payload={
+                "request_id": f"revoke-owner-{uuid.uuid4().hex[:12]}",
+                "revision": instance.revision,
+            },
+        )
+        assert captured == [env.uid]
 
-            instance.visibility = "workspace"
-            instance.plane_workspace_id = workspace_two
-            instance.plane_workspace_key = workspace_two
-            instance.status = "ACTIVE"
-            await db.commit()
-            stale_call = SimpleNamespace(
-                kind="revoke_binding",
-                payload={"instance_id": str(instance.id), "workspace_id": workspace_one},
-            )
-            await bot_scheduler._fail_call(db, stale_call)
-            await db.refresh(instance)
-            assert instance.status == "ACTIVE"
-            assert instance.plane_workspace_id == workspace_two
-        finally:
-            await db.execute(delete(BotOutboxCall))
-            await db.execute(delete(User).where(User.uid == admin.uid))
-            await db.commit()
+        instance.archived_at = None
+        instance.plane_workspace_id = workspace_two
+        instance.plane_workspace_key = workspace_two
+        instance.status = "ACTIVE"
+        instance.binding_error = ""
+        await db.commit()
+        stale_call = SimpleNamespace(
+            kind="revoke_binding",
+            payload={"instance_id": str(instance.id), "workspace_id": workspace_one},
+        )
+        await bot_scheduler._fail_call(db, stale_call)
+        await db.refresh(instance)
+        assert instance.status == "ACTIVE"
+        assert instance.binding_error == ""
+        await db.execute(delete(BotOutboxCall))
+        await db.commit()
 
 
 @pytest.mark.asyncio
-async def test_plane_workspace_admin_can_manage_non_owned_instance(env):
+async def test_plane_workspace_admin_can_manage_non_owned_instance(env, monkeypatch):
     """同工作区的 Plane 管理员可管理他人实例；其它工作区管理员仍被拒绝。"""
     workspace_id = str(uuid.uuid4())
+    expected_workspace_id = workspace_id
     other_workspace = str(uuid.uuid4())
+    admin_is_live = True
+    instance_ref: dict[str, BotInstance] = {}
+
+    async def fake_management(_db, *, user, workspace_id, instance_id=None):
+        del instance_id
+        if not admin_is_live or str(workspace_id) != expected_workspace_id:
+            raise BotError("bot_forbidden", "只有实时工作区管理员可以管理", status_code=403)
+        return _management_view(
+            expected_workspace_id,
+            str(instance_ref["instance"].id),
+            can_manage=True,
+        )
+
+    async def noop_bind(*args, **kwargs):
+        return True
+
+    monkeypatch.setattr(bot_service.plane_bot_client, "workspace_management", fake_management)
+    monkeypatch.setattr(bot_service, "bind_instance_now", noop_bind)
     async with env.factory() as db:
         owner = await _user(db, env)
         await _link_plane_workspace(db, owner, workspace_id)
@@ -2740,6 +2914,8 @@ async def test_plane_workspace_admin_can_manage_non_owned_instance(env):
                     "plane_workspace": {"workspace_id": workspace_id, "workspace_slug": "lab"},
                 },
             )
+            instance_ref["instance"] = instance
+            instance.status = "ACTIVE"
             personal = await bot_service.create_instance(
                 db,
                 user=owner,
@@ -2750,6 +2926,8 @@ async def test_plane_workspace_admin_can_manage_non_owned_instance(env):
                     "plane_workspace": {"workspace_id": workspace_id, "workspace_slug": "lab"},
                 },
             )
+            personal.status = "ACTIVE"
+            await db.commit()
             admin.plane_admin_workspace_id = workspace_id
             visible, _cursor = await bot_service.list_visible_instances(db, user=admin, plane_workspace_id=workspace_id)
             assert str(instance.id) in {item["instance_id"] for item in visible}
@@ -2780,6 +2958,7 @@ async def test_plane_workspace_admin_can_manage_non_owned_instance(env):
             definition = await bot_service.get_bot_definition(db, user=admin, instance=updated)
             assert definition["editable"] is False
 
+            admin_is_live = False
             admin.plane_admin_workspace_id = other_workspace
             with pytest.raises(BotError) as forbidden:
                 await bot_service.get_instance(db, user=admin, instance_id=str(instance.id), for_manage=True)
@@ -2825,23 +3004,17 @@ async def test_draft_apply_rolls_back_agent_when_instance_validation_fails(env, 
 
 @pytest.mark.asyncio
 async def test_update_instance_visibility_rebinds_and_revokes(env, monkeypatch):
-    """个人 → 团队 → 工作区 → 个人：作用域重算，绑定与撤销各走一次。"""
-    bind_calls: list[str] = []
-    revoke_calls: list[str] = []
+    """个人/团队仍可互转；工作区可见性只能通过专用上下架命令。"""
 
-    async def fake_bind(db, *, instance):
-        bind_calls.append(instance.visibility)
-        return True
-
-    async def fake_revoke(*args, **kwargs):
-        revoke_calls.append(str(kwargs.get("workspace_id") or ""))
-
-    async def noop_subscriptions(*args, **kwargs):
+    async def noop(*args, **kwargs):
         return None
 
-    monkeypatch.setattr(bot_service, "bind_instance_now", fake_bind)
-    monkeypatch.setattr(bot_service, "_revoke_plane_binding", fake_revoke)
-    monkeypatch.setattr(bot_service, "sync_instance_subscriptions", noop_subscriptions)
+    async def live_admin(*args, **kwargs):
+        return True
+
+    monkeypatch.setattr(bot_service, "bind_instance_now", noop)
+    monkeypatch.setattr(bot_service, "sync_instance_subscriptions", noop)
+    monkeypatch.setattr(bot_service, "_is_live_workspace_admin", live_admin)
 
     async with env.factory() as db:
         user = await _user(db, env)
@@ -2862,38 +3035,48 @@ async def test_update_instance_visibility_rebinds_and_revokes(env, monkeypatch):
 
         workspace_id = str(uuid.uuid4())
         await _link_plane_workspace(db, user, workspace_id)
-        workspace = await bot_service.update_instance(
-            db,
-            user=user,
-            instance=team,
-            payload={
-                "request_id": f"visibility-workspace-{uuid.uuid4().hex[:12]}",
-                "revision": team.revision,
-                "visibility": "workspace",
-                "plane_workspace": {
-                    "workspace_id": workspace_id,
-                    "workspace_slug": "test-ws",
-                    "ask_scope": "members",
+        with pytest.raises(BotError) as to_workspace:
+            await bot_service.update_instance(
+                db,
+                user=user,
+                instance=team,
+                payload={
+                    "request_id": f"visibility-workspace-{uuid.uuid4().hex[:12]}",
+                    "revision": team.revision,
+                    "visibility": "workspace",
+                    "plane_workspace": {
+                        "workspace_id": workspace_id,
+                        "workspace_slug": "test-ws",
+                        "ask_scope": "members",
+                    },
                 },
-            },
-        )
-        assert workspace.visibility == "workspace"
-        assert workspace.plane_workspace_id == workspace_id
-        assert bind_calls[-1] == "workspace"
+            )
+        assert to_workspace.value.code == "bot_binding_command_required"
 
-        personal = await bot_service.update_instance(
+        workspace = await bot_service.create_instance(
             db,
             user=user,
-            instance=workspace,
             payload={
-                "request_id": f"visibility-personal-{uuid.uuid4().hex[:12]}",
-                "revision": workspace.revision,
-                "visibility": "personal",
+                "request_id": f"workspace-fixture-{uuid.uuid4().hex[:12]}",
+                "bot_slug": env.slug,
+                "visibility": "workspace",
+                "plane_workspace": {"workspace_id": workspace_id, "workspace_slug": "test-ws"},
             },
         )
-        assert personal.visibility == "personal"
-        assert personal.plane_workspace_id is None
-        assert revoke_calls == [workspace_id]
+        workspace.status = "ACTIVE"
+        await db.commit()
+        with pytest.raises(BotError) as to_personal:
+            await bot_service.update_instance(
+                db,
+                user=user,
+                instance=workspace,
+                payload={
+                    "request_id": f"visibility-personal-{uuid.uuid4().hex[:12]}",
+                    "revision": workspace.revision,
+                    "visibility": "personal",
+                },
+            )
+        assert to_personal.value.code == "bot_binding_command_required"
 
 
 @pytest.mark.asyncio
@@ -3454,9 +3637,18 @@ async def test_concurrent_event_triggers_dedup_and_quota_skip(env, monkeypatch):
                 "context": {"changed_chains": []},
             }
 
+        async def fake_admin(*args, **kwargs):
+            return True
+
+        async def fake_management(_db, *, user, workspace_id, instance_id=None):
+            del user
+            return _management_view(workspace_id, instance_id or "", can_manage=False)
+
         monkeypatch.setattr(bot_service, "sync_instance_subscriptions", noop_subscriptions)
         monkeypatch.setattr(bot_service, "bind_instance_now", fake_bind)
         monkeypatch.setattr(bot_service.plane_bot_client, "authorize_run", fake_authorize)
+        monkeypatch.setattr(bot_service, "_is_live_workspace_admin", fake_admin)
+        monkeypatch.setattr(bot_service.plane_bot_client, "workspace_management", fake_management)
         instance = await _create_instance(
             db,
             env,
@@ -3531,9 +3723,14 @@ async def test_memory_upkeep_runs_without_plane_grant_or_tools(env, monkeypatch)
             calls.append("authorize_run")
             raise AssertionError("memory upkeep must not request a Plane grant")
 
+        async def fake_management(_db, *, user, workspace_id, instance_id=None):
+            del user
+            return _management_view(workspace_id, instance_id or "", can_manage=False)
+
         monkeypatch.setattr(bot_service, "sync_instance_subscriptions", noop)
         monkeypatch.setattr(bot_service, "bind_instance_now", noop)
         monkeypatch.setattr(bot_service.plane_bot_client, "authorize_run", unexpected_authorize)
+        monkeypatch.setattr(bot_service.plane_bot_client, "workspace_management", fake_management)
         instance = await _create_instance(
             db,
             env,
@@ -3645,8 +3842,12 @@ async def test_disabled_feature_and_invalid_instance_never_start(env, monkeypatc
     async def noop(*args, **kwargs):
         return None
 
+    async def live_admin(*args, **kwargs):
+        return True
+
     monkeypatch.setattr(bot_service, "sync_instance_subscriptions", noop)
     monkeypatch.setattr(bot_service, "bind_instance_now", noop)
+    monkeypatch.setattr(bot_service, "_is_live_workspace_admin", live_admin)
     async with env.factory() as db:
         user = await _user(db, env)
         instance = await _create_instance(
@@ -4618,3 +4819,975 @@ async def test_reactivate_requires_plane_link_without_losing_archive(env, monkey
         await db.refresh(archived)
         assert archived.archived_at is not None
         assert archived.status == "PAUSED"
+
+
+@pytest.mark.asyncio
+async def test_workspace_publish_unpublish_uses_two_phase_commands(env, monkeypatch):
+    """工作区上架与下架按 Plane 绑定阶段推进，实例历史复用。"""
+    workspace_id = str(uuid.uuid4())
+    binding_state: dict[str, object] = {"binding": None}
+    commands: list[tuple[str, int]] = []
+
+    async def fake_management(_db, *, user, workspace_id):
+        binding = binding_state["binding"]
+        return {
+            "workspace": {
+                "workspace_id": workspace_id,
+                "workspace_slug": "lab",
+                "workspace_name": "Lab",
+                "feature_enabled": True,
+            },
+            "can_manage": True,
+            "members": [{"id": str(env.user_id), "display_name": "Owner"}],
+            "bindings": [binding] if binding else [],
+        }
+
+    async def fake_command(_db, *, user, workspace_id, payload):
+        action = str(payload["action"])
+        expected = int(payload["expected_revision"])
+        commands.append((action, expected))
+        binding = binding_state["binding"]
+        if action == "publish":
+            if expected != 0:
+                raise BotError("bot_binding_revision_conflict", "stale")
+            binding_state["binding"] = {
+                "instance_id": str(payload["instance_id"]),
+                "status": "PENDING",
+                "revision": 1,
+                "ask_scope": payload.get("ask_scope", "members"),
+                "ask_user_ids": list(payload.get("ask_user_ids") or []),
+            }
+        elif action == "activate":
+            assert binding["status"] == "PENDING" and expected == 1
+            binding["status"] = "ACTIVE"
+            binding["revision"] = 2
+        elif action == "unpublish_begin":
+            assert binding["status"] == "ACTIVE" and expected == 2
+            binding["status"] = "REVOKING"
+            binding["revision"] = 3
+        elif action == "unpublish_finish":
+            assert binding["status"] == "REVOKING" and expected == 3
+            binding["status"] = "REVOKED"
+            binding["revision"] = 4
+        else:
+            raise AssertionError(action)
+        return {"binding": binding_state["binding"]}
+
+    async def no_sync(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(bot_workspace_service.plane_bot_client, "workspace_management", fake_management)
+    monkeypatch.setattr(bot_workspace_service.plane_bot_client, "execute_workspace_command", fake_command)
+    monkeypatch.setattr(bot_workspace_service.bot_service, "sync_instance_subscriptions", no_sync)
+
+    async with env.factory() as db:
+        user = await _user(db, env)
+        await _link_plane_workspace(db, user, workspace_id)
+        request_id = f"publish-{uuid.uuid4().hex[:16]}"
+        try:
+            published = await bot_workspace_service.publish_workspace_bot(
+                db,
+                user=user,
+                workspace_id=workspace_id,
+                payload={
+                    "request_id": request_id,
+                    "expected_revision": 0,
+                    "bot_slug": env.slug,
+                    "ask_scope": "members",
+                    "ask_user_ids": [],
+                },
+            )
+            assert published["effective_status"] == "active"
+            assert published["instance"]["status"] == "ACTIVE"
+            assert commands == [("publish", 0), ("activate", 1)]
+            operation = await BotRepository(db).get_workspace_operation(request_id)
+            assert operation.phase == "completed"
+            instance_id = str(published["instance"]["instance_id"])
+
+            unpublished = await bot_workspace_service.unpublish_workspace_bot(
+                db,
+                user=user,
+                instance_id=instance_id,
+                payload={
+                    "request_id": f"unpublish-{uuid.uuid4().hex[:16]}",
+                    "expected_revision": 2,
+                },
+            )
+            assert unpublished["effective_status"] == "revoked"
+            assert unpublished["instance"]["status"] == "PAUSED"
+            assert commands[-2:] == [("unpublish_begin", 2), ("unpublish_finish", 3)]
+            replay = await bot_workspace_service.publish_workspace_bot(
+                db,
+                user=user,
+                workspace_id=workspace_id,
+                payload={
+                    "request_id": request_id,
+                    "expected_revision": 0,
+                    "bot_slug": env.slug,
+                    "ask_scope": "members",
+                    "ask_user_ids": [],
+                },
+            )
+            assert replay["instance"]["instance_id"] == instance_id
+        finally:
+            await db.execute(delete(BotWorkspaceOperation).where(BotWorkspaceOperation.workspace_id == workspace_id))
+            await db.execute(delete(BotInstance).where(BotInstance.plane_workspace_id == workspace_id))
+            await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_workspace_publish_resume_uses_original_request_without_template_fields(env, monkeypatch):
+    """模板中断后从设置页继续时，仍能复用原编号而不受已发现实例和展示字段影响。"""
+    workspace_id = str(uuid.uuid4())
+    plane_member_id = str(uuid.uuid4())
+    binding_state: dict[str, object] = {"binding": None}
+    calls: list[tuple[str, str]] = []
+    fail_first = True
+
+    async def fake_management(_db, *, user, workspace_id):
+        del user
+        binding = binding_state["binding"]
+        return {
+            "workspace": {
+                "workspace_id": workspace_id,
+                "workspace_slug": "lab",
+                "workspace_name": "Lab",
+                "feature_enabled": True,
+            },
+            "can_manage": True,
+            "members": [{"id": plane_member_id, "display_name": "Owner"}],
+            "bindings": [binding] if binding else [],
+        }
+
+    async def fake_command(_db, *, user, workspace_id, payload):
+        nonlocal fail_first
+        del user, workspace_id
+        action = str(payload["action"])
+        calls.append((action, str(payload["request_id"])))
+        if action == "publish" and fail_first:
+            fail_first = False
+            raise BotError("plane_unavailable", "响应丢失")
+        binding = binding_state["binding"]
+        if action == "publish":
+            binding_state["binding"] = {
+                "instance_id": str(payload["instance_id"]),
+                "status": "PENDING",
+                "revision": 1,
+                "ask_scope": payload["ask_scope"],
+                "ask_user_ids": list(payload.get("ask_user_ids") or []),
+            }
+        elif action == "activate":
+            assert binding["status"] == "PENDING"
+            binding["status"] = "ACTIVE"
+            binding["revision"] = 2
+        else:
+            raise AssertionError(action)
+        return {"binding": binding_state["binding"]}
+
+    async def no_sync(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(bot_workspace_service.plane_bot_client, "workspace_management", fake_management)
+    monkeypatch.setattr(bot_workspace_service.plane_bot_client, "execute_workspace_command", fake_command)
+    monkeypatch.setattr(bot_workspace_service.bot_service, "sync_instance_subscriptions", no_sync)
+
+    async with env.factory() as db:
+        user = await _user(db, env)
+        await _link_plane_workspace(db, user, workspace_id)
+        request_id = f"publish-resume-{uuid.uuid4().hex[:12]}"
+        try:
+            with pytest.raises(BotError) as failure:
+                await bot_workspace_service.publish_workspace_bot(
+                    db,
+                    user=user,
+                    workspace_id=workspace_id,
+                    payload={
+                        "request_id": request_id,
+                        "expected_revision": 0,
+                        "bot_slug": env.slug,
+                        "visibility": "workspace",
+                        "ask_scope": "users",
+                        "ask_user_ids": [plane_member_id],
+                        "memory_enabled": True,
+                    },
+                )
+            assert failure.value.code == "plane_unavailable"
+            operation = await BotRepository(db).get_workspace_operation(request_id)
+            assert operation is not None and operation.instance_id
+            with pytest.raises(BotError) as in_progress:
+                await bot_workspace_service.publish_workspace_bot(
+                    db,
+                    user=user,
+                    workspace_id=workspace_id,
+                    payload={
+                        "request_id": f"publish-new-{uuid.uuid4().hex[:12]}",
+                        "expected_revision": 0,
+                        "instance_id": operation.instance_id,
+                        "bot_slug": env.slug,
+                        "visibility": "workspace",
+                        "ask_scope": "users",
+                        "ask_user_ids": [plane_member_id],
+                    },
+                )
+            assert in_progress.value.code == "bot_workspace_operation_in_progress"
+
+            resumed = await bot_workspace_service.publish_workspace_bot(
+                db,
+                user=user,
+                workspace_id=workspace_id,
+                payload={
+                    "request_id": request_id,
+                    "expected_revision": 0,
+                    "instance_id": operation.instance_id,
+                    "bot_slug": env.slug,
+                    "visibility": "workspace",
+                    "ask_scope": "users",
+                    "ask_user_ids": [plane_member_id],
+                },
+            )
+            assert resumed["effective_status"] == "active"
+            assert resumed["instance"]["status"] == "ACTIVE"
+            assert calls[-2:] == [("publish", request_id), ("activate", request_id)]
+        finally:
+            await db.execute(delete(BotWorkspaceOperation).where(BotWorkspaceOperation.workspace_id == workspace_id))
+            await db.execute(delete(BotInstance).where(BotInstance.plane_workspace_id == workspace_id))
+            await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_workspace_unpublish_incomplete_operation_can_be_finished_by_another_admin(env, monkeypatch):
+    """原管理员离开后，另一位实时管理员仍可沿用操作编号完成下架。"""
+    workspace_id = str(uuid.uuid4())
+    binding_state: dict[str, object] = {"binding": None}
+    fail_begin_once = True
+
+    async def fake_management(_db, *, user, workspace_id):
+        if user.uid == "not-an-admin":
+            raise BotError("bot_forbidden", "只有实时工作区管理员可以管理", status_code=403)
+        binding = binding_state["binding"]
+        return {
+            "workspace": {
+                "workspace_id": workspace_id,
+                "workspace_slug": "lab",
+                "workspace_name": "Lab",
+                "feature_enabled": True,
+            },
+            "can_manage": True,
+            "members": [{"id": str(env.user_id), "display_name": "Owner"}],
+            "bindings": [binding] if binding else [],
+        }
+
+    async def fake_command(_db, *, user, workspace_id, payload):
+        nonlocal fail_begin_once
+        del user, workspace_id
+        action = str(payload["action"])
+        binding = binding_state["binding"]
+        if action == "publish":
+            binding_state["binding"] = {
+                "instance_id": str(payload["instance_id"]),
+                "status": "PENDING",
+                "revision": 1,
+                "ask_scope": payload["ask_scope"],
+                "ask_user_ids": list(payload.get("ask_user_ids") or []),
+            }
+        elif action == "activate":
+            assert binding["status"] == "PENDING"
+            binding["status"] = "ACTIVE"
+            binding["revision"] = 2
+        elif action == "unpublish_begin":
+            if binding["status"] != "REVOKING":
+                binding["status"] = "REVOKING"
+                binding["revision"] = 3
+            if fail_begin_once:
+                fail_begin_once = False
+                raise BotError("plane_unavailable", "响应丢失")
+        elif action == "unpublish_finish":
+            assert binding["status"] == "REVOKING"
+            binding["status"] = "REVOKED"
+            binding["revision"] = 4
+        else:
+            raise AssertionError(action)
+        return {"binding": binding_state["binding"]}
+
+    async def no_sync(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(bot_workspace_service.plane_bot_client, "workspace_management", fake_management)
+    monkeypatch.setattr(bot_workspace_service.plane_bot_client, "execute_workspace_command", fake_command)
+    monkeypatch.setattr(bot_workspace_service.bot_service, "sync_instance_subscriptions", no_sync)
+
+    async with env.factory() as db:
+        first_admin = await _user(db, env)
+        await _link_plane_workspace(db, first_admin, workspace_id)
+        second_uid = f"bot-admin-{uuid.uuid4().hex[:12]}"
+        second_admin = User(username=second_uid, uid=second_uid, password_hash="test", role="admin")
+        db.add(second_admin)
+        await db.commit()
+        publish_request = f"publish-owner-{uuid.uuid4().hex[:12]}"
+        unpublish_request = f"unpublish-owner-{uuid.uuid4().hex[:12]}"
+        try:
+            published = await bot_workspace_service.publish_workspace_bot(
+                db,
+                user=first_admin,
+                workspace_id=workspace_id,
+                payload={
+                    "request_id": publish_request,
+                    "expected_revision": 0,
+                    "bot_slug": env.slug,
+                    "ask_scope": "members",
+                    "ask_user_ids": [],
+                },
+            )
+            instance_id = str(published["instance"]["instance_id"])
+            with pytest.raises(BotError) as failure:
+                await bot_workspace_service.unpublish_workspace_bot(
+                    db,
+                    user=first_admin,
+                    instance_id=instance_id,
+                    payload={"request_id": unpublish_request, "expected_revision": 2},
+                )
+            assert failure.value.details.get("blocking") is True
+
+            finished = await bot_workspace_service.unpublish_workspace_bot(
+                db,
+                user=second_admin,
+                instance_id=instance_id,
+                payload={"request_id": unpublish_request, "expected_revision": 2},
+            )
+            assert finished["effective_status"] == "revoked"
+            assert finished["instance"]["status"] == "PAUSED"
+            assert binding_state["binding"]["revision"] == 4
+            denied = SimpleNamespace(uid="not-an-admin")
+            with pytest.raises(BotError) as denied_replay:
+                await bot_workspace_service.unpublish_workspace_bot(
+                    db,
+                    user=denied,
+                    instance_id=instance_id,
+                    payload={"request_id": unpublish_request, "expected_revision": 2},
+                )
+            assert denied_replay.value.code == "bot_forbidden"
+        finally:
+            await db.execute(delete(BotWorkspaceOperation).where(BotWorkspaceOperation.workspace_id == workspace_id))
+            await db.execute(delete(BotInstance).where(BotInstance.plane_workspace_id == workspace_id))
+            await db.execute(delete(User).where(User.id == second_admin.id))
+            await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_workspace_management_read_only_view_never_exposes_actions_or_members(env, monkeypatch):
+    """失去管理员身份的所有者只能读取自己的绑定，不能得到成员或写操作。"""
+    workspace_id = str(uuid.uuid4())
+    instance_id = str(uuid.uuid4())
+
+    async def fake_management(_db, *, user, workspace_id, instance_id):
+        del user, workspace_id
+        assert instance_id
+        return {
+            "workspace": {
+                "workspace_id": instance_id,
+                "workspace_slug": "lab",
+                "workspace_name": "Lab",
+                "feature_enabled": True,
+            },
+            "can_manage": False,
+            "members": [],
+            "bindings": [
+                {
+                    "instance_id": instance_id,
+                    "bot_slug": env.slug,
+                    "visibility": "workspace",
+                    "status": "REVOKED",
+                    "revision": 4,
+                    "ask_scope": "users",
+                    "ask_user_ids": [str(uuid.uuid4())],
+                    "allowed_actions": [],
+                }
+            ],
+        }
+
+    monkeypatch.setattr(bot_workspace_service.plane_bot_client, "workspace_management", fake_management)
+    async with env.factory() as db:
+        view = await bot_workspace_service.get_workspace_management(
+            db,
+            user=await _user(db, env),
+            workspace_id=workspace_id,
+            instance_id=instance_id,
+        )
+    assert view["can_manage"] is False
+    assert view["members"] == []
+    assert view["bots"][0]["allowed_actions"] == []
+
+
+@pytest.mark.asyncio
+async def test_workspace_scope_resume_exposes_original_request_before_plane_apply(env, monkeypatch):
+    """范围请求尚未到 Plane 就中断时，管理视图仍能恢复原范围并安全续传。"""
+    workspace_id = str(uuid.uuid4())
+    member_id = str(uuid.uuid4())
+    binding_state: dict[str, object] = {"binding": None}
+    fail_scope_once = True
+
+    async def fake_management(_db, *, user, workspace_id, instance_id=None):
+        del user, instance_id
+        binding = binding_state["binding"]
+        return {
+            "workspace": {
+                "workspace_id": workspace_id,
+                "workspace_slug": "lab",
+                "workspace_name": "Lab",
+                "feature_enabled": True,
+            },
+            "can_manage": True,
+            "members": [{"id": member_id, "display_name": "Member"}],
+            "bindings": [binding] if binding else [],
+        }
+
+    async def fake_command(_db, *, user, workspace_id, payload):
+        nonlocal fail_scope_once
+        del user, workspace_id
+        action = str(payload["action"])
+        binding = binding_state["binding"]
+        if action == "publish":
+            binding_state["binding"] = {
+                "instance_id": str(payload["instance_id"]),
+                "status": "PENDING",
+                "revision": 1,
+                "ask_scope": payload["ask_scope"],
+                "ask_user_ids": list(payload.get("ask_user_ids") or []),
+            }
+        elif action == "activate":
+            binding["status"] = "ACTIVE"
+            binding["revision"] = 2
+        elif action == "set_scope":
+            if fail_scope_once:
+                fail_scope_once = False
+                raise BotError("plane_unavailable", "响应丢失")
+            binding["ask_scope"] = payload["ask_scope"]
+            binding["ask_user_ids"] = list(payload.get("ask_user_ids") or [])
+            binding["revision"] = 3
+        else:
+            raise AssertionError(action)
+        return {"binding": binding_state["binding"]}
+
+    async def no_sync(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(bot_workspace_service.plane_bot_client, "workspace_management", fake_management)
+    monkeypatch.setattr(bot_workspace_service.plane_bot_client, "execute_workspace_command", fake_command)
+    monkeypatch.setattr(bot_workspace_service.bot_service, "sync_instance_subscriptions", no_sync)
+
+    async with env.factory() as db:
+        user = await _user(db, env)
+        await _link_plane_workspace(db, user, workspace_id)
+        publish_request = f"scope-publish-{uuid.uuid4().hex[:12]}"
+        scope_request = f"scope-change-{uuid.uuid4().hex[:12]}"
+        try:
+            published = await bot_workspace_service.publish_workspace_bot(
+                db,
+                user=user,
+                workspace_id=workspace_id,
+                payload={
+                    "request_id": publish_request,
+                    "expected_revision": 0,
+                    "bot_slug": env.slug,
+                    "ask_scope": "members",
+                    "ask_user_ids": [],
+                },
+            )
+            instance_id = str(published["instance"]["instance_id"])
+            with pytest.raises(BotError) as failure:
+                await bot_workspace_service.set_workspace_scope(
+                    db,
+                    user=user,
+                    instance_id=instance_id,
+                    payload={
+                        "request_id": scope_request,
+                        "expected_revision": 2,
+                        "ask_scope": "users",
+                        "ask_user_ids": [member_id],
+                    },
+                )
+            assert failure.value.code == "plane_unavailable"
+
+            view = await bot_workspace_service.get_workspace_management(
+                db,
+                user=user,
+                workspace_id=workspace_id,
+                instance_id=instance_id,
+            )
+            assert view["bots"][0]["operation"]["request"] == {
+                "ask_scope": "users",
+                "ask_user_ids": [member_id],
+            }
+            resumed = await bot_workspace_service.set_workspace_scope(
+                db,
+                user=user,
+                instance_id=instance_id,
+                payload={
+                    "request_id": scope_request,
+                    "expected_revision": 2,
+                    "ask_scope": "users",
+                    "ask_user_ids": [member_id],
+                },
+            )
+            assert resumed["binding"]["ask_scope"] == "users"
+            assert resumed["binding"]["revision"] == 3
+        finally:
+            await db.execute(delete(BotWorkspaceOperation).where(BotWorkspaceOperation.workspace_id == workspace_id))
+            await db.execute(delete(BotInstance).where(BotInstance.plane_workspace_id == workspace_id))
+            await db.commit()
+
+
+@pytest.mark.parametrize("action", ["publish", "set_scope", "pause", "resume", "unpublish"])
+def test_incomplete_workspace_operation_is_the_only_retry_action(action):
+    """跨服务阶段未收口时只能继续原操作，不能先发起另一项状态迁移。"""
+    operation = SimpleNamespace(action=action, phase="started")
+    assert bot_workspace_service._allowed_actions(
+        binding={"status": "ACTIVE"},
+        instance=SimpleNamespace(status="ACTIVE"),
+        feature_enabled=True,
+        operation=operation,
+    ) == [action]
+
+
+@pytest.mark.asyncio
+async def test_workspace_publish_cross_admin_preserves_owner_and_notification(env, monkeypatch):
+    """上架中断后由另一管理员接续，绑定仍归原实例所有者并同步通知快照。"""
+    workspace_id = str(uuid.uuid4())
+    binding_state: dict[str, object] = {"binding": None}
+    publish_calls: list[dict] = []
+    fail_first = True
+
+    async def fake_management(_db, *, user, workspace_id, instance_id=None):
+        del user, instance_id
+        binding = binding_state["binding"]
+        return {
+            "workspace": {
+                "workspace_id": workspace_id,
+                "workspace_slug": "lab",
+                "workspace_name": "Lab",
+                "feature_enabled": True,
+            },
+            "can_manage": True,
+            "members": [],
+            "bindings": [binding] if binding else [],
+        }
+
+    async def fake_command(_db, *, user, workspace_id, payload):
+        nonlocal fail_first
+        del user, workspace_id
+        action = str(payload["action"])
+        if action == "publish":
+            publish_calls.append(dict(payload))
+            if fail_first:
+                fail_first = False
+                raise BotError("plane_unavailable", "响应丢失")
+            binding_state["binding"] = {
+                "instance_id": str(payload["instance_id"]),
+                "status": "PENDING",
+                "revision": 1,
+                "ask_scope": payload["ask_scope"],
+                "ask_user_ids": list(payload.get("ask_user_ids") or []),
+                "owner_id": payload["owner_user_id"],
+                "notification": payload.get("notification"),
+            }
+        elif action == "activate":
+            binding = binding_state["binding"]
+            assert binding["status"] == "PENDING"
+            binding["status"] = "ACTIVE"
+            binding["revision"] = 2
+        else:
+            raise AssertionError(action)
+        return {"binding": binding_state["binding"]}
+
+    async def noop(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(bot_workspace_service.plane_bot_client, "workspace_management", fake_management)
+    monkeypatch.setattr(bot_workspace_service.plane_bot_client, "execute_workspace_command", fake_command)
+    monkeypatch.setattr(bot_workspace_service.bot_service, "sync_instance_subscriptions", noop)
+
+    async with env.factory() as db:
+        owner = await _user(db, env)
+        owner_link = await _link_plane_workspace(db, owner, workspace_id)
+        other_admin = User(
+            username=f"{env.uid}-other-admin",
+            uid=f"{env.uid}-other-admin",
+            password_hash="test",
+            role="admin",
+        )
+        db.add(other_admin)
+        await db.flush()
+        await _link_plane_workspace(db, other_admin, workspace_id)
+        await db.commit()
+        request_id = f"publish-cross-admin-{uuid.uuid4().hex[:12]}"
+        notification = {"limits": {"daily_cap": 7}}
+        try:
+            with pytest.raises(BotError) as failure:
+                await bot_workspace_service.publish_workspace_bot(
+                    db,
+                    user=owner,
+                    workspace_id=workspace_id,
+                    payload={
+                        "request_id": request_id,
+                        "expected_revision": 0,
+                        "bot_slug": env.slug,
+                        "ask_scope": "members",
+                        "ask_user_ids": [],
+                        "notification": notification,
+                    },
+                )
+            assert failure.value.code == "plane_unavailable"
+            operation = await BotRepository(db).get_workspace_operation(request_id)
+            assert operation is not None and operation.instance_id
+
+            resumed = await bot_workspace_service.publish_workspace_bot(
+                db,
+                user=other_admin,
+                workspace_id=workspace_id,
+                payload={
+                    "request_id": request_id,
+                    "expected_revision": 0,
+                    "instance_id": operation.instance_id,
+                    "bot_slug": env.slug,
+                    "ask_scope": "members",
+                    "ask_user_ids": [],
+                    "notification": notification,
+                },
+            )
+            assert resumed["effective_status"] == "active"
+            assert publish_calls[-1]["owner_user_id"] == str(owner_link.plane_user_id)
+            assert publish_calls[-1]["notification"] == notification
+            assert binding_state["binding"]["owner_id"] == str(owner_link.plane_user_id)
+        finally:
+            await db.execute(delete(BotWorkspaceOperation).where(BotWorkspaceOperation.workspace_id == workspace_id))
+            await db.execute(delete(BotInstance).where(BotInstance.plane_workspace_id == workspace_id))
+            await db.execute(delete(BotOutboxCall))
+            await db.execute(delete(User).where(User.uid == other_admin.uid))
+            await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_lost_admin_owner_gets_readonly_binding_and_write_is_forbidden(env, monkeypatch):
+    """失去管理员身份的所有者只能读取单条绑定，不能修改配置、定义或记忆。"""
+    workspace_id = str(uuid.uuid4())
+
+    async def noop(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(bot_service, "bind_instance_now", noop)
+    async with env.factory() as db:
+        user = await _user(db, env)
+        await _link_plane_workspace(db, user, workspace_id)
+        instance = await bot_service.create_instance(
+            db,
+            user=user,
+            payload={
+                "request_id": f"lost-admin-{uuid.uuid4().hex[:12]}",
+                "bot_slug": env.slug,
+                "visibility": "workspace",
+                "plane_workspace": {"workspace_id": workspace_id, "workspace_slug": "lab"},
+            },
+        )
+        instance.status = "ACTIVE"
+        await db.commit()
+
+        async def readonly_management(_db, *, user, workspace_id, instance_id=None):
+            del user, instance_id
+            return _management_view(
+                workspace_id,
+                str(instance.id),
+                status="ACTIVE",
+                revision=2,
+                can_manage=False,
+            )
+
+        monkeypatch.setattr(bot_service.plane_bot_client, "workspace_management", readonly_management)
+        viewed = await bot_service.get_instance(
+            db,
+            user=user,
+            instance_id=str(instance.id),
+            for_manage=True,
+        )
+        assert viewed.id == instance.id
+        assert bot_service.can_manage_instance(viewed, user) is False
+        with pytest.raises(BotError) as update_denied:
+            await bot_service.update_instance(
+                db,
+                user=user,
+                instance=viewed,
+                payload={
+                    "request_id": f"lost-admin-update-{uuid.uuid4().hex[:12]}",
+                    "revision": viewed.revision,
+                    "memory_enabled": True,
+                },
+            )
+        assert update_denied.value.code == "bot_forbidden"
+        with pytest.raises(BotError) as definition_denied:
+            await bot_service.upgrade_instance_definition(
+                db,
+                user=user,
+                instance=viewed,
+                payload={
+                    "request_id": f"lost-admin-definition-{uuid.uuid4().hex[:12]}",
+                    "target_revision": "a" * 64,
+                },
+            )
+        assert definition_denied.value.code == "bot_forbidden"
+        with pytest.raises(BotError) as memory_denied:
+            await bot_memory_service.write_memory(
+                db,
+                instance=viewed,
+                user=user,
+                content="不应写入",
+                request_id=f"lost-admin-memory-{uuid.uuid4().hex[:12]}",
+            )
+        assert memory_denied.value.code == "bot_memory_forbidden"
+        view = await bot_workspace_service.get_workspace_management(
+            db,
+            user=user,
+            workspace_id=workspace_id,
+            instance_id=str(instance.id),
+        )
+        assert view["can_manage"] is False
+        assert view["members"] == []
+        assert view["bots"][0]["can_manage"] is False
+        assert view["bots"][0]["allowed_actions"] == []
+        await db.execute(delete(BotInstance).where(BotInstance.plane_workspace_id == workspace_id))
+        await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_workspace_revoking_blocks_rerun_accept_and_memory_upkeep(env, monkeypatch):
+    """Plane 已阻断或下架操作未完成时，不得先创建新事项或运行。"""
+    workspace_id = str(uuid.uuid4())
+
+    async def noop(*args, **kwargs):
+        return None
+
+    async def live_admin(*args, **kwargs):
+        return True
+
+    monkeypatch.setattr(bot_service, "bind_instance_now", noop)
+    monkeypatch.setattr(bot_service, "_is_live_workspace_admin", live_admin)
+    async with env.factory() as db:
+        user = await _user(db, env)
+        instance = await _create_instance(
+            db,
+            env,
+            visibility="workspace",
+            plane_workspace={
+                "workspace_id": workspace_id,
+                "workspace_slug": "revoking",
+                "ask_scope": "members",
+            },
+            memory_enabled=True,
+            memory_upkeep_enabled=True,
+        )
+        instance.status = "ACTIVE"
+        await db.commit()
+        closed = await bot_service.create_item(
+            db,
+            instance=instance,
+            source="DISPATCH",
+            title="已关闭",
+            intent="已关闭",
+            requester={"kind": "user", "uid": env.uid},
+            request_id=f"closed-{uuid.uuid4().hex[:12]}",
+            status="CLOSED",
+        )
+        suggestion = await bot_service.create_item(
+            db,
+            instance=instance,
+            source="LOOK_AROUND",
+            title="建议",
+            intent="建议",
+            requester={"kind": "automation", "uid": env.uid},
+            request_id=f"suggestion-{uuid.uuid4().hex[:12]}",
+            status="SUGGESTED",
+        )
+        operation = BotWorkspaceOperation(
+            request_id=f"unpublish-{uuid.uuid4().hex[:12]}",
+            workspace_id=workspace_id,
+            instance_id=str(instance.id),
+            action="unpublish",
+            actor_uid=str(user.uid),
+            expected_revision=2,
+            request_hash="blocking",
+            phase="plane_blocked",
+            last_error="",
+            result={},
+            created_at=utc_now_naive(),
+            updated_at=utc_now_naive(),
+        )
+        db.add(operation)
+        await db.commit()
+        items_before = {
+            str(row.id) for row in await BotRepository(db).list_items(instance_ids=[str(instance.id)], limit=50)
+        }
+        with pytest.raises(BotError) as rerun_denied:
+            await bot_service.rerun_item(
+                db,
+                user=user,
+                item=closed,
+                request_id=f"rerun-{uuid.uuid4().hex[:12]}",
+            )
+        assert rerun_denied.value.code == "bot_not_askable"
+        with pytest.raises(BotError) as accept_denied:
+            await bot_service.accept_suggestion(
+                db,
+                user=user,
+                item=suggestion,
+                request_id=f"accept-{uuid.uuid4().hex[:12]}",
+            )
+        assert accept_denied.value.code == "bot_not_askable"
+        await db.refresh(suggestion)
+        assert suggestion.status == "SUGGESTED"
+        automation = next(
+            row for row in await BotRepository(db).list_automations(str(instance.id)) if row.kind == "MEMORY_UPKEEP"
+        )
+        with pytest.raises(BotError) as upkeep_denied:
+            await bot_service.start_unattended_run(
+                db,
+                instance=instance,
+                automation=automation,
+                request_id=f"upkeep-{uuid.uuid4().hex[:12]}",
+            )
+        assert upkeep_denied.value.code == "bot_not_askable"
+        items_after = {
+            str(row.id) for row in await BotRepository(db).list_items(instance_ids=[str(instance.id)], limit=50)
+        }
+        assert items_after == items_before
+
+        await db.delete(operation)
+        await db.commit()
+
+        async def revoking_management(_db, *, user, workspace_id, instance_id=None):
+            del user
+            return _management_view(
+                workspace_id,
+                instance_id or str(instance.id),
+                status="REVOKING",
+                revision=3,
+                can_manage=False,
+            )
+
+        monkeypatch.setattr(bot_service.plane_bot_client, "workspace_management", revoking_management)
+        with pytest.raises(BotError) as plane_block_denied:
+            await bot_service.start_unattended_run(
+                db,
+                instance=instance,
+                automation=automation,
+                request_id=f"upkeep-plane-{uuid.uuid4().hex[:12]}",
+            )
+        assert plane_block_denied.value.code == "bot_not_askable"
+        assert {
+            str(row.id) for row in await BotRepository(db).list_items(instance_ids=[str(instance.id)], limit=50)
+        } == items_after
+
+
+@pytest.mark.asyncio
+async def test_workspace_state_conflict_unlocks_operation(env, monkeypatch):
+    """Plane 明确拒绝状态迁移时收敛为冲突，刷新后可用新编号重新开始。"""
+    workspace_id = str(uuid.uuid4())
+    member_id = str(uuid.uuid4())
+    binding_state: dict[str, dict] = {
+        "binding": {"status": "ACTIVE", "revision": 2, "ask_scope": "members", "ask_user_ids": []}
+    }
+    conflict_once = True
+
+    async def noop(*args, **kwargs):
+        return None
+
+    async def fake_management(_db, *, user, workspace_id, instance_id=None):
+        del user, instance_id
+        return {
+            "workspace": {
+                "workspace_id": workspace_id,
+                "workspace_slug": "lab",
+                "workspace_name": "Lab",
+                "feature_enabled": True,
+            },
+            "can_manage": True,
+            "members": [{"id": member_id, "display_name": "Member"}],
+            "bindings": [binding_state["binding"]],
+        }
+
+    async def fake_command(_db, *, user, workspace_id, payload):
+        nonlocal conflict_once
+        del user, workspace_id
+        if conflict_once:
+            conflict_once = False
+            raise BotError("bot_binding_state_conflict", "当前状态不允许修改范围", status_code=409)
+        binding_state["binding"] = {
+            **binding_state["binding"],
+            "ask_scope": payload["ask_scope"],
+            "ask_user_ids": list(payload.get("ask_user_ids") or []),
+            "revision": 3,
+        }
+        return {"binding": binding_state["binding"]}
+
+    monkeypatch.setattr(bot_workspace_service.plane_bot_client, "workspace_management", fake_management)
+    monkeypatch.setattr(bot_workspace_service.plane_bot_client, "execute_workspace_command", fake_command)
+    monkeypatch.setattr(bot_workspace_service.bot_service, "sync_instance_subscriptions", noop)
+    monkeypatch.setattr(bot_service, "bind_instance_now", noop)
+
+    async with env.factory() as db:
+        user = await _user(db, env)
+        await _link_plane_workspace(db, user, workspace_id)
+        instance = await _create_instance(
+            db,
+            env,
+            visibility="workspace",
+            plane_workspace={"workspace_id": workspace_id, "workspace_slug": "lab", "ask_scope": "members"},
+        )
+        instance.status = "ACTIVE"
+        await db.commit()
+        binding_state["binding"]["instance_id"] = str(instance.id)
+        first_request = f"scope-conflict-{uuid.uuid4().hex[:12]}"
+        try:
+            with pytest.raises(BotError) as conflict:
+                await bot_workspace_service.set_workspace_scope(
+                    db,
+                    user=user,
+                    instance_id=str(instance.id),
+                    payload={
+                        "request_id": first_request,
+                        "expected_revision": 2,
+                        "ask_scope": "users",
+                        "ask_user_ids": [member_id],
+                    },
+                )
+            assert conflict.value.code == "bot_binding_state_conflict"
+            operation = await BotRepository(db).get_workspace_operation(first_request)
+            assert operation is not None and operation.phase == "conflict"
+            with pytest.raises(BotError) as replay:
+                await bot_workspace_service.set_workspace_scope(
+                    db,
+                    user=user,
+                    instance_id=str(instance.id),
+                    payload={
+                        "request_id": first_request,
+                        "expected_revision": 2,
+                        "ask_scope": "users",
+                        "ask_user_ids": [member_id],
+                    },
+                )
+            assert replay.value.code == "bot_binding_revision_conflict"
+
+            result = await bot_workspace_service.set_workspace_scope(
+                db,
+                user=user,
+                instance_id=str(instance.id),
+                payload={
+                    "request_id": f"scope-retry-{uuid.uuid4().hex[:12]}",
+                    "expected_revision": 2,
+                    "ask_scope": "users",
+                    "ask_user_ids": [member_id],
+                },
+            )
+            assert result["binding"]["ask_scope"] == "users"
+            assert result["binding"]["revision"] == 3
+        finally:
+            await db.execute(delete(BotWorkspaceOperation).where(BotWorkspaceOperation.workspace_id == workspace_id))
+            await db.execute(delete(BotInstance).where(BotInstance.plane_workspace_id == workspace_id))
+            await db.commit()

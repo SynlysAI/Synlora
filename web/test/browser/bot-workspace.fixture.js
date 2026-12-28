@@ -5,6 +5,7 @@ import Antd from 'ant-design-vue'
 import 'ant-design-vue/dist/reset.css'
 import '@/assets/css/main.css'
 import BotsView from '@/views/BotsView.vue'
+import BotSettingsView from '@/views/BotSettingsView.vue'
 import BotTemplatesView from '@/views/BotTemplatesView.vue'
 import { botApi } from '@/apis/bot_api'
 
@@ -173,7 +174,11 @@ const state = {
   dispatchCalls: 0,
   failItemsOnce: false,
   failChatOnce: false,
-  nextDispatch: null
+  nextDispatch: null,
+  workspaceOperation: null,
+  workspaceCanManage: scenario !== 'workspace-readonly',
+  workspaceCalls: [],
+  workspacePayloads: []
 }
 
 if (scenario === 'items') {
@@ -266,7 +271,12 @@ if (scenario === 'automation') {
       enabled: true,
       next_run_at: '2026-12-28T12:00:00+08:00',
       revision: 1,
-      schedule: { every: 'workdays', at: '08:00', times: ['08:00', '12:00'], timezone: 'Asia/Shanghai' }
+      schedule: {
+        every: 'workdays',
+        at: '08:00',
+        times: ['08:00', '12:00'],
+        timezone: 'Asia/Shanghai'
+      }
     },
     {
       automation_id: 'auto-memory',
@@ -329,6 +339,33 @@ if (scenario === 'templates') {
       }
     }
   ]
+}
+if (scenario === 'workspace-resume') {
+  state.instance.status = 'ACTIVE'
+  state.workspaceOperation = {
+    request_id: 'operation-pause-existing',
+    action: 'pause',
+    phase: 'started',
+    expected_revision: 2,
+    plane_revision: null,
+    last_error: '',
+    updated_at: now
+  }
+}
+if (scenario === 'workspace-scope-resume') {
+  state.workspaceOperation = {
+    request_id: 'operation-scope-existing',
+    action: 'set_scope',
+    phase: 'started',
+    expected_revision: 2,
+    plane_revision: null,
+    last_error: '',
+    updated_at: now,
+    request: {
+      ask_scope: 'users',
+      ask_user_ids: ['11111111-1111-4111-8111-111111111111']
+    }
+  }
 }
 
 let dispatchSequence = 0
@@ -496,7 +533,8 @@ botApi.reviewMemory = async (_instanceId, revision, accepted = true) => {
 }
 botApi.saveMemory = async (_instanceId, content) => {
   if (!state.memory) throw { message: '记忆不存在' }
-  const next = Math.max(state.memory.revision, ...state.memory.revisions.map((entry) => entry.revision)) + 1
+  const next =
+    Math.max(state.memory.revision, ...state.memory.revisions.map((entry) => entry.revision)) + 1
   state.memory.content = content
   state.memory.revision = next
   state.memory.pending_review_revision = 0
@@ -522,6 +560,85 @@ botApi.listTemplates = async () => ({ templates: clone(state.templates) })
 botApi.listTeamOptions = async () => ({ departments: [], users: [] })
 botApi.attachWorkspace = async () => clone(state.instance)
 botApi.listPlaneWorkspaces = async () => ({ workspaces: [] })
+botApi.listManageableWorkspaces = async () => ({
+  workspaces: [
+    {
+      workspace_id: 'ws-1',
+      workspace_slug: 'lab',
+      workspace_name: '科研工作区',
+      feature_enabled: true
+    }
+  ]
+})
+
+const workspaceManagementView = () => {
+  const pausedOperation = state.workspaceOperation?.action === 'pause'
+  const operationAction = state.workspaceOperation?.action || ''
+  const canManage = state.workspaceCanManage
+  return {
+    workspace: {
+      workspace_id: 'ws-1',
+      workspace_slug: 'lab',
+      workspace_name: '科研工作区',
+      feature_enabled: true
+    },
+    can_manage: canManage,
+    members: canManage
+      ? [
+          { id: '11111111-1111-4111-8111-111111111111', display_name: '李同学' },
+          { id: '22222222-2222-4222-8222-222222222222', display_name: '王同学' }
+        ]
+      : [],
+    bots: [
+      {
+        ...clone(state.instance),
+        binding: {
+          instance_id: 'bot-1',
+          bot_slug: state.instance.bot_slug,
+          status: pausedOperation ? 'PAUSED' : 'ACTIVE',
+          revision: pausedOperation ? 3 : 2,
+          ask_scope: 'members',
+          ask_user_ids: [],
+          updated_at: now
+        },
+        operation: clone(state.workspaceOperation),
+        effective_status: pausedOperation ? 'pause_incomplete' : 'active',
+        effective: !pausedOperation,
+        allowed_actions: canManage
+          ? operationAction
+            ? [operationAction]
+            : ['set_scope', 'pause', 'unpublish']
+          : []
+      }
+    ]
+  }
+}
+
+botApi.getWorkspaceManagement = async (workspaceId, instanceId = '') => {
+  state.workspaceCalls.push({ workspaceId, instanceId })
+  return clone(workspaceManagementView())
+}
+botApi.publishWorkspaceBot = async (workspaceId, payload) => {
+  state.workspacePayloads.push({ action: 'publish', workspaceId, payload: clone(payload) })
+  return { instance: clone(state.instance), effective_status: 'active' }
+}
+botApi.updateWorkspaceScope = async (instanceId, payload) => {
+  state.workspacePayloads.push({ action: 'set_scope', instanceId, payload: clone(payload) })
+  return { instance: clone(state.instance) }
+}
+botApi.pauseWorkspaceBot = async (instanceId, payload) => {
+  state.workspacePayloads.push({ action: 'pause', instanceId, payload: clone(payload) })
+  state.workspaceOperation = null
+  return { instance: clone(state.instance) }
+}
+botApi.resumeWorkspaceBot = async (instanceId, payload) => {
+  state.workspacePayloads.push({ action: 'resume', instanceId, payload: clone(payload) })
+  return { instance: clone(state.instance) }
+}
+botApi.unpublishWorkspaceBot = async (instanceId, payload) => {
+  state.workspacePayloads.push({ action: 'unpublish', instanceId, payload: clone(payload) })
+  return { instance: clone(state.instance) }
+}
 
 window.__botFixture = state
 
@@ -532,13 +649,21 @@ const router = createRouter({
     { path: '/bot-templates', component: BotTemplatesView },
     {
       path: '/bots/:instance_id/settings/:section',
-      component: { template: '<div data-testid="settings-route">settings</div>' }
+      component: BotSettingsView
     },
     { path: '/:pathMatch(.*)*', component: { template: '<div>other</div>' } }
   ]
 })
 if (scenario === 'templates') await router.push('/bot-templates')
-else if (scenario === 'memory') await router.push('/bots/bot-1?panel=memory')
+else if (scenario === 'workspace-readonly') {
+  await router.push('/bots/bot-1/settings/workspace?manage=1')
+} else if (scenario === 'workspace-resume') {
+  await router.push('/bots/bot-1/settings/workspace?manage=1')
+} else if (scenario === 'workspace-scope-resume') {
+  await router.push('/bots/bot-1/settings/workspace?manage=1')
+} else if (scenario === 'workspace-settings') {
+  await router.push('/bots/bot-1/settings/workspace?manage=1')
+} else if (scenario === 'memory') await router.push('/bots/bot-1?panel=memory')
 else if (scenario === 'automation') await router.push('/bots/bot-1?panel=automations')
 else await router.push('/bots/bot-1')
 await router.isReady()

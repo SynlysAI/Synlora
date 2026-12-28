@@ -205,15 +205,6 @@
             }
           }
         },
-        "channels": {
-          "type": "object",
-          "additionalProperties": false,
-          "properties": {
-            "inbox": { "type": "boolean" },
-            "email": { "type": "boolean" },
-            "webhook": { "type": "boolean" }
-          }
-        },
         "limits": {
           "type": "object",
           "additionalProperties": false,

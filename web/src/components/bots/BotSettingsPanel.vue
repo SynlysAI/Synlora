@@ -154,10 +154,10 @@
               </button>
             </div>
             <small v-if="workspaceLocked" class="muted">
-              工作区实例由管理员在 Plane「工作区设置 › Bot」上架与调整谁能问。
+              工作区实例由本页「工作区」中的实时管理员操作管理，不能改回个人或团队实例。
             </small>
             <small v-else-if="instance.visibility !== 'workspace'" class="muted">
-              工作区可见性请在 Plane「工作区设置 › Bot」上架；这里可切换个人与团队。
+              工作区可见性请通过模板库的「上架到工作区」创建独立实例；这里只切换个人与团队。
             </small>
           </div>
 
@@ -386,34 +386,11 @@
         <section class="settings-section">
           <div class="section-head">
             <h3>通知渠道</h3>
-            <p>当前只投递站内收件箱；其他渠道尚未开放。</p>
+            <p>邮件、Webhook 与工作区投递开关在 Plane 工作区通知设置中管理。</p>
           </div>
-          <label class="switch-row" :class="{ disabled: !canManage }">
-            <span>
-              <strong>站内收件箱</strong>
-              <small>在 Plane Agent Dock 与 Synlora 中显示待办。</small>
-            </span>
-            <input
-              v-model="form.notification.channels.inbox"
-              type="checkbox"
-              :disabled="!canManage"
-            />
-            <i aria-hidden="true"></i>
-          </label>
-          <div class="unavailable-row">
-            <span>
-              <strong>邮件</strong>
-              <small>后续版本开放</small>
-            </span>
-            <em>暂未开放</em>
-          </div>
-          <div class="unavailable-row">
-            <span>
-              <strong>Webhook</strong>
-              <small>后续版本开放</small>
-            </span>
-            <em>暂未开放</em>
-          </div>
+          <p class="inline-guide">
+            Synlora 只负责收件人、升级与提醒频率；个人是否接收 Bot 邮件在 Plane 账户通知设置中决定。
+          </p>
         </section>
 
         <section class="settings-section">
@@ -621,7 +598,6 @@ const form = reactive({
   notification: {
     recipients: { mode: 'owner', roles: [], include_owner: true },
     escalation: { enabled: true, after_hours: 24, mode: 'owner', roles: [] },
-    channels: { inbox: true, email: false, webhook: false },
     limits: { daily_cap: 5, cooldown_hours: 24 }
   },
   context: {
@@ -743,7 +719,7 @@ const moduleState = computed(() => {
   if (props.section === 'access') {
     const label = workspaceLocked.value ? '工作区实例' : '可见范围'
     const text = workspaceLocked.value
-      ? '上架、下架与谁能问由 Plane 工作区管理员管理。'
+      ? '工作区访问由本页「工作区」中的实时管理员操作管理，不能改回个人或团队。'
       : `${visibilityLabel(form.visibility)}，只有启用者与管理员可以修改设置。`
     return { tone: 'neutral', label, text }
   }
@@ -770,8 +746,8 @@ const moduleState = computed(() => {
   if (props.section === 'notifications') {
     return {
       tone: 'neutral',
-      label: form.notification.channels.inbox ? '站内收件箱' : '通知关闭',
-      text: '邮件与 Webhook 尚未开放，不会在当前版本伪装为已投递。'
+      label: '收件人策略',
+      text: '渠道与投递开关由 Plane 工作区通知设置统一管理。'
     }
   }
   return definition.value.editable

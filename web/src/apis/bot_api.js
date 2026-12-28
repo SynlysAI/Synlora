@@ -41,7 +41,12 @@ export const botApi = {
   createInstance: (payload) =>
     apiPost('/api/bots', { request_id: requestId('bot-create'), ...payload }),
 
-  getInstance: (instanceId) => apiGet(`/api/bots/${encodeURIComponent(instanceId)}`),
+  getInstance: (instanceId, params = {}) =>
+    apiGet(
+      `/api/bots/${encodeURIComponent(instanceId)}${queryString({
+        manage: params.manage ? 'true' : ''
+      })}`
+    ),
 
   /** 把未接入的个人/团队实例接入当前用户的 Plane 工作区。 */
   attachWorkspace: (instanceId, workspaceId = '') =>
@@ -52,6 +57,48 @@ export const botApi = {
 
   /** 当前用户可接入的 Plane 工作区。 */
   listPlaneWorkspaces: () => apiGet('/api/bots/plane-workspaces'),
+
+  /** 当前账号在 Plane 中可管理的工作区。 */
+  listManageableWorkspaces: () => apiGet('/api/bots/workspace-management/workspaces'),
+
+  /** 一个工作区的实时 Bot 管理视图。 */
+  getWorkspaceManagement: (workspaceId, instanceId = '') =>
+    apiGet(
+      `/api/bots/workspace-management/workspaces/${encodeURIComponent(workspaceId)}${queryString({
+        instance_id: instanceId
+      })}`
+    ),
+
+  /** 新建或复用原实例上架到工作区；调用方负责保持 request_id 稳定。 */
+  publishWorkspaceBot: (workspaceId, payload) =>
+    apiPost(
+      `/api/bots/workspace-management/workspaces/${encodeURIComponent(workspaceId)}/publish`,
+      payload
+    ),
+
+  updateWorkspaceScope: (instanceId, payload) =>
+    apiPost(
+      `/api/bots/workspace-management/bindings/${encodeURIComponent(instanceId)}/scope`,
+      payload
+    ),
+
+  pauseWorkspaceBot: (instanceId, payload) =>
+    apiPost(
+      `/api/bots/workspace-management/bindings/${encodeURIComponent(instanceId)}/pause`,
+      payload
+    ),
+
+  resumeWorkspaceBot: (instanceId, payload) =>
+    apiPost(
+      `/api/bots/workspace-management/bindings/${encodeURIComponent(instanceId)}/resume`,
+      payload
+    ),
+
+  unpublishWorkspaceBot: (instanceId, payload) =>
+    apiPost(
+      `/api/bots/workspace-management/bindings/${encodeURIComponent(instanceId)}/unpublish`,
+      payload
+    ),
 
   updateInstance: (instanceId, payload) =>
     apiPatch(`/api/bots/${encodeURIComponent(instanceId)}`, {

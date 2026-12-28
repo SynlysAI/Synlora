@@ -21,6 +21,7 @@ from yuxi.storage.postgres.models_business import (
     BotMemory,
     BotMemoryRevision,
     BotOutboxCall,
+    BotWorkspaceOperation,
 )
 from yuxi.utils.datetime_utils import utc_now_naive
 
@@ -676,3 +677,63 @@ class BotRepository:
 
     async def delete_call(self, call_id: str) -> None:
         await self.db.execute(delete(BotOutboxCall).where(BotOutboxCall.id == str(call_id)))
+
+    # ------------------------------------------------------------------ 工作区操作
+    async def get_workspace_operation(self, request_id: str, *, lock: bool = False) -> BotWorkspaceOperation | None:
+        """按稳定操作编号读取跨服务操作账本。"""
+        stmt = select(BotWorkspaceOperation).where(BotWorkspaceOperation.request_id == str(request_id))
+        if lock:
+            stmt = stmt.with_for_update().execution_options(populate_existing=True)
+        return await self.db.scalar(stmt)
+
+    async def add_workspace_operation(self, operation: BotWorkspaceOperation) -> BotWorkspaceOperation:
+        """写入一条新的工作区 Bot 操作账本记录。"""
+        self.db.add(operation)
+        await self.db.flush()
+        return operation
+
+    async def list_workspace_operations(
+        self,
+        *,
+        workspace_id: str,
+        instance_ids: list[str] | None = None,
+        incomplete_only: bool = False,
+    ) -> list[BotWorkspaceOperation]:
+        """列出工作区或指定实例的操作，可按未完成阶段过滤。"""
+        stmt = select(BotWorkspaceOperation).where(BotWorkspaceOperation.workspace_id == str(workspace_id))
+        if instance_ids is not None:
+            if not instance_ids:
+                return []
+            stmt = stmt.where(BotWorkspaceOperation.instance_id.in_(instance_ids))
+        if incomplete_only:
+            stmt = stmt.where(BotWorkspaceOperation.phase.notin_(("completed", "conflict")))
+        result = await self.db.execute(
+            stmt.order_by(BotWorkspaceOperation.updated_at.desc(), BotWorkspaceOperation.request_id.desc())
+        )
+        return list(result.scalars().all())
+
+    async def has_blocking_workspace_operation(self, instance_id: str) -> bool:
+        """判断实例是否仍有尚未完成的下架阻断操作。"""
+        return bool(
+            await self.db.scalar(
+                select(BotWorkspaceOperation.request_id)
+                .where(
+                    BotWorkspaceOperation.instance_id == str(instance_id),
+                    BotWorkspaceOperation.action == "unpublish",
+                    BotWorkspaceOperation.phase.notin_(("completed", "conflict")),
+                )
+                .limit(1)
+            )
+        )
+
+    async def list_blocked_unpublish_instance_ids(self, *, workspace_id: str | None = None) -> set[str]:
+        """列出正由上架命令阻断的实例，供列表、调度与订阅统一排除。"""
+        stmt = select(BotWorkspaceOperation.instance_id).where(
+            BotWorkspaceOperation.action == "unpublish",
+            BotWorkspaceOperation.phase.notin_(("completed", "conflict")),
+            BotWorkspaceOperation.instance_id.is_not(None),
+        )
+        if workspace_id:
+            stmt = stmt.where(BotWorkspaceOperation.workspace_id == str(workspace_id))
+        result = await self.db.execute(stmt)
+        return {str(value) for value in result.scalars().all() if value}
