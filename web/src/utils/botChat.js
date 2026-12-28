@@ -30,6 +30,14 @@ export const botChatMessage = (item) => {
   const summary = String(item?.summary || envelope.summary || '').trim()
   const detail = String(envelope.report?.markdown || '').trim()
   const status = statusMeta(item)
+  if (item?.start_failed) {
+    return {
+      label: '未能启动',
+      tone: 'danger',
+      text: `运行未能启动：${item.error_code || '未知错误'}。已有输入和材料未改动。`,
+      detail: ''
+    }
+  }
   if (item?.status === 'NEEDS_YOU') {
     return {
       text: summary || '这一步需要你确认后继续。',

@@ -277,6 +277,31 @@ async def get_service_observability(
     )
 
 
+@bot_compat.get("/bots/overview/items")
+async def list_overview_items(
+    plane_workspace_id: str | None = None,
+    status: str | None = None,
+    limit: int = Query(20, ge=1, le=100),
+    cursor: str | None = None,
+    authorization: str | None = Header(None),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Plane 用户态聚合事项：沿用委托身份、工作区绑定与可问范围。"""
+    bot_service.require_enabled()
+    user = _require_user(user)
+    _require_delegated_workspace(authorization, plane_workspace_id)
+    items, next_cursor = await bot_service.list_overview_items(
+        db,
+        user=user,
+        status=status or "",
+        limit=limit,
+        cursor=cursor,
+        plane_workspace_id=plane_workspace_id,
+    )
+    return {"items": items, "next_cursor": next_cursor}
+
+
 @bot_compat.get("/bots/{instance_id}")
 async def get_bot(
     instance_id: str,
@@ -511,7 +536,7 @@ async def review_memory(
     user: User | None = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    """确认审阅一次夜间整理修订。"""
+    """应用或退回一次夜间整理修订。"""
     bot_service.require_enabled()
     _require_user(user)
     instance = await bot_service.get_instance(db, user=user, instance_id=instance_id, for_manage=True)
@@ -521,6 +546,7 @@ async def review_memory(
         user=user,
         revision=int(payload.get("revision") or 0),
         request_id=str(payload.get("request_id") or ""),
+        accepted=payload.get("accepted", True),
     )
 
 

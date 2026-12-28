@@ -1,20 +1,13 @@
 <template>
   <main class="bots-view">
-    <div v-if="instancesLoading && !instance" class="page-state" role="status">
+    <BotOverview v-if="!instanceId" />
+    <div v-else-if="instancesLoading && !instance" class="page-state" role="status">
       <Loader2 :size="16" class="spinning" />
       正在加载 Bot…
     </div>
     <div v-else-if="instancesError && !instance" class="page-state page-state--error" role="alert">
       <span>{{ instancesError }}</span>
       <button type="button" class="btn" @click="reloadInstances">重试</button>
-    </div>
-    <div v-else-if="!instanceId" class="page-empty">
-      <h2>选择一个常驻 Bot</h2>
-      <p>从左侧 Bot 区进入，直接开始对话，或查看事项和设置。</p>
-      <span class="empty-actions">
-        <RouterLink to="/agent-manage?tab=bots" class="btn">返回智能体</RouterLink>
-        <RouterLink to="/bot-templates" class="btn btn-primary">打开模板库</RouterLink>
-      </span>
     </div>
     <div v-else-if="instancesLoaded && !instance" class="page-empty">
       <h2>Bot 不存在或不可见</h2>
@@ -24,46 +17,71 @@
 
     <div v-else-if="instance" class="bot-page">
       <header class="bot-header">
-        <div class="bot-identity">
-          <BotAvatar :avatar="instance.display?.avatar" :name="botName(instance)" :size="34" />
-          <div class="identity-copy">
-            <div class="identity-title">
-              <h1>{{ botName(instance) }}</h1>
-              <span
-                class="status-dot"
-                :class="`status-dot--${statusTone(instance)}`"
-                aria-hidden="true"
-              ></span>
-              <span class="status-text">{{ statusLabel(instance) }}</span>
+        <div class="bot-header-row">
+          <div class="bot-identity">
+            <BotAvatar :avatar="instance.display?.avatar" :name="botName(instance)" :size="40" />
+            <div class="identity-copy">
+              <div class="identity-title">
+                <h1>{{ botName(instance) }}</h1>
+                <span class="meta-badge">{{ visibilityLabel(instance) }}</span>
+                <span class="meta-badge" :class="`meta-badge--${automationTone(instance)}`">
+                  {{ automationLabel(instance) }}
+                </span>
+              </div>
+              <p class="purpose-text">{{ purposeText || '职责尚未填写，仍可按当前授权派发。' }}</p>
+              <p v-if="purposePending" class="purpose-pending">
+                职责由名称回填，可能不够准确。
+                <RouterLink
+                  v-if="instance.can_manage"
+                  :to="`/bots/${instance.instance_id}/settings/profile`"
+                >
+                  补充职责
+                </RouterLink>
+                <span v-else>由启用者补充，不影响派发。</span>
+              </p>
+              <p class="header-meta">
+                <span
+                  class="status-dot"
+                  :class="`status-dot--${statusTone(instance)}`"
+                  aria-hidden="true"
+                ></span>
+                <span>{{ statusLabel(instance) }}</span>
+                <span aria-hidden="true">·</span>
+                <span>{{ botLastActivityLabel(instance) }}</span>
+                <span v-if="profileSyncWarning" class="sync-inline"
+                  >· {{ profileSyncWarning }}</span
+                >
+              </p>
             </div>
-            <p>{{ instance.bot?.purpose || '常驻处理事项的 Bot' }}</p>
+          </div>
+          <div class="header-actions">
+            <button
+              type="button"
+              class="icon-btn"
+              :aria-label="refreshing ? '正在刷新' : '刷新 Bot'"
+              :disabled="refreshing"
+              @click="refresh()"
+            >
+              <RefreshCw :size="15" :class="{ spinning: refreshing }" />
+            </button>
+            <button
+              ref="workspaceToggleRef"
+              type="button"
+              class="btn workspace-toggle"
+              :aria-expanded="inspectorOpen"
+              aria-controls="bot-inspector"
+              @click="toggleInspector"
+            >
+              <PanelRight :size="15" aria-hidden="true" />
+              工作区
+              <span v-if="needsYouCount" class="header-count">{{ needsYouCount }}</span>
+            </button>
+            <RouterLink :to="overviewHref" class="btn overview-back">总览</RouterLink>
+            <RouterLink to="/agent-manage?tab=bots" class="btn btn-ghost">返回智能体</RouterLink>
+            <RouterLink to="/agent" class="btn btn-ghost">回主对话</RouterLink>
           </div>
         </div>
-        <div class="header-actions">
-          <button
-            type="button"
-            class="icon-btn"
-            :aria-label="refreshing ? '正在刷新' : '刷新 Bot'"
-            :disabled="refreshing"
-            @click="refresh"
-          >
-            <RefreshCw :size="15" :class="{ spinning: refreshing }" />
-          </button>
-          <button
-            ref="workspaceToggleRef"
-            type="button"
-            class="btn workspace-toggle"
-            :aria-expanded="inspectorOpen"
-            aria-controls="bot-inspector"
-            @click="toggleInspector"
-          >
-            <PanelRight :size="15" aria-hidden="true" />
-            工作区
-            <span v-if="needsYouCount" class="header-count">{{ needsYouCount }}</span>
-          </button>
-          <RouterLink to="/agent-manage?tab=bots" class="btn btn-ghost">返回智能体</RouterLink>
-          <RouterLink to="/agent" class="btn btn-ghost">回主对话</RouterLink>
-        </div>
+        <BotWorkAgreement :instance="instance" />
       </header>
 
       <p v-if="notice" class="notice" role="status" :class="`notice--${notice.kind}`">
@@ -264,11 +282,25 @@ import BotAutomationsPanel from '@/components/bots/BotAutomationsPanel.vue'
 import BotChatPanel from '@/components/bots/BotChatPanel.vue'
 import BotItemsPanel from '@/components/bots/BotItemsPanel.vue'
 import BotMemoryPanel from '@/components/bots/BotMemoryPanel.vue'
+import BotOverview from '@/components/bots/BotOverview.vue'
 import BotRunsPanel from '@/components/bots/BotRunsPanel.vue'
+import BotWorkAgreement from '@/components/bots/BotWorkAgreement.vue'
+import { useVisiblePolling } from '@/composables/useVisiblePolling'
 import { botApi } from '@/apis/bot_api'
 import { useBotsStore } from '@/stores/bots'
 import { useUserStore } from '@/stores/user'
 import { botUsesPlane } from '@/utils/botRuns'
+import {
+  clearOverviewReturn,
+  overviewTabFromQuery,
+  readOverviewReturn
+} from '@/utils/botOverview'
+import {
+  botApprovalLabel,
+  botLastActivityLabel,
+  botPurpose,
+  botPurposePending
+} from '@/utils/botPresentation'
 
 const route = useRoute()
 const botsStore = useBotsStore()
@@ -296,15 +328,16 @@ const canAttachWorkspace = computed(() => {
   const current = instance.value
   return Boolean(
     current &&
-      botUsesPlane(current) &&
-      !current.plane_workspace &&
-      current.visibility !== 'workspace' &&
-      current.status !== 'INVALID' &&
-      String(current.owner_uid || '') === String(userStore.uid || '')
+    botUsesPlane(current) &&
+    !current.plane_workspace &&
+    current.visibility !== 'workspace' &&
+    current.status !== 'INVALID' &&
+    String(current.owner_uid || '') === String(userStore.uid || '')
   )
 })
 const refreshing = ref(false)
 const notice = ref(null)
+const profileSyncWarning = ref('')
 const activePanel = ref('items')
 const attachState = ref(null)
 const focusedItemId = ref('')
@@ -317,6 +350,13 @@ const inspectorRef = ref(null)
 const workspaceToggleRef = ref(null)
 let loadVersion = 0
 
+const overviewHref = computed(() => {
+  const tab = route.query.tab
+    ? overviewTabFromQuery(route.query.tab)
+    : readOverviewReturn()?.tab || 'needs'
+  return { path: '/bots', query: { tab } }
+})
+
 const panels = computed(() =>
   allPanels.filter(
     (panel) => panel.id !== 'automations' || instance.value?.automation_state !== 'none'
@@ -324,6 +364,8 @@ const panels = computed(() =>
 )
 
 const botName = (bot) => bot?.display?.name || bot?.bot_slug || 'Bot'
+const purposeText = computed(() => botPurpose(instance.value || {}))
+const purposePending = computed(() => botPurposePending(instance.value || {}))
 const visibilityLabel = (bot) => {
   if (bot.visibility === 'workspace') return '工作区'
   if (bot.visibility === 'team') return '团队'
@@ -347,6 +389,13 @@ const automationLabel = (bot) => {
   if (bot.automation_state === 'blocked') return '自动化不可用'
   return '仅派发'
 }
+const automationTone = (bot) => {
+  if (bot.automation_state === 'approved') return 'accent'
+  if (bot.automation_state === 'pending_approval' || bot.automation_state === 'blocked') {
+    return 'warning'
+  }
+  return 'muted'
+}
 const needsYouCount = computed(() => Number(instance.value?.counts?.needs_you || 0))
 const activeItemsCount = computed(() => {
   const counts = instance.value?.counts || {}
@@ -360,13 +409,13 @@ const activeItemsCount = computed(() => {
 const accessSummary = computed(() => {
   if (!instance.value) return ''
   const visibility = visibilityLabel(instance.value)
-  return `${visibility} · ${automationLabel(instance.value)}`
+  return `${visibility} · ${automationLabel(instance.value)} · ${botApprovalLabel(instance.value)}`
 })
 
 const reloadInstances = () =>
   botsStore
     .loadInstances({ force: true })
-    .then(refresh)
+    .then(() => refresh())
     .catch(() => undefined)
 
 const openAttach = async () => {
@@ -403,18 +452,21 @@ const confirmAttach = async () => {
   }
 }
 
-const refresh = async () => {
+const refresh = async ({ quiet = false } = {}) => {
   if (!instanceId.value) {
     instance.value = null
     return
   }
   const version = ++loadVersion
-  refreshing.value = true
-  notice.value = null
+  if (!quiet) {
+    refreshing.value = true
+    notice.value = null
+  }
   try {
     const fresh = await botApi.getInstance(instanceId.value)
     if (version !== loadVersion) return
     instance.value = fresh
+    profileSyncWarning.value = ''
     const index = botsStore.instances.findIndex((item) => item.instance_id === fresh.instance_id)
     if (index >= 0) botsStore.instances.splice(index, 1, fresh)
   } catch (failure) {
@@ -422,6 +474,8 @@ const refresh = async () => {
     const status = failure?.status ?? failure?.response?.status
     if (status === 404) {
       instance.value = null
+    } else if (quiet) {
+      profileSyncWarning.value = 'Bot 信息更新暂时中断'
     } else {
       notice.value = {
         kind: 'error',
@@ -433,6 +487,11 @@ const refresh = async () => {
     if (version === loadVersion) refreshing.value = false
   }
 }
+
+useVisiblePolling(() => refresh({ quiet: true }), {
+  intervalMs: 15000,
+  enabled: () => Boolean(instanceId.value)
+})
 
 const selectPanel = (panelId) => {
   activePanel.value = panelId
@@ -518,6 +577,8 @@ const syncPanelFromRoute = () => {
     focusedItemId.value = itemId
     activePanel.value = 'items'
     inspectorOpen.value = true
+  } else {
+    focusedItemId.value = ''
   }
 }
 
@@ -532,9 +593,15 @@ watch(
     inspectorOpen.value = desktopQuery?.matches ?? false
     activePanel.value = 'items'
     focusedItemId.value = ''
+    profileSyncWarning.value = ''
+    if (!instanceId.value) {
+      instance.value = null
+      return
+    }
     if (!botsStore.hasLoaded) {
       await botsStore.loadInstances().catch(() => undefined)
     }
+    if (!route.query.item) clearOverviewReturn()
     instance.value = storeInstance.value || null
     syncPanelFromRoute()
     await refresh()
@@ -549,9 +616,11 @@ watch(panels, (available) => {
 
 onMounted(async () => {
   desktopQuery?.addEventListener('change', handleDesktopChange)
+  if (!instanceId.value) return
   if (!botsStore.hasLoaded) {
     await botsStore.loadInstances().catch(() => undefined)
   }
+  if (!route.query.item) clearOverviewReturn()
   instance.value = storeInstance.value || null
   syncPanelFromRoute()
   await refresh()
@@ -581,37 +650,77 @@ onUnmounted(() => {
 .bot-header {
   display: flex;
   flex: 0 0 auto;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
   min-height: 62px;
-  padding: 10px 18px;
+  padding: 12px 18px;
   border-bottom: 1px solid var(--gray-150);
   background: var(--gray-0);
 }
 
-.bot-identity {
+.bot-header-row {
   display: flex;
   min-width: 0;
-  align-items: center;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.bot-identity {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: flex-start;
   gap: 10px;
 }
 
 .identity-copy {
+  flex: 1;
   min-width: 0;
 }
 
 .identity-title {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
 }
 
 .identity-title h1 {
   margin: 0;
-  font-size: 15px;
-  font-weight: 600;
-  line-height: 1.3;
+  color: var(--color-text);
+  font-family: var(--font-editorial);
+  font-size: 22px;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  line-height: 1.35;
+}
+
+.meta-badge {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--gray-100);
+  color: var(--color-text-secondary);
+  font-size: 10px;
+  line-height: 17px;
+  white-space: nowrap;
+}
+
+.meta-badge--accent {
+  background: var(--main-50);
+  color: var(--main-700);
+}
+
+.meta-badge--warning {
+  background: var(--color-warning-50);
+  color: var(--color-warning-700);
+}
+
+.meta-badge--muted {
+  background: var(--gray-100);
+  color: var(--color-text-secondary);
 }
 
 .status-dot {
@@ -633,26 +742,52 @@ onUnmounted(() => {
   background: var(--color-error-500);
 }
 
-.status-text {
+.purpose-text {
+  max-width: 760px;
+  margin: 3px 0 0;
   color: var(--color-text-secondary);
-  font-size: 11px;
+  font-size: 13px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
 }
 
-.identity-copy p {
-  max-width: 620px;
-  margin: 2px 0 0;
-  overflow: hidden;
-  color: var(--color-text-secondary);
-  font-size: 11px;
-  line-height: 1.4;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.purpose-pending {
+  margin: 3px 0 0;
+  color: var(--color-warning-700);
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.purpose-pending a {
+  margin-left: 4px;
+  color: var(--main-color);
+  text-decoration: none;
+}
+
+.purpose-pending a:hover {
+  text-decoration: underline;
+}
+
+.header-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin: 5px 0 0;
+  color: var(--color-text-tertiary);
+  font-size: 10px;
+}
+
+.sync-inline {
+  color: var(--color-warning-700);
 }
 
 .header-actions {
   display: flex;
   flex: 0 0 auto;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: 6px;
 }
 
@@ -930,7 +1065,9 @@ onUnmounted(() => {
 .page-empty h2 {
   margin: 0;
   color: var(--color-text);
-  font-size: 15px;
+  font-family: var(--font-editorial);
+  font-size: 22px;
+  font-weight: 500;
 }
 
 .page-empty p {
@@ -1001,8 +1138,9 @@ onUnmounted(() => {
     padding: 8px 12px;
   }
 
-  .identity-copy p {
-    display: none;
+  .bot-header-row {
+    flex-wrap: wrap;
+    gap: 8px;
   }
 
   .header-actions .btn-ghost {

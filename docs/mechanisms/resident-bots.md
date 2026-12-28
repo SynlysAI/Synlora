@@ -6,7 +6,7 @@
 
 - `agents.config_json.bot` 是可发布声明；`bot_instances` 保存一次启用及可见性、配额和开关。
 - `bot_items` 一本账，保存完成标准 `done_means` 与关闭说明 `close_note`；`bot_item_events` 是按全局 `seq` 追加的事件流；`bot_automations` 保存定时、事件、四处看看与夜间整理。
-- 实例记忆在 `bot_memories` 与 `bot_memory_revisions`，正文只给 owner 与管理员读写。
+- `bot_memories` 保存当前生效记忆与生效修订号，`bot_memory_revisions` 追加保存全部修订；夜间整理只写入待审修订，确认前不更新生效正文。正文只给 owner 与管理员读写。
 - `bot_plan_imports` 保存 Plane 旧计划到实例、自动化的稳定映射，`bot_plan_import_requests` 保存导入与回滚请求的幂等结果。
 - `bot_dispatch_samples` 只保存事项 ID、人工标签和稳定原因码；`bot_alert_states` 只保存告警状态、聚合值与阈值。
 - Plane 的绑定、授权、投递与收件箱仍是 Plane 侧数据，Synlora 不复制完整报告正文或用本地状态替代授权。
@@ -16,6 +16,20 @@
 `GET /api/bots/{instance_id}/chat` 只读取当前用户在该实例下的 `DISPATCH` 事项，按创建时间正序返回；其他成员、自动化、事件、工具调用和隐藏运行内容不进入主对话。主对话是既有事项账本的只读投影，不单独复制消息存储。
 
 每次发送仍创建独立事项、AgentRun、线程和授权。服务端在构造下一次派发任务时，只读取同一用户最近六个已完成轮次的用户原文与最终摘要，写入任务上下文的 `chat_history`；因此模型可以承接已展示对话，但跨轮运行状态与短期凭据仍彼此隔离。上一条轮次仍在运行或等待回答时，页面阻止发送下一条消息，避免跳过未完成上下文。
+
+## 跨 Bot 总览
+
+`GET /api/bots/overview/items` 与 `GET /api/v1/bots/overview/items` 只读聚合当前用户此刻可问的 `ACTIVE` 实例事项：只接受 `NEEDS_YOU` / `IN_PROGRESS`，默认 20 条、最大 100 条，响应为 `{ items: bot-item.v1[], next_cursor }`，按 `updated_at DESC, item_id DESC` 稳定分页。个人与团队实例沿用 Synlora 作用域；工作区实例在服务层按工作区分批调用 Plane `authorize-ask`，最终以 Plane 返回的可问名单为准，`plane_unavailable` 原样失败而不返回空列表。
+
+总览不返回记忆正文、已关闭历史、建议、计划或已删除数据。`/bots` 未选择实例时渲染同构总览；事项行通过 `?panel=items&item={item_id}` 进入所属实例，由事项面板补齐缺失首屏数据并聚焦；总览用 `sessionStorage` 记录返回页签、滚动位置与触发项。Plane Dock 的总览由 BFF 在有效工作区绑定与决策收件人校验之后再向前端返回，并额外提供「Bot 总览」「待处理 N」入口。
+
+## 记忆审阅与自动化边界
+
+夜间整理输出通过 `apply_upkeep_output` 追加 `author_kind=upkeep` 的待审修订，不改 `bot_memories.content` 与生效修订号，因此运行注入、整理提示词和页面当前正文在人工确认前都保持旧版本。`GET /memory` 返回当前生效正文与 `pending_review_revision`；修订详情返回 `pending`、`previous_revision` 与 `previous_content`（待审对比当前生效版，历史对比上一版）。
+
+`POST /memory/review` 的 `accepted=true` 把最新待审修订写入生效正文并追加 `memory.reviewed`；`accepted=false` 退回建议且保持正文不变，同样追加事件并收敛 Plane 收件箱。只有最新待审整理修订可以应用或退回；已退回、已被取代或已有人工写入时返回 `bot_revision_conflict`。升级前已经写入生效正文但尚无审阅事件的整理修订仍标记待审，界面按「已生效 · 待确认」展示并只允许确认收敛，退回返回 `bot_revision_conflict`。人工保存、撤销或新的整理修订都会直接追加新修订并取代旧待审。追加修订（含 `apply_upkeep_output` 与人工写入/撤销）和 `acknowledge_memory_review` 以 `bot_memories` 行锁串行化；`read_memory` 与 `read_memory_revision` 只读取已提交事实。
+
+`update_automation` 在修改结果仍为启用时重新校验目录 `automation_state=approved`、实例 `ACTIVE` 与四处看看/夜间整理开关；暂停、关闭和删除始终允许，暂停实例或撤销批准后不能重新启用或编辑仍启用的自动化。调度器仍每次检查实例状态、批准与开关（四处看看/夜间整理），被阻塞的自动化只推进计划并记录跳过，不创建事项。模板启用以 `bot_slug` 引用目录声明，只创建实例，不改写模板定义；界面展示版本与边界，不展示提示词或工具参数全文。
 
 ## 运行与授权
 
@@ -64,7 +78,9 @@ Plane 导出的每项旧计划带稳定 `plan_id`、`legacy-plan-<plan_id>` 幂�
 
 - 声明与回填：`backend/package/yuxi/agents/bot_manifest.py`、`backend/package/yuxi/services/bot_backfill.py`。
 - 账本、调度与迁移：`backend/package/yuxi/services/bot_service.py`、`bot_scheduler.py`、`bot_plan_import.py`、`backend/package/yuxi/repositories/bot_*.py`。
+- 记忆审阅与自动化边界：`backend/package/yuxi/services/bot_memory_service.py` 的 `read_memory` / `read_memory_revision` / `apply_upkeep_output` / `acknowledge_memory_review`、`backend/package/yuxi/services/bot_service.py` 的 `update_automation`、`web/src/components/bots/BotMemoryPanel.vue`、`web/src/components/bots/BotAutomationsPanel.vue`。
 - 主对话投影：`backend/server/routers/bot_router.py`、`backend/package/yuxi/services/bot_service.py` 的 `list_chat` / `_chat_history`、`web/src/components/bots/BotChatPanel.vue`。
+- 跨 Bot 总览：`backend/package/yuxi/services/bot_service.py` 的 `list_overview_items` / `_askable_instances`、`backend/server/routers/bot_router.py`、`backend/server/routers/bot_compat_router.py`、`web/src/views/BotsView.vue`、`web/src/components/bots/BotOverview.vue`。
 - 观测与告警：`backend/package/yuxi/services/bot_observability_service.py`、`backend/package/yuxi/services/plane_projection_loop.py`。
 - 周报 Bot：`backend/package/yuxi/agents/presets/plane_automation/weekly_report.py`、`backend/package/yuxi/services/plane_mcp_client.py`、`backend/package/yuxi/agents/tool_approval.py`、`backend/test/unit/agents/test_weekly_report_bot.py`。
-- 验证：`backend/test/unit/agents/test_bot_backfill.py`、`backend/test/integration/services/test_bot_ledger.py`、`backend/test/integration/api/test_bot_chat_api.py`、`backend/test/integration/services/test_bot_m5_migration.py`、`backend/test/integration/services/test_schema_migration_version.py` 与 Plane 仓库 M5 验收记录。
+- 验证：`backend/test/unit/agents/test_bot_backfill.py`、`backend/test/integration/services/test_bot_ledger.py`、`backend/test/integration/api/test_bot_chat_api.py`、`backend/test/integration/api/test_bot_overview_api.py`、`backend/test/integration/services/test_bot_m5_migration.py`、`backend/test/integration/services/test_schema_migration_version.py` 与 Plane 仓库 M5 验收记录。

@@ -2,7 +2,7 @@
 
 | 项目     | 内容                                                                                                                                                                                                                                                                        |
 | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 文档状态 | M3–M5 已实现；2026-12-28 起 Bot 首页以主对话为主、设置按模块拆分                                                                                                                                                                                                           |
+| 文档状态 | M3–M5 已实现；2026-12-28 起 Bot 首页以主对话为主、设置按模块拆分；同事式协作 Phase 1–3 已实现，待 92 验收                                                                                                                                                                   |
 | 日期     | 2026-12-28                                                                                                                                                                                                                                                                  |
 | 对应决策 | [常驻 Bot：主会话加常驻 Bot，账本在 Synlora](../develop-guides/decisions/proposed/2026-12-25-resident-bots.md)                                                                                                                                                              |
 | 上游契约 | Plane 仓库的 [Bot 声明与目录 v2](https://github.com/SynlysAI/plane/blob/main/docs/contracts/agent-integration/bot-manifest.v2.md) 与 [Bot 协议 v1](https://github.com/SynlysAI/plane/blob/main/docs/contracts/agent-integration/bot-protocol.v1.md)（合入 main 后链接生效） |
@@ -75,6 +75,8 @@ Synlora 侧要回答：常驻 Bot 在侧栏怎么被看见、怎么进入它的�
 10. 头像只表达身份：24 个内置头像（每类 4 个）按分类选，选中态用外圈描边；上传限 PNG、SVG、JPG，≤1 MB，正方形裁切。
 11. 未绑定 Plane 的用户只看到自己的纯 Synlora 实例，没有工作区徽标，也没有收件箱。
 12. 错误不悄悄换人：目录不可用给重试，实例失效停跑并给「重新选择」，授权失败与并发已满都不排队、不假装成功。
+13. 夜间记忆整理只生成待审修订，确认前不覆盖当前生效正文，也不进入运行注入；待审差异对比当前生效版本，可应用或退回，退回不产生重复修订。
+14. 自动化在实例状态、目录批准或对应开关阻塞时显示真实原因并禁用运行/编辑；暂停始终可用。执行过程的依据先显示中文类型与短标识，完整引用留在技术详情。
 
 ## 6. 字段来源、边界与可访问性
 
@@ -84,7 +86,7 @@ Synlora 侧要回答：常驻 Bot 在侧栏怎么被看见、怎么进入它的�
 | 主对话       | `GET /api/bots/{instance_id}/chat` 返回当前用户的 `DISPATCH` 事项，继续使用 `bot-item.v1`；每个事项仍绑定独立 `run`，不返回其他成员或工具过程 |
 | 事项与决策卡 | `bot-item.v1` 的 `status`、`source`、`title`、`summary`、`done_means`、`close_note`、`decision`、`answer`、`result`、`evidence_refs`                                 |
 | 自动化       | `bot-automation.v1` 的 `kind`、`schedule`、`events`、`enabled`、`next_run_at`、`last_run`                                                                            |
-| 记忆         | 实例记忆正文、修订列表与 diff 摘要                                                                                                                                   |
+| 记忆         | 当前生效正文、待审修订与相对当前/上一版的 diff；修订详情含 `pending`、`previous_revision`、`previous_content`                                                        |
 | 运行         | `bot-run.v1` 的 `kind`、`status`、`requester`、时间、错误与结果                                                                                                      |
 | 设置与草稿   | `bot-instance.v1` 的可见性、谁能问、审批模式、开关与配额、`notification`；声明的 `purpose`、`avatar`、`capabilities`、`automation_defaults`、`notification_defaults` |
 | 模板库       | 目录的 `bot`、`automation_state` 与 `capability_summary`                                                                                                             |
@@ -156,3 +158,57 @@ Synlora 侧要回答：常驻 Bot 在侧栏怎么被看见、怎么进入它的�
 - 内置 Plane 角色的定时、事件和四处看看在未接入工作区时显示「需接入 Plane」并停止调度，夜间记忆整理不受影响。已绑定巡检缺少 `changed_chains` 时显示“巡检无效”，只有明确收到空数组才显示“无变化”。
 - 侧栏合并为单一「智能体」入口：对话智能体、常驻 Bot、模型供应商、定时任务四个页签；Bot 快速列表与「模板库/新建 Bot」保留在侧栏，Bot 详情与模板库提供返回智能体入口。
 - 周报 Bot 仍只支持人工派发，`automation_state=none` 时不显示自动化页签；设置页说明「周报正式提交始终需要审批」，不提供无效的「总是允许」选项。
+
+## 13. 同事式协作 Phase 1（2026-12-28）
+
+- Bot 页头在头像与名称下展示一句话职责、可见性、自动化状态、最近活动和工作约定（谁能问、审批、能力、自动化、记忆），并说明能力会按当前授权收窄。
+- `purpose_pending` 对 owner 与管理员显示「补充职责」入口，跳到设置的基本资料模块；普通成员只看到「由启用者补充，不影响派发」。设置中补充 `purpose` 并保存后，服务端清除待补标记；共享定义由创建者维护。
+- 对话空态按当前页面（无页面上下文时按未限定建议）展示最多两条真实 `entry_hints`，点击只填入任务，不自动发送。输入框显示「交给它一件事」，完成标准展开后显示「怎样才算完成？（可选）」与示例 placeholder。
+- 派发回执按真实事项状态区分进行中、排队中、待你处理、建议与未能启动；`start_failed` 展示稳定错误码并保留任务和完成标准草稿。未能启动的事项直接显示在对话与事项中，不伪装成普通失败。
+- 事项卡展示来源、发起人、更新时间、完成标准、关闭说明与可读状态；空分组隐藏，已关闭默认折叠。协议事件转换为用户语言，连续同阶段 `item.progress` 合并并标注更新次数，默认展示最近 12 条摘要；运行 ID、证据 ID、结构化结果与脱敏后原始事件收进「技术详情」。
+- 页面可见时每 15 秒静默刷新实例、事项和当前展开的运行过程；刷新不闪 loading、不清空已有内容、不覆盖任务/完成标准/关闭说明草稿。失败保留当前内容并显示可重试提示，恢复后清除。
+- 模板库展示职责、能力摘要、自动化状态与职责待补提示；模板详情展示最多两条真实入口建议。
+- 模板库与 Bot 页使用系统编辑字体栈处理完整页面标题与空态，Dock、正文、列表继续沿用现有 sans 与密度，不引入远程字体、渐变、发光或装饰性动效。
+
+验证：
+
+- `pnpm run test:unit`：完整单测集 499 项通过；其中 `bot*.test.js` 30 项覆盖工作约定、排序、建议优先级、回执、时间线合并与脱敏、未能启动回复。
+- `pnpm run lint:check`：通过。
+- `pnpm run build`：通过。
+- 后端真实 PostgreSQL 用例 `test_bot_definition_update_preserves_pending_automation_and_role_boundaries`：通过；相关 Bot 单元 57 项通过。
+- 本地 Vite 浏览器夹具（`web/test/browser/bot-workspace.fixture.*`）使用真实 `BotsView` 与模拟 `botApi`：Playwright 74 项断言通过，覆盖 390 / 1440、深色、空态建议、派发回执、未能启动、可读时间线、15 秒静默刷新、失败恢复与对话/关闭草稿保护；控制台错误 0。结果与 Plane 侧共用本机 `.playwright-cli/phase1/` 证据，不入库。
+
+未验证：真实后端整页权限联动、92 / 93 部署后表现、Firefox / Safari、真实触屏与读屏设备。Phase 2 见下一节。
+
+## 14. 同事式协作 Phase 2（2026-12-28）
+
+- 新增只读聚合接口 `GET /api/bots/overview/items` 与 v1 兼容端点 `GET /api/v1/bots/overview/items`。只接受 `status=NEEDS_YOU|IN_PROGRESS`、`limit`（默认 20、最大 100）和不透明 `cursor`；按 `updated_at DESC`、`item_id DESC` 稳定分页，非法状态/游标返回 `bot_invalid_request`（422）。
+- 聚合只覆盖当前用户可问的 `ACTIVE` 实例：个人与团队沿用 Synlora 作用域，工作区实例按工作区分批调用 Plane `authorize-ask` 校验成员与 `ask_scope`；Plane 不可达返回 `plane_unavailable`（503），不把失败伪装成空列表。v1 端点支持可选 `plane_workspace_id`，委托令牌中的工作区声明与请求不一致时返回 403。
+- `/bots` 未选择实例时展示 Bot 总览，侧栏 Bot 区提供「总览」入口：页头保留编辑字体标题，页签区分「需要你处理」与「正在负责」并显示计数；事项行展示决策/最新摘要、Bot、来源、发起人、更新时间与状态；支持游标「加载更多」；队伍区域展示职责、状态、计数、最近活动、能力与交付入口。
+- 宽屏采用「事项 7 列 + 队伍 5 列」；`1024px` 改为单列事项与两列队伍；`600px` 以下全部单列。空队伍提供模板库与一句话创建；无待处理引导查看队伍；无进行中事项时提供最多三位可派发 Bot 的首任务入口，明确只填入任务、不自动派发。
+- 总览支持通过 `?tab=needs|active` 直达页签；点击事项进入 `/bots/{instance_id}?panel=items&item={item_id}`，事项面板缺失首屏数据时单独读取并展开；返回总览恢复原页签、滚动位置与触发项焦点。
+- 总览在页面可见时每 15 秒静默刷新实例与已加载分页；刷新失败保留已有事项与队伍并给重试，恢复后清除提示；被权限过滤为空的页会自动向前补足以避免假空态。
+- 复用现有颜色、字号、控件与 `--font-editorial`，不引入远程字体、渐变、发光或装饰性动效。
+
+验证：
+
+- 后端真实 PostgreSQL + HTTP：`backend/test/integration/api/test_bot_overview_api.py` 2 项通过，连同 `test_bot_chat_api.py`、Bot 路由与服务定向用例共 47 项通过；`ruff check` 与 `ruff format --check` 通过。
+- 前端：新增 `web/test/unit/botOverview.test.js`，`botOverview`、`botPresentation`、`botItemsDeepLink` 定向 13 项通过；完整 `pnpm run test:unit` 504 项中 503 项通过，唯一失败为范围外的 `model_context_catalog_sync.test.js`（容器内相对路径 `/backend/package/...` 不存在）；`pnpm run lint:check` 与 `pnpm run build` 通过。
+- 本地 Vite 浏览器夹具（`web/test/browser/bot-overview.fixture.*`）使用真实 `BotsView`/`BotOverview` 与模拟 `botApi`：Playwright 51 项断言通过，覆盖 375 / 1024 / 1440、深色、页签深链、分页、决策摘要、返回滚动与焦点恢复、15 秒静默刷新、局部降级、无 Bot 与空事项；控制台错误 0。结果与 Plane 共用本机 `.playwright-cli/phase2/` 证据，不入库。
+
+未验证：真实后端整页权限联动、92 / 93 部署后表现、Firefox / Safari、真实触屏与读屏设备。Phase 3 见下一节。
+
+## 15. 同事式协作 Phase 3（2026-12-28）
+
+- 模板库展示来源、语义化版本与「模板规则」：启用只创建独立实例，不改写模板定义；无人值守按目录批准状态说明；记忆整理需人工确认。启用确认写明不会自动运行；详情继续不展示提示词与工具参数全文。
+- 记忆审阅改为真实待审闭环：夜间整理只追加 `bot_memory_revisions` 待审修订，不更新 `bot_memories` 当前生效正文，`load_memory_for_run` 在确认前继续注入旧正文。`GET /memory` 返回生效版本与 `pending_review_revision`；单版详情返回 `pending`、`previous_revision`、`previous_content`；`POST /memory/review` 支持 `accepted=true` 应用与 `accepted=false` 退回，已退回或过期修订不能再次应用。升级前已生效但尚无审阅事件的整理记录显示「已生效 · 待确认」，只允许确认收敛，退回返回 `bot_revision_conflict`。待审场景有未保存草稿时阻止决策，历史修订按上一版对比。
+- 自动化编辑器与列表展示只读、建议/待审、站内收件箱边界；阻塞项显示实例状态、批准或开关原因，禁用立即运行与编辑，仍可暂停。`update_automation` 在结果仍启用时重新校验目录批准、实例 `ACTIVE` 与四处看看/夜间整理开关，暂停或撤销批准后不能重新启用。
+- 执行过程展示「依据 · N」可读列表，映射常见引用类型并保留完整引用提示；事项元信息显示已附依据数，仅有依据无运行的事项也可展开；原始引用、运行 ID、结构化结果与脱敏事件仍在技术详情。
+- 复用现有 token 与系统字体栈，不新增远程字体、渐变、发光、装饰性动效或轮询。
+
+验证：
+
+- 后端真实 PostgreSQL：`test_bot_ledger.py -k 'memory or automation'` 16 项通过（含旧数据已生效修订确认收敛与自动化开关边界）；`test_bot_chat_api.py` 2 项与 `test_bot_overview_api.py` 2 项通过；`ruff check` 与 `ruff format --check` 通过。完整组合 `test_bot_ledger.py` + 两份 API 共 65 项中 64 项通过；唯一失败为范围外既有主对话投影用例 `test_chat_history_is_private_and_reuses_only_completed_turns`（`MissingGreenlet`），本任务未改该链路。
+- 前端：完整 `pnpm run test:unit` 509 项通过；`pnpm run lint:check` 与 `pnpm run build` 通过。
+- 本地 Vite 浏览器夹具（`web/test/browser/bot-workspace.fixture.*`）使用真实 `BotsView` 与模拟 `botApi`：Playwright 46 项断言通过，覆盖 375 / 400 / 1440、深浅色、模板版本与规则、待审 diff、应用/退回、草稿保护、自动化阻塞与确认边界、可读依据与原始技术详情；控制台错误 0。截图保存在本机 `.playwright-cli/phase3/`，不入库。
+- 未验证：真实后端整页权限联动、92 部署后表现、Firefox / Safari、真实触屏与读屏设备；93 生产未部署。

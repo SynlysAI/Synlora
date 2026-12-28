@@ -11,10 +11,22 @@
         <button type="button" class="text-btn" @click="loadChat">重试</button>
       </div>
       <div v-else-if="!items.length" class="chat-empty">
-        <BotAvatar :avatar="instance.display?.avatar" :name="botName" :size="42" />
+        <BotAvatar :avatar="instance.display?.avatar" :name="botName" :size="48" />
         <div>
-          <h2>和 {{ botName }} 开始对话</h2>
-          <p>直接说明要完成的事情；需要你确认时，问题会出现在回复下方。</p>
+          <h2>还没有交给它的事。</h2>
+          <p>从一件反复出现、能说清结果的小事开始。建议只会填入任务，不会直接派发。</p>
+          <div v-if="entryHints.length" class="hint-list">
+            <button
+              v-for="hint in entryHints"
+              :key="hint"
+              type="button"
+              class="hint-chip"
+              @click="fillTask(hint)"
+            >
+              试试：{{ hint }}
+            </button>
+          </div>
+          <small>完成标准可以稍后再写，但写清会更便于验收。</small>
         </div>
       </div>
 
@@ -72,11 +84,23 @@
     </div>
 
     <form class="composer" @submit.prevent="send">
+      <p v-if="syncWarning" class="sync-warning" role="status">
+        <span>{{ syncWarning }}</span>
+        <button type="button" class="text-btn" @click="loadChat({ quiet: true })">重试</button>
+      </p>
+      <p
+        v-if="dispatchNotice"
+        class="dispatch-notice"
+        :class="`dispatch-notice--${dispatchNotice.tone}`"
+        :role="dispatchNotice.tone === 'danger' ? 'alert' : 'status'"
+      >
+        {{ dispatchNotice.message }}
+      </p>
       <p v-if="actionError" class="composer-error" role="alert">
         {{ actionError }}
       </p>
       <div class="composer-box" :class="{ 'is-disabled': !instanceActive }">
-        <label for="bot-chat-message" class="sr-only">给 {{ botName }} 发消息</label>
+        <label for="bot-chat-message" class="composer-label">交给它一件事</label>
         <textarea
           id="bot-chat-message"
           ref="composerInput"
@@ -84,7 +108,7 @@
           rows="1"
           maxlength="4000"
           :placeholder="
-            instanceActive ? `给 ${botName} 发消息，说明要完成的事情…` : '当前实例不可用'
+            instanceActive ? '例如：检查本周课题进度，并列出需要我处理的风险' : '当前实例不可用'
           "
           :disabled="!instanceActive"
           @input="resizeComposer"
@@ -113,13 +137,13 @@
           </button>
         </div>
         <div v-if="showCriterion" class="criterion-field">
-          <label for="bot-chat-criterion" class="sr-only">完成标准（可选）</label>
+          <label for="bot-chat-criterion" class="criterion-label">怎样才算完成？（可选）</label>
           <textarea
             id="bot-chat-criterion"
             v-model="doneMeans"
             rows="1"
             maxlength="2000"
-            placeholder="补充怎样算完成；不填也可以发送"
+            placeholder="写清结果或验收方式，Bot 完成时会按此核对"
             :disabled="!instanceActive"
           />
         </div>
@@ -137,7 +161,9 @@ import { ArrowUp, ChevronDown, Loader2 } from '@lucide/vue'
 import BotAvatar from '@/components/BotAvatar.vue'
 import BotDecisionCard from '@/components/bots/BotDecisionCard.vue'
 import { botApi } from '@/apis/bot_api'
+import { useVisiblePolling } from '@/composables/useVisiblePolling'
 import { botChatComposerState, botChatMessage, botChatShouldPoll } from '@/utils/botChat'
+import { botDispatchReceipt, botEntryHints } from '@/utils/botPresentation'
 
 const props = defineProps({
   instance: { type: Object, required: true }
@@ -149,12 +175,14 @@ const composerInput = ref(null)
 const items = ref([])
 const loading = ref(false)
 const loadError = ref('')
+const syncWarning = ref('')
 const draft = ref('')
 const doneMeans = ref('')
 const showCriterion = ref(false)
 const sending = ref(false)
 const answeringId = ref('')
 const actionError = ref('')
+const dispatchNotice = ref(null)
 const statusAnnouncement = ref('')
 let requestVersion = 0
 let pollTimer = null
@@ -163,6 +191,7 @@ let disposed = false
 
 const botName = computed(() => props.instance.display?.name || props.instance.bot_slug || 'Bot')
 const instanceActive = computed(() => props.instance.status === 'ACTIVE')
+const entryHints = computed(() => botEntryHints(props.instance))
 const composerState = computed(() => botChatComposerState(items.value))
 const sendDisabled = computed(
   () =>
@@ -221,12 +250,25 @@ const replaceItem = (updated, { keepBottom = true } = {}) => {
 
 const schedulePolling = () => {
   stopPolling()
-  if (disposed || polling || !botChatShouldPoll(items.value)) return
+  if (
+    disposed ||
+    polling ||
+    !botChatShouldPoll(items.value) ||
+    (typeof document !== 'undefined' && document.visibilityState !== 'visible')
+  ) {
+    return
+  }
   pollTimer = setTimeout(pollActiveItems, 1500)
 }
 
 const pollActiveItems = async () => {
-  if (disposed || polling) return
+  if (
+    disposed ||
+    polling ||
+    (typeof document !== 'undefined' && document.visibilityState !== 'visible')
+  ) {
+    return
+  }
   polling = true
   let changed = false
   try {
@@ -252,21 +294,55 @@ const pollActiveItems = async () => {
 
 const loadChat = async ({ quiet = false } = {}) => {
   const version = ++requestVersion
-  if (!quiet) loading.value = true
-  loadError.value = ''
+  const nearBottom = isNearBottom()
+  const previousScrollTop = scroller.value?.scrollTop ?? 0
+  if (!quiet) {
+    loading.value = true
+    loadError.value = ''
+  }
   try {
     const response = await botApi.listChat(props.instance.instance_id, 50)
     if (version !== requestVersion) return
     items.value = Array.isArray(response?.items) ? response.items : []
-    await scrollToBottom()
+    loadError.value = ''
+    syncWarning.value = ''
+    await nextTick()
+    if (quiet) {
+      if (nearBottom) await scrollToBottom()
+      else if (scroller.value) scroller.value.scrollTop = previousScrollTop
+    } else {
+      await scrollToBottom()
+    }
     schedulePolling()
   } catch (failure) {
     if (version !== requestVersion) return
-    loadError.value =
-      failure?.response?.data?.detail?.message || failure?.message || '无法读取主对话'
+    const detail = failure?.response?.data?.detail?.message || failure?.response?.data?.message
+    if (quiet && items.value.length) {
+      syncWarning.value = '对话更新暂时中断，稍后会自动重试。'
+    } else {
+      loadError.value = detail || failure?.message || '无法读取主对话'
+    }
   } finally {
     if (version === requestVersion) loading.value = false
   }
+}
+
+useVisiblePolling(() => loadChat({ quiet: true }), {
+  intervalMs: 15000,
+  enabled: () => Boolean(props.instance?.instance_id)
+})
+
+/** 把空态建议只填入任务输入框，不自动发送。 */
+const fillTask = async (hint) => {
+  draft.value = hint
+  actionError.value = ''
+  dispatchNotice.value = null
+  await nextTick()
+  const input = composerInput.value
+  if (!input) return
+  input.focus()
+  input.style.height = 'auto'
+  input.style.height = `${Math.min(input.scrollHeight, 144)}px`
 }
 
 const resizeComposer = (event) => {
@@ -292,6 +368,7 @@ const send = async () => {
   if (!intent) return
   sending.value = true
   actionError.value = ''
+  dispatchNotice.value = null
   try {
     const item = await botApi.dispatch(
       props.instance.instance_id,
@@ -300,13 +377,17 @@ const send = async () => {
       doneMeans.value.trim()
     )
     items.value = [...items.value, item]
-    draft.value = ''
-    doneMeans.value = ''
-    showCriterion.value = false
-    await resetComposerHeight()
+    const receipt = botDispatchReceipt(item, botName.value)
+    dispatchNotice.value = receipt
+    statusAnnouncement.value = receipt.message
+    if (!receipt.keepDraft) {
+      draft.value = ''
+      doneMeans.value = ''
+      showCriterion.value = false
+      await resetComposerHeight()
+    }
     await scrollToBottom({ smooth: true })
     emit('changed')
-    statusAnnouncement.value = '消息已发送，Bot 正在处理。'
     schedulePolling()
   } catch (failure) {
     actionError.value =
@@ -342,6 +423,8 @@ watch(
     stopPolling()
     items.value = []
     actionError.value = ''
+    dispatchNotice.value = null
+    syncWarning.value = ''
     draft.value = ''
     doneMeans.value = ''
     showCriterion.value = false
@@ -349,14 +432,15 @@ watch(
   }
 )
 
-onMounted(loadChat)
+onMounted(() => loadChat())
 onUnmounted(() => {
   disposed = true
   stopPolling()
 })
 
 defineExpose({
-  reload: () => loadChat({ quiet: true })
+  reload: () => loadChat({ quiet: true }),
+  fillTask
 })
 </script>
 
@@ -412,20 +496,54 @@ defineExpose({
 }
 
 .chat-empty > div {
-  max-width: 420px;
+  max-width: 440px;
   text-align: left;
 }
 
 .chat-empty h2 {
-  margin: 0;
+  margin: 2px 0 0;
   color: var(--color-text);
-  font-size: 15px;
-  font-weight: 600;
+  font-family: var(--font-editorial);
+  font-size: 20px;
+  font-weight: 500;
+  line-height: 1.4;
 }
 
 .chat-empty p {
   margin: 5px 0 0;
   line-height: 1.6;
+}
+
+.chat-empty small {
+  display: block;
+  margin-top: 7px;
+  color: var(--color-text-tertiary);
+  font-size: 10px;
+}
+
+.hint-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.hint-chip {
+  max-width: 100%;
+  padding: 4px 9px;
+  border: 1px solid var(--gray-200);
+  border-radius: 999px;
+  background: var(--gray-0);
+  color: var(--color-text-secondary);
+  font-size: 10px;
+  line-height: 1.4;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.hint-chip:hover {
+  background: var(--gray-50);
 }
 
 .chat-thread {
@@ -600,6 +718,39 @@ defineExpose({
   background: var(--gray-0);
 }
 
+.sync-warning,
+.dispatch-notice {
+  display: flex;
+  width: min(100%, 780px);
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 auto 7px;
+  padding: 7px 9px;
+  border-radius: 7px;
+  font-size: 11px;
+}
+
+.sync-warning {
+  background: var(--color-warning-50);
+  color: var(--color-warning-700);
+}
+
+.dispatch-notice {
+  background: var(--gray-50);
+  color: var(--color-text-secondary);
+}
+
+.dispatch-notice--warning {
+  background: var(--color-warning-50);
+  color: var(--color-warning-700);
+}
+
+.dispatch-notice--danger {
+  background: var(--color-error-50);
+  color: var(--color-error-700);
+}
+
 .composer-box {
   width: min(100%, 780px);
   margin: 0 auto;
@@ -639,6 +790,14 @@ defineExpose({
 
 .composer-box > textarea::placeholder {
   color: var(--color-text-tertiary);
+}
+
+.composer-label {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--color-text-secondary);
+  font-size: 10px;
+  font-weight: 500;
 }
 
 .composer-toolbar {
@@ -723,6 +882,14 @@ defineExpose({
   font-size: 12px;
   line-height: 1.5;
   resize: none;
+}
+
+.criterion-label {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--color-text-secondary);
+  font-size: 10px;
+  font-weight: 500;
 }
 
 .composer-error,

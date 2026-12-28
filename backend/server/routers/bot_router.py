@@ -424,6 +424,26 @@ async def list_plane_workspaces(
     return {"workspaces": workspaces}
 
 
+@bot_router.get("/overview/items")
+async def list_overview_items(
+    status: str | None = None,
+    limit: int = Query(20, ge=1, le=100),
+    cursor: str | None = None,
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """当前用户可问实例的跨 Bot 事项（待你处理 / 正在负责）。"""
+    _require_enabled()
+    items, next_cursor = await bot_service.list_overview_items(
+        db,
+        user=user,
+        status=status or "",
+        limit=limit,
+        cursor=cursor,
+    )
+    return {"items": items, "next_cursor": next_cursor}
+
+
 @bot_router.get("/{instance_id}")
 async def get_bot(
     instance_id: str,
@@ -714,7 +734,7 @@ async def review_memory(
     user: User = Depends(get_required_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    """确认审阅一次夜间整理修订。"""
+    """应用或退回一次夜间整理修订。"""
     _require_enabled()
     instance = await bot_service.get_instance(db, user=user, instance_id=instance_id, for_manage=True)
     return await bot_memory_service.acknowledge_memory_review(
@@ -723,6 +743,7 @@ async def review_memory(
         user=user,
         revision=int(payload.get("revision") or 0),
         request_id=str(payload.get("request_id") or ""),
+        accepted=payload.get("accepted", True),
     )
 
 

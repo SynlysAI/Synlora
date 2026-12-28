@@ -1,0 +1,315 @@
+"""常驻 Bot 跨实例总览的真实 HTTP 与权限边界。"""
+
+# ruff: noqa: F811
+
+from __future__ import annotations
+
+import uuid
+from datetime import datetime
+
+import pytest
+from sqlalchemy import select
+
+from test_plane_agent_manifest_api import PLANE_USER, WORKSPACE, integration  # noqa: F401
+from yuxi.repositories.bot_repository import BotRepository
+from yuxi.services import bot_service
+from yuxi.services.bot_errors import BotError
+from yuxi.services.plane_auth_service import issue_plane_delegated_token
+from yuxi.storage.postgres.models_business import BotInstance, PlaneAccountLink, User
+
+pytestmark = pytest.mark.integration
+
+
+@pytest.fixture(scope="session", autouse=True)
+def ensure_live_api_schema():
+    """本文件使用 Agent 清单 API 的隔离 Schema。"""
+
+
+@pytest.fixture(scope="session", autouse=True)
+def cleanup_test_knowledge_resources():
+    """本文件不创建知识库资源。"""
+
+
+@pytest.fixture(scope="session", autouse=True)
+def cleanup_test_sandboxes():
+    """本文件不创建运行沙盒。"""
+
+
+async def _member(integration):
+    async with integration.db() as db:
+        return await db.scalar(select(User).where(User.uid == "manifest-member"))
+
+
+async def _add_instance(integration, *, owner: User, slug: str = "plane-topic-patrol", **overrides) -> BotInstance:
+    """直接建一个不经过 Plane 绑定的实例，供概览过滤测试使用。"""
+    async with integration.db() as db:
+        payload = {
+            "request_id": f"overview-instance-{uuid.uuid4().hex[:16]}",
+            "bot_slug": slug,
+            "visibility": "personal",
+            "memory_enabled": True,
+            "concurrency_limit": 2,
+        }
+        payload.update(overrides)
+        has_workspace = bool(payload.get("plane_workspace"))
+        instance = await bot_service.create_instance(
+            db,
+            user=owner,
+            payload=payload,
+            commit=not has_workspace,
+        )
+        if has_workspace:
+            instance.status = "ACTIVE"
+            await db.commit()
+        else:
+            await db.commit()
+        return instance
+
+
+async def _add_item(
+    integration,
+    instance_id: str,
+    *,
+    title: str,
+    status: str,
+    updated_at: datetime,
+    requester_uid: str = "manifest-member",
+) -> str:
+    """写一条事项并设置稳定更新时间，便于验证排序与游标。"""
+    async with integration.db() as db:
+        instance = await BotRepository(db).get_instance(instance_id)
+        item = await bot_service.create_item(
+            db,
+            instance=instance,
+            source="DISPATCH",
+            title=title,
+            intent=title,
+            requester={"kind": "user", "uid": requester_uid, "label": requester_uid},
+            request_id=f"overview-item-{uuid.uuid4().hex[:16]}",
+        )
+        item.status = status
+        item.updated_at = updated_at
+        if status == "NEEDS_YOU":
+            item.decision = {
+                "kind": "question",
+                "run_id": f"run-{item.id}",
+                "created_at": updated_at.isoformat(),
+                "expires_at": "2030-01-01T00:00:00Z",
+                "questions": [
+                    {
+                        "question_id": "q1",
+                        "question": "是否继续？",
+                        "options": [{"key": "yes", "label": "继续"}],
+                        "multi_select": False,
+                        "allow_other": True,
+                    }
+                ],
+            }
+        await db.commit()
+        return str(item.id)
+
+
+@pytest.mark.asyncio
+async def test_overview_items_aggregate_askable_instances_with_stable_pagination(integration):
+    member = await _member(integration)
+    personal = await _add_instance(integration, owner=member)
+    team = await _add_instance(
+        integration,
+        owner=member,
+        visibility="team",
+        team={"department_ids": [member.department_id], "user_uids": [member.uid]},
+    )
+    paused = await _add_instance(integration, owner=member, slug="plane-experiment-watch")
+    async with integration.db() as db:
+        paused_row = await db.get(BotInstance, paused.id)
+        paused_row.status = "PAUSED"
+        await db.commit()
+
+    async with integration.db() as db:
+        admin = await db.scalar(select(User).where(User.uid == "manifest-admin"))
+    other = await _add_instance(integration, owner=admin)
+
+    old = datetime(2026, 12, 27, 8, 0, 0)
+    middle = datetime(2026, 12, 27, 9, 0, 0)
+    newest = datetime(2026, 12, 27, 10, 0, 0)
+    needs_a = await _add_item(integration, str(personal.id), title="个人待处理", status="NEEDS_YOU", updated_at=old)
+    needs_b = await _add_item(integration, str(team.id), title="团队待处理", status="NEEDS_YOU", updated_at=newest)
+    needs_c = await _add_item(
+        integration, str(personal.id), title="个人待处理二", status="NEEDS_YOU", updated_at=middle
+    )
+    await _add_item(integration, str(personal.id), title="进行中事项", status="IN_PROGRESS", updated_at=newest)
+    await _add_item(integration, str(personal.id), title="建议事项", status="SUGGESTED", updated_at=newest)
+    await _add_item(integration, str(personal.id), title="已关闭事项", status="CLOSED", updated_at=newest)
+    await _add_item(integration, str(personal.id), title="计划事项", status="PLANNED", updated_at=newest)
+    await _add_item(integration, str(paused.id), title="暂停实例事项", status="NEEDS_YOU", updated_at=newest)
+    await _add_item(integration, str(other.id), title="他人实例事项", status="NEEDS_YOU", updated_at=newest)
+
+    first = await integration.client.get(
+        "/api/bots/overview/items",
+        headers=integration.member,
+        params={"status": "NEEDS_YOU", "limit": 2},
+    )
+    assert first.status_code == 200, first.text
+    first_body = first.json()
+    assert [item["item_id"] for item in first_body["items"]] == [needs_b, needs_c]
+    assert first_body["next_cursor"]
+    assert all(item["status"] == "NEEDS_YOU" for item in first_body["items"])
+    assert all(item["instance_id"] in {str(personal.id), str(team.id)} for item in first_body["items"])
+    assert all(item["decision"] for item in first_body["items"])
+
+    second = await integration.client.get(
+        "/api/bots/overview/items",
+        headers=integration.member,
+        params={"status": "NEEDS_YOU", "limit": 2, "cursor": first_body["next_cursor"]},
+    )
+    assert second.status_code == 200, second.text
+    second_body = second.json()
+    assert [item["item_id"] for item in second_body["items"]] == [needs_a]
+    assert second_body["next_cursor"] is None
+
+    active = await integration.client.get(
+        "/api/bots/overview/items",
+        headers=integration.member,
+        params={"status": "IN_PROGRESS", "limit": 20},
+    )
+    assert active.status_code == 200, active.text
+    assert len(active.json()["items"]) == 1
+    assert active.json()["items"][0]["title"] == "进行中事项"
+
+    invalid_status = await integration.client.get(
+        "/api/bots/overview/items",
+        headers=integration.member,
+        params={"status": "CLOSED"},
+    )
+    assert invalid_status.status_code == 422
+    assert invalid_status.json()["code"] == "bot_invalid_request"
+
+    bad_cursor = await integration.client.get(
+        "/api/bots/overview/items",
+        headers=integration.member,
+        params={"status": "NEEDS_YOU", "cursor": "not-a-cursor"},
+    )
+    assert bad_cursor.status_code == 422
+    assert bad_cursor.json()["code"] == "bot_invalid_request"
+
+
+@pytest.mark.asyncio
+async def test_overview_workspace_items_follow_ask_scope_and_delegated_workspace(integration, monkeypatch):
+    member = await _member(integration)
+    async with integration.db() as db:
+        admin = await db.scalar(select(User).where(User.uid == "manifest-admin"))
+        existing_link = await db.scalar(
+            select(PlaneAccountLink).where(
+                PlaneAccountLink.synlora_user_id == int(member.id),
+                PlaneAccountLink.plane_workspace_id == WORKSPACE,
+            )
+        )
+        if existing_link is None:
+            db.add(
+                PlaneAccountLink(
+                    account_link_id=f"overview-link-{uuid.uuid4().hex[:12]}",
+                    plane_workspace_id=WORKSPACE,
+                    plane_user_id=PLANE_USER,
+                    synlora_user_id=int(member.id),
+                    delegated_subject="",
+                    core="ai4ms",
+                    source="repair",
+                    synlora_username=member.username,
+                )
+            )
+            await db.commit()
+
+    allowed = await _add_instance(
+        integration,
+        owner=admin,
+        visibility="workspace",
+        plane_workspace={
+            "workspace_id": WORKSPACE,
+            "workspace_slug": "manifest-workspace",
+            "ask_scope": "users",
+            "ask_user_ids": [str(uuid.uuid4())],
+        },
+    )
+    denied = await _add_instance(
+        integration,
+        owner=admin,
+        slug="plane-experiment-watch",
+        visibility="workspace",
+        plane_workspace={
+            "workspace_id": WORKSPACE,
+            "workspace_slug": "manifest-workspace",
+            "ask_scope": "users",
+            "ask_user_ids": [str(uuid.uuid4())],
+        },
+    )
+
+    updated_at = datetime(2026, 12, 27, 10, 0, 0)
+    allowed_item = await _add_item(
+        integration, str(allowed.id), title="可问实例事项", status="NEEDS_YOU", updated_at=updated_at
+    )
+    await _add_item(integration, str(denied.id), title="不可问实例事项", status="NEEDS_YOU", updated_at=updated_at)
+
+    calls: list[tuple[str, tuple[str, ...]]] = []
+
+    async def fake_authorize_ask(_db, *, user, workspace_id, instance_ids):
+        calls.append((workspace_id, tuple(instance_ids)))
+        if str(user.uid) == str(member.uid):
+            allowed_ids = {str(allowed.id)}
+        else:
+            allowed_ids = {str(allowed.id), str(denied.id)}
+        return {
+            "allowed": [
+                {"instance_id": item_id, "visibility": "workspace", "ask_scope": "users"}
+                for item_id in instance_ids
+                if item_id in allowed_ids
+            ],
+            "denied": [
+                {"instance_id": item_id, "reason": "ask_scope"}
+                for item_id in instance_ids
+                if item_id not in allowed_ids
+            ],
+        }
+
+    monkeypatch.setattr(bot_service.plane_bot_client, "authorize_ask", fake_authorize_ask)
+
+    native = await integration.client.get(
+        "/api/bots/overview/items",
+        headers=integration.member,
+        params={"status": "NEEDS_YOU"},
+    )
+    assert native.status_code == 200, native.text
+    assert [item["item_id"] for item in native.json()["items"]] == [allowed_item]
+    assert calls and set(calls[-1][1]) == {str(allowed.id), str(denied.id)}
+
+    token = issue_plane_delegated_token(
+        member,
+        plane_user_id=PLANE_USER,
+        plane_workspace_id=WORKSPACE,
+        account_link_id="overview-fixture",
+    )
+    compat = await integration.client.get(
+        "/api/v1/bots/overview/items",
+        headers={"Authorization": f"Bearer {token}"},
+        params={"plane_workspace_id": WORKSPACE, "status": "NEEDS_YOU"},
+    )
+    assert compat.status_code == 200, compat.text
+    assert [item["item_id"] for item in compat.json()["items"]] == [allowed_item]
+
+    mismatch = await integration.client.get(
+        "/api/v1/bots/overview/items",
+        headers={"Authorization": f"Bearer {token}"},
+        params={"plane_workspace_id": "00000000-0000-4000-8000-000000000002", "status": "NEEDS_YOU"},
+    )
+    assert mismatch.status_code == 403
+
+    async def plane_down(_db, **_kwargs):
+        raise BotError("plane_unavailable", "Plane 服务不可达")
+
+    monkeypatch.setattr(bot_service.plane_bot_client, "authorize_ask", plane_down)
+    degraded = await integration.client.get(
+        "/api/bots/overview/items",
+        headers=integration.member,
+        params={"status": "NEEDS_YOU"},
+    )
+    assert degraded.status_code == 503
+    assert degraded.json()["code"] == "plane_unavailable"

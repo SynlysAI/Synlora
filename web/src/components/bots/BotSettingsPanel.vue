@@ -58,8 +58,22 @@
               aria-label="一句话职责"
             />
             <small v-if="!definition.editable" class="muted">
-              预置模板的职责与能力由模板维护；名称和头像可按实例覆盖。
+              {{
+                definition.origin === 'preset'
+                  ? '预置模板的职责与能力由模板维护；名称和头像可按实例覆盖。'
+                  : '这个 Bot 的定义由创建者维护；名称和头像可按实例覆盖。'
+              }}
             </small>
+            <span
+              v-if="botPurposePending({ bot: definition.bot || instance.bot })"
+              class="pending-purpose-note"
+            >
+              {{
+                definition.editable
+                  ? '当前职责由名称回填，可能不够准确；补充并保存后会清除待补标记。'
+                  : '当前职责由名称回填，需由创建者补充；不影响派发。'
+              }}
+            </span>
           </label>
         </section>
 
@@ -534,6 +548,7 @@ import {
   cloneBotNotification,
   sanitizeBotNotification
 } from '@/utils/botSettings'
+import { botPurposePending } from '@/utils/botPresentation'
 
 const props = defineProps({
   instance: { type: Object, required: true },
@@ -1490,6 +1505,14 @@ onMounted(load)
 
 .small {
   font-size: 11px;
+}
+
+.pending-purpose-note {
+  display: block;
+  margin: 5px 0 0;
+  color: var(--color-warning-700);
+  font-size: 11px;
+  line-height: 1.55;
 }
 
 .spinning {

@@ -77,6 +77,14 @@ test('已关闭事项深链自动展开分组与运行过程', async () => {
     id: 'bot-decision-card-test',
     inlineTemplate: true
   }).content
+  const timelineSource = readFileSync(
+    new URL('../../src/components/bots/BotTimeline.vue', import.meta.url),
+    'utf8'
+  )
+  const timelineComponent = compileScript(parse(timelineSource).descriptor, {
+    id: 'bot-timeline-test',
+    inlineTemplate: true
+  }).content
   const server = await createServer({
     server: { middlewareMode: true, hmr: false },
     appType: 'custom',
@@ -102,15 +110,23 @@ test('已关闭事项深链自动展开分组与运行过程', async () => {
         enforce: 'pre',
         resolveId(id) {
           if (id === 'virtual:bot-decision-card-test') return `\0${id}`
+          if (id === 'virtual:bot-timeline-test') return `\0${id}`
           if (
             id === '@/components/bots/BotDecisionCard.vue' ||
             id.endsWith('/src/components/bots/BotDecisionCard.vue')
           ) {
             return '\0virtual:bot-decision-card-test'
           }
+          if (
+            id === '@/components/bots/BotTimeline.vue' ||
+            id.endsWith('/src/components/bots/BotTimeline.vue')
+          ) {
+            return '\0virtual:bot-timeline-test'
+          }
         },
         load(id) {
           if (id === '\0virtual:bot-decision-card-test') return decisionComponent
+          if (id === '\0virtual:bot-timeline-test') return timelineComponent
         }
       },
       {
@@ -304,11 +320,8 @@ test('已关闭事项深链自动展开分组与运行过程', async () => {
     await new Promise((resolve) => setTimeout(resolve, 0))
     await nextTick()
     assert.equal(
-      String(
-        find(closeHost, (node) => node.type === 'button' && textContent(node).includes('已关闭'))
-          .props['aria-expanded']
-      ),
-      'false'
+      find(closeHost, (node) => node.type === 'button' && textContent(node).includes('已关闭')),
+      undefined
     )
     const openArticle = find(
       closeHost,
@@ -330,13 +343,12 @@ test('已关闭事项深链自动展开分组与运行过程', async () => {
         (node) => node.type === 'article' && textContent(node).includes('待处理的巡检')
       )
     )
-    assert.equal(
-      String(
-        find(closeHost, (node) => node.type === 'button' && textContent(node).includes('已关闭'))
-          .props['aria-expanded']
-      ),
-      'true'
+    const closedToggleAfterAnswer = find(
+      closeHost,
+      (node) => node.type === 'button' && textContent(node).includes('已关闭')
     )
+    assert.ok(closedToggleAfterAnswer)
+    assert.equal(String(closedToggleAfterAnswer.props['aria-expanded']), 'true')
 
     app.unmount()
     const questionItem = {

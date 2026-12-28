@@ -3,6 +3,13 @@
     <header class="bot-sidebar-header">
       <span>常驻 Bot</span>
       <span class="bot-sidebar-header-actions">
+        <RouterLink
+          to="/bots"
+          class="bot-sidebar-manage"
+          :class="{ active: route.path === '/bots' }"
+        >
+          总览
+        </RouterLink>
         <RouterLink to="/agent-manage?tab=bots" class="bot-sidebar-manage">管理</RouterLink>
         <button type="button" aria-label="刷新常驻 Bot" :disabled="isLoading" @click="refresh">
           <RefreshCw :size="13" :class="{ spinning: isLoading }" />
@@ -27,6 +34,7 @@
         v-for="instance in sortedInstances"
         :key="instance.instance_id"
         :to="`/bots/${instance.instance_id}`"
+        :title="botPurpose(instance) || botName(instance)"
         class="bot-sidebar-item"
         :class="{
           active: route.params.instance_id === instance.instance_id,
@@ -74,25 +82,14 @@ import { useRoute } from 'vue-router'
 import { Loader2, Plus, RefreshCw, Search } from '@lucide/vue'
 import BotAvatar from '@/components/BotAvatar.vue'
 import { useBotsStore } from '@/stores/bots'
+import { botPurpose, sortBotInstances } from '@/utils/botPresentation'
 import { botUsesPlane } from '@/utils/botRuns'
 
 const route = useRoute()
 const botsStore = useBotsStore()
 const { instances, isLoading, error, planeAccountLinked } = storeToRefs(botsStore)
 
-const sortedInstances = computed(() =>
-  [...instances.value].sort((left, right) => {
-    const leftNeeds = Number(left.counts?.needs_you || 0)
-    const rightNeeds = Number(right.counts?.needs_you || 0)
-    if (rightNeeds !== leftNeeds) return rightNeeds - leftNeeds
-    const leftActive = Number(left.status === 'ACTIVE')
-    const rightActive = Number(right.status === 'ACTIVE')
-    if (rightActive !== leftActive) return rightActive - leftActive
-    return String(right.last_activity_at || right.updated_at || '').localeCompare(
-      String(left.last_activity_at || left.updated_at || '')
-    )
-  })
-)
+const sortedInstances = computed(() => sortBotInstances(instances.value))
 
 const botName = (instance) => instance.display?.name || instance.bot_slug || 'Bot'
 const needsYou = (instance) => Number(instance.counts?.needs_you || 0)
@@ -100,7 +97,8 @@ const botMeta = (instance) => {
   if (instance.status === 'PENDING_BINDING') return '等待接入'
   if (instance.status === 'INVALID') return '实例失效'
   if (instance.status === 'PAUSED') return '已暂停'
-  if (botUsesPlane(instance) && !instance.plane_workspace && planeAccountLinked.value) return '未接入 Plane'
+  if (botUsesPlane(instance) && !instance.plane_workspace && planeAccountLinked.value)
+    return '未接入 Plane'
   const counts = instance.counts || {}
   if (needsYou(instance)) return `${needsYou(instance)} 待你处理`
   if (counts.in_progress) return `${counts.in_progress} 进行中`
@@ -161,6 +159,11 @@ onMounted(() => {
 
 .bot-sidebar-manage:hover {
   color: var(--color-primary-500);
+}
+
+.bot-sidebar-manage.active {
+  color: var(--main-color);
+  font-weight: 500;
 }
 
 .bot-sidebar-header button:hover {

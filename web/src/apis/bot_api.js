@@ -23,6 +23,16 @@ export const botApi = {
       `/api/bots${queryString({ limit: 100, plane_workspace_id: params.plane_workspace_id, cursor: params.cursor })}`
     ),
 
+  /** 聚合当前用户可问实例的待处理 / 进行中事项。 */
+  listOverviewItems: (params = {}) =>
+    apiGet(
+      `/api/bots/overview/items${queryString({
+        status: params.status,
+        limit: params.limit || 20,
+        cursor: params.cursor
+      })}`
+    ),
+
   createInstance: (payload) =>
     apiPost('/api/bots', { request_id: requestId('bot-create'), ...payload }),
 
@@ -171,10 +181,11 @@ export const botApi = {
       revision
     }),
 
-  reviewMemory: (instanceId, revision) =>
+  reviewMemory: (instanceId, revision, accepted = true) =>
     apiPost(`/api/bots/${encodeURIComponent(instanceId)}/memory/review`, {
       request_id: requestId('bot-memory-review'),
-      revision
+      revision,
+      accepted
     }),
 
   listRuns: (instanceId, params = {}) =>

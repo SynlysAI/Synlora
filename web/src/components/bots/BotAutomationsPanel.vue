@@ -15,6 +15,9 @@
       <Lock :size="14" aria-hidden="true" />
       <span>Plane 型定时、事件和四处看看已暂停；先接入工作区后恢复。</span>
     </div>
+    <p v-if="instance.automation_state !== 'none'" class="boundary-note">
+      无人值守只在授权范围内只读运行；四处看看只产出建议，夜间整理需人工确认。结果进入事项与站内收件箱。
+    </p>
 
     <div v-if="loading && !automations.length" class="state" role="status">
       <Loader2 :size="16" class="spinning" />
@@ -35,14 +38,8 @@
             <h3>{{ kindLabel(automation.kind) }}</h3>
             <p>{{ describeAutomation(automation) }}</p>
             <p class="row-meta">
-              {{
-                automationBlocked(automation)
-                  ? '等待接入 Plane'
-                  : automation.enabled
-                    ? '已启用'
-                    : '已暂停'
-              }}
-              <template v-if="!automationBlocked(automation) && automation.next_run_at">
+              {{ automationReason(automation) || (automation.enabled ? '已启用' : '已暂停') }}
+              <template v-if="!automationBlocked(automation) && automation.enabled && automation.next_run_at">
                 · 下次 {{ formatTime(automation.next_run_at) }}
               </template>
               <template v-if="automation.last_run">
@@ -57,7 +54,7 @@
           >
             {{
               automationBlocked(automation)
-                ? '需接入 Plane'
+                ? '不可运行'
                 : automation.enabled
                   ? '已启用'
                   : '已暂停'
@@ -68,11 +65,7 @@
           <button
             type="button"
             class="btn"
-            :disabled="
-              Boolean(busyId) ||
-              instance.status !== 'ACTIVE' ||
-              (!automation.enabled && automationBlocked(automation))
-            "
+            :disabled="Boolean(busyId) || (!automation.enabled && automationBlocked(automation))"
             @click="toggleEnabled(automation)"
           >
             <Loader2 v-if="busyId === automation.automation_id" :size="13" class="spinning" />
@@ -83,7 +76,11 @@
           <button
             type="button"
             class="btn"
-            :disabled="Boolean(busyId) || Boolean(blockedReason) || automationBlocked(automation)"
+            :disabled="
+              Boolean(busyId) ||
+              Boolean(blockedReason) ||
+              automationBlocked(automation)
+            "
             @click="runNow(automation)"
           >
             <Play :size="13" />
@@ -92,7 +89,11 @@
           <button
             type="button"
             class="btn btn-ghost"
-            :disabled="Boolean(busyId) || Boolean(blockedReason) || automationBlocked(automation)"
+            :disabled="
+              Boolean(busyId) ||
+              Boolean(blockedReason) ||
+              automationBlocked(automation)
+            "
             @click="openEditor(automation)"
           >
             <Pencil :size="13" />
@@ -265,9 +266,11 @@
           <dt>计划</dt>
           <dd>{{ describeDraft() }}</dd>
           <dt>运行身份</dt>
-          <dd>以启用者身份运行，只读授权</dd>
+          <dd>以启用者身份在授权范围内运行</dd>
+          <dt>边界</dt>
+          <dd>{{ botAutomationBoundaryNote(editor.kind) }}</dd>
           <dt>结果去向</dt>
-          <dd>事项与收件箱（有待你处理或失败时提醒）</dd>
+          <dd>事项与站内收件箱（有待你处理或失败时提醒）</dd>
         </dl>
         <p v-if="editor.error" class="inline-error" role="alert">{{ editor.error }}</p>
         <div class="modal-foot">
@@ -287,7 +290,11 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { Loader2, Lock, Pause, Pencil, Play, Plus, Trash2 } from '@lucide/vue'
 import { botApi } from '@/apis/bot_api'
-import { botAutomationNeedsPlane } from '@/utils/botRuns'
+import {
+  botAutomationBoundary,
+  botAutomationBoundaryNote,
+  botAutomationNeedsPlane
+} from '@/utils/botRuns'
 import {
   applyScheduleAt,
   applyScheduleTimes,
@@ -431,7 +438,9 @@ const needsPlaneBinding = computed(() =>
 const canCreateAutomation = computed(
   () => !needsPlaneBinding.value || Boolean(props.instance.memory_upkeep_enabled)
 )
-const automationBlocked = (automation) => botAutomationNeedsPlane(props.instance, automation)
+const automationReason = (automation) =>
+  botAutomationBoundary(props.instance, automation)
+const automationBlocked = (automation) => Boolean(automationReason(automation))
 
 const paramSpecs = computed(() => {
   const schema = props.instance.bot?.automation_defaults?.params_schema
@@ -919,6 +928,15 @@ defineExpose({ reload: load })
   background: var(--color-warning-50);
   color: var(--color-warning-700);
   font-size: 12px;
+}
+
+.boundary-note {
+  margin: 0;
+  padding-left: 9px;
+  border-left: 2px solid var(--gray-150);
+  color: var(--color-text-tertiary);
+  font-size: 11px;
+  line-height: 1.6;
 }
 
 .notice {

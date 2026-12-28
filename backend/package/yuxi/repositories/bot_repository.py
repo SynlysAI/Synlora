@@ -190,6 +190,41 @@ class BotRepository:
         result = await self.db.execute(stmt)
         return list(result.scalars().all())
 
+    async def list_overview_items(
+        self,
+        *,
+        instance_ids: list[str],
+        status: str,
+        limit: int = 20,
+        cursor: str | None = None,
+    ) -> list[BotItem]:
+        """跨实例按更新时间倒序读取一页事项；多取一条供调用方判断是否还有下一页。"""
+        if not instance_ids:
+            return []
+        stmt = select(BotItem).where(
+            BotItem.instance_id.in_(instance_ids),
+            BotItem.status == status,
+        )
+        payload = decode_cursor(cursor)
+        if payload and payload.get("updated_at") and payload.get("id"):
+            try:
+                updated_at = datetime.fromisoformat(str(payload["updated_at"]))
+            except ValueError:
+                updated_at = None
+            if updated_at is not None:
+                stmt = stmt.where(
+                    or_(
+                        BotItem.updated_at < updated_at,
+                        and_(
+                            BotItem.updated_at == updated_at,
+                            BotItem.id < str(payload["id"]),
+                        ),
+                    )
+                )
+        stmt = stmt.order_by(BotItem.updated_at.desc(), BotItem.id.desc()).limit(min(max(1, limit), MAX_PAGE_SIZE + 1))
+        result = await self.db.execute(stmt)
+        return list(result.scalars().all())
+
     async def list_chat_items(
         self,
         *,

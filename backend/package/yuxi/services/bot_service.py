@@ -35,7 +35,7 @@ from yuxi.repositories.agent_repository import (
     user_can_access_agent,
     user_can_manage_agent,
 )
-from yuxi.repositories.bot_repository import BotRepository, encode_cursor
+from yuxi.repositories.bot_repository import BotRepository, decode_cursor, encode_cursor
 from yuxi.repositories.department_repository import DepartmentRepository
 from yuxi.repositories.user_repository import UserRepository
 from yuxi.services import plane_bot_client
@@ -55,6 +55,7 @@ from yuxi.services.bot_config import (
     EVIDENCE_REF_LIMIT,
     INTENT_LIMIT,
     ITEM_SOURCES,
+    MAX_ASK_INSTANCE_IDS,
     MAX_PAGE_SIZE,
     OUTBOX_RETRY_SECONDS,
     SUMMARY_LIMIT,
@@ -68,6 +69,7 @@ from yuxi.utils.datetime_utils import format_utc_datetime, utc_now_naive
 from yuxi.utils.logging_config import logger
 
 ADMIN_ROLES = {"admin", "superadmin"}
+OVERVIEW_ITEM_STATUSES = frozenset({"NEEDS_YOU", "IN_PROGRESS"})
 TASK_SCHEMA = "plane-agent-task.v1"
 SOURCE_TO_RUN_KIND = {
     "DISPATCH": "dispatch",
@@ -577,43 +579,15 @@ async def list_visible_instances(
 ) -> tuple[list[dict[str, Any]], str | None]:
     """列出当前用户可见的实例与计数。"""
     repo = BotRepository(db)
-    if plane_workspace_id:
-        # Plane Dock 只展示接入当前工作区的实例，不能夹带个人或团队实例。
-        candidates = await repo.list_instances_for_workspace(str(plane_workspace_id))
-    else:
-        # Synlora 原生页没有 Plane 工作区参数，按账号绑定的工作区补入工作区实例；
-        # 每一条仍由 Plane authorize-ask 做最终成员与名单校验。
-        department_id = getattr(user, "department_id", None)
-        candidates = await repo.list_candidate_instances(
-            uid=str(user.uid),
-            department_ids=[int(department_id)] if department_id else [],
-        )
-        known = {str(item.id) for item in candidates}
-        for instance in await repo.list_owned_workspace_instances(owner_uid=str(user.uid)):
-            if str(instance.id) not in known:
-                candidates.append(instance)
-                known.add(str(instance.id))
-        from yuxi.repositories.plane_account_link_repository import PlaneAccountLinkRepository
-
-        links = await PlaneAccountLinkRepository(db).list_for_synlora_user(int(user.id))
-        for workspace_id in dict.fromkeys(
-            str(link.plane_workspace_id) for link in links if str(link.plane_workspace_id or "")
-        ):
-            for instance in await repo.list_instances_for_workspace(workspace_id):
-                if str(instance.id) not in known:
-                    candidates.append(instance)
-                    known.add(str(instance.id))
+    candidates = await _candidate_instances(db, user=user, plane_workspace_id=plane_workspace_id)
     visible: list[BotInstance] = []
     for instance in candidates:
         if await can_view_instance(db, user=user, instance=instance):
             visible.append(instance)
     visible.sort(key=lambda item: (item.created_at or datetime.min, str(item.id)), reverse=True)
     start = 0
-    payload_cursor = cursor
-    if payload_cursor:
-        from yuxi.repositories.bot_repository import decode_cursor
-
-        decoded = decode_cursor(payload_cursor)
+    if cursor:
+        decoded = decode_cursor(cursor)
         if decoded and decoded.get("id"):
             ids = [str(item.id) for item in visible]
             if str(decoded["id"]) in ids:
@@ -632,6 +606,84 @@ async def list_visible_instances(
         )
         for item in page
     ], next_cursor
+
+
+async def _candidate_instances(
+    db: AsyncSession,
+    *,
+    user: User,
+    plane_workspace_id: str | None = None,
+) -> list[BotInstance]:
+    """列出当前用户可能看见的实例，不做最终可见性判定。"""
+    repo = BotRepository(db)
+    if plane_workspace_id:
+        # Plane Dock 只展示接入当前工作区的实例，不能夹带个人或团队实例。
+        return await repo.list_instances_for_workspace(str(plane_workspace_id))
+
+    # Synlora 原生页没有 Plane 工作区参数，按账号绑定的工作区补入工作区实例；
+    # 每一条仍由 Plane authorize-ask 做最终成员与名单校验。
+    department_id = getattr(user, "department_id", None)
+    candidates = await repo.list_candidate_instances(
+        uid=str(user.uid),
+        department_ids=[int(department_id)] if department_id else [],
+    )
+    known = {str(item.id) for item in candidates}
+    for instance in await repo.list_owned_workspace_instances(owner_uid=str(user.uid)):
+        if str(instance.id) not in known:
+            candidates.append(instance)
+            known.add(str(instance.id))
+    from yuxi.repositories.plane_account_link_repository import PlaneAccountLinkRepository
+
+    links = await PlaneAccountLinkRepository(db).list_for_synlora_user(int(user.id))
+    for workspace_id in dict.fromkeys(
+        str(link.plane_workspace_id) for link in links if str(link.plane_workspace_id or "")
+    ):
+        for instance in await repo.list_instances_for_workspace(workspace_id):
+            if str(instance.id) not in known:
+                candidates.append(instance)
+                known.add(str(instance.id))
+    return candidates
+
+
+async def _askable_instances(
+    db: AsyncSession,
+    *,
+    user: User,
+    plane_workspace_id: str | None = None,
+) -> list[BotInstance]:
+    """筛选当前用户此刻可以派发的实例；工作区实例按可问名单批量判定。"""
+    askable: list[BotInstance] = []
+    workspace_groups: dict[str, list[BotInstance]] = {}
+    for instance in await _candidate_instances(db, user=user, plane_workspace_id=plane_workspace_id):
+        if instance.status != "ACTIVE":
+            continue
+        if instance.visibility == "workspace":
+            if instance.plane_workspace_id:
+                workspace_groups.setdefault(str(instance.plane_workspace_id), []).append(instance)
+            continue
+        if in_synlora_scope(instance, user):
+            askable.append(instance)
+
+    for workspace_id, group in workspace_groups.items():
+        try:
+            for offset in range(0, len(group), MAX_ASK_INSTANCE_IDS):
+                chunk = group[offset : offset + MAX_ASK_INSTANCE_IDS]
+                result = await plane_bot_client.authorize_ask(
+                    db,
+                    user=user,
+                    workspace_id=workspace_id,
+                    instance_ids=[str(item.id) for item in chunk],
+                )
+                allowed_ids = {
+                    str(item.get("instance_id") or "") for item in result.get("allowed", []) if isinstance(item, dict)
+                }
+                askable.extend(item for item in chunk if str(item.id) in allowed_ids)
+        except BotError as exc:
+            if exc.code == "plane_authorize_denied" and exc.details.get("reason") == "not_member":
+                continue
+            # Plane 不可达时显式失败，避免在总览里伪装成“没有事项”。
+            raise
+    return askable
 
 
 # ---------------------------------------------------------------------------
@@ -1547,6 +1599,8 @@ async def update_bot_definition(
                 declaration[key] = patch[key]
     if "purpose" in payload:
         declaration["purpose"] = payload.get("purpose")
+    if "purpose" in payload or "purpose" in patch:
+        declaration["purpose_pending"] = False
     # 无人值守批准只能由平台管理员在声明接口变更；这里保留原值。
     if isinstance(current_decl, dict) and current_decl.get("unattended_approved"):
         declaration["unattended_approved"] = True
@@ -2027,6 +2081,57 @@ async def list_items(
         else None
     )
     return [serialize_item(item) for item in rows], next_cursor
+
+
+def _validate_overview_cursor(cursor: str | None) -> None:
+    """校验不透明分页游标，避免畸形游标穿透到数据库解析。"""
+    if not cursor:
+        return
+    payload = decode_cursor(cursor)
+    if not isinstance(payload, dict) or not payload.get("updated_at") or not payload.get("id"):
+        raise BotError("bot_invalid_request", "cursor 无效，请从第一页重新加载")
+    try:
+        datetime.fromisoformat(str(payload["updated_at"]))
+    except ValueError:
+        raise BotError("bot_invalid_request", "cursor 无效，请从第一页重新加载") from None
+
+
+async def list_overview_items(
+    db: AsyncSession,
+    *,
+    user: User,
+    status: str,
+    limit: int = 20,
+    cursor: str | None = None,
+    plane_workspace_id: str | None = None,
+) -> tuple[list[dict[str, Any]], str | None]:
+    """聚合当前用户可问实例的待你处理或正在负责事项，按更新时间倒序分页。"""
+    normalized_status = str(status or "").strip()
+    if normalized_status not in OVERVIEW_ITEM_STATUSES:
+        raise BotError("bot_invalid_request", "status 只能是 NEEDS_YOU 或 IN_PROGRESS")
+    _validate_overview_cursor(cursor)
+    page_size = min(max(1, int(limit or 20)), MAX_PAGE_SIZE)
+    instances = await _askable_instances(db, user=user, plane_workspace_id=plane_workspace_id)
+    if not instances:
+        return [], None
+
+    rows = await BotRepository(db).list_overview_items(
+        instance_ids=[str(item.id) for item in instances],
+        status=normalized_status,
+        limit=page_size + 1,
+        cursor=cursor,
+    )
+    has_more = len(rows) > page_size
+    page = rows[:page_size]
+    cursor_anchor = (page[-1].updated_at, str(page[-1].id)) if has_more and page else None
+    await _project_items(db, page)
+    visible = [item for item in page if item.status == normalized_status]
+    next_cursor = (
+        encode_cursor({"updated_at": cursor_anchor[0].isoformat(), "id": cursor_anchor[1]})
+        if cursor_anchor is not None
+        else None
+    )
+    return [serialize_item(item) for item in visible], next_cursor
 
 
 async def list_chat(
@@ -2888,6 +2993,15 @@ async def update_automation(
         return automation
     if "revision" in payload and int(payload["revision"]) != int(automation.revision):
         raise BotError("bot_revision_conflict", "自动化版本已变化，请刷新后重试")
+    will_be_enabled = bool(payload.get("enabled", automation.enabled))
+    if will_be_enabled:
+        # 暂停或撤销批准后可以关闭，但不能重新启用、修改仍处于启用态的自动化。
+        await _require_unattended_allowed(db, instance=instance)
+        _require_automation_plane_binding(instance, automation.kind)
+        if automation.kind == "LOOK_AROUND" and not instance.look_around_enabled:
+            raise BotError("bot_automation_invalid", "实例尚未启用「四处看看」")
+        if automation.kind == "MEMORY_UPKEEP" and (not instance.memory_enabled or not instance.memory_upkeep_enabled):
+            raise BotError("bot_automation_invalid", "实例尚未启用夜间记忆整理")
     if "schedule" in payload and automation.kind != "EVENT":
         automation.schedule = validate_schedule(payload.get("schedule"))
     if "events" in payload and automation.kind == "EVENT":
@@ -2896,8 +3010,6 @@ async def update_automation(
         automation.params = validate_params(_params_schema(instance), payload.get("params"))
     if "enabled" in payload:
         automation.enabled = bool(payload["enabled"])
-    if automation.enabled:
-        _require_automation_plane_binding(instance, automation.kind)
     now = utc_now_naive()
     if automation.kind == "EVENT" or not automation.enabled:
         automation.next_run_at = None
@@ -3433,6 +3545,7 @@ __all__ = [
     "list_expired_decision_items",
     "list_items",
     "list_item_events",
+    "list_overview_items",
     "list_run_events",
     "list_runs",
     "list_team_options",

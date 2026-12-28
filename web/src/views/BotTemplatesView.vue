@@ -46,13 +46,21 @@
           <div class="card-head">
             <BotAvatar :avatar="template.bot?.avatar" :name="template.name" :size="40" />
             <div class="card-title-wrap">
-              <h2>{{ template.name }}</h2>
+              <div class="card-title-row">
+                <h2>{{ template.name }}</h2>
+                <span v-if="botPurposePending({ bot: template.bot })" class="pending-chip"
+                  >职责待补充</span
+                >
+              </div>
               <p>{{ template.description || template.bot?.purpose }}</p>
             </div>
           </div>
           <p class="capability">{{ capabilityLine(template) }}</p>
           <div class="chips">
             <span class="chip">{{ originLabel(template) }}</span>
+            <span v-if="botTemplateVersion(template)" class="chip">
+              v{{ botTemplateVersion(template) }}
+            </span>
             <span class="chip" :class="`chip--${automationTone(template)}`">
               {{ automationLabel(template) }}
             </span>
@@ -96,13 +104,26 @@
       <div class="drawer-head">
         <BotAvatar :avatar="detailTemplate.bot?.avatar" :name="detailTemplate.name" :size="56" />
         <div class="card-title-wrap">
-          <h2>{{ detailTemplate.name }}</h2>
-          <p class="muted">{{ originLabel(detailTemplate) }}</p>
+          <div class="card-title-row">
+            <h2>{{ detailTemplate.name }}</h2>
+            <span v-if="botPurposePending({ bot: detailTemplate.bot })" class="pending-chip">
+              职责待补充
+            </span>
+          </div>
+          <p class="muted">
+            {{ originLabel(detailTemplate) }}
+            <template v-if="botTemplateVersion(detailTemplate)">
+              · v{{ botTemplateVersion(detailTemplate) }}
+            </template>
+          </p>
         </div>
       </div>
       <section>
         <h3>职责</h3>
-        <p>{{ detailTemplate.description || detailTemplate.bot?.purpose }}</p>
+        <p>{{ detailTemplate.description || botPurpose({ bot: detailTemplate.bot }) }}</p>
+        <p v-if="botPurposePending({ bot: detailTemplate.bot })" class="pending-note">
+          当前职责由名称回填，启用后可由启用者补充。
+        </p>
       </section>
       <section>
         <h3>能力</h3>
@@ -113,10 +134,26 @@
           <dd>{{ capabilityLine(detailTemplate) }}</dd>
           <dt>默认自动化</dt>
           <dd>{{ automationLabel(detailTemplate) }}</dd>
-          <dt>可以这样问</dt>
-          <dd>{{ entryHint(detailTemplate) || '交给它一件具体的事' }}</dd>
+          <dt>可以这样交给它</dt>
+          <dd>
+            <template v-if="templateHints(detailTemplate).length">
+              <span v-for="hint in templateHints(detailTemplate)" :key="hint" class="hint-row">
+                {{ hint }}
+              </span>
+            </template>
+            <template v-else>交给它一件具体的事</template>
+          </dd>
         </dl>
       </section>
+        <section>
+          <h3>模板规则</h3>
+          <dl class="kv">
+            <template v-for="item in botTemplatePolicy(detailTemplate)" :key="item.label">
+              <dt>{{ item.label }}</dt>
+              <dd>{{ item.value }}</dd>
+            </template>
+          </dl>
+        </section>
       <p class="drawer-note">
         <Lock :size="13" aria-hidden="true" />
         详情不展示提示词与工具参数全文。
@@ -185,8 +222,9 @@
           </div>
           <p class="muted small">工作区实例请由管理员在 Plane「工作区设置 › Bot」上架。</p>
           <p v-if="planeAccountLinked" class="muted small">
-            依赖 Plane 的个人/团队实例会接入你已绑定的 Plane 工作区，并出现在 Plane 助手里。
+            个人/团队实例会接入你已绑定的 Plane 工作区，并出现在 Plane 助手里。
           </p>
+          <p class="muted small">{{ enableBoundary }}</p>
         </div>
 
         <template v-if="enableState.visibility === 'team'">
@@ -253,6 +291,12 @@ import { Loader2, Lock, Search } from '@lucide/vue'
 import BotAvatar from '@/components/BotAvatar.vue'
 import { botApi } from '@/apis/bot_api'
 import { useBotsStore } from '@/stores/bots'
+import {
+  botPurpose,
+  botPurposePending,
+  botTemplatePolicy,
+  botTemplateVersion
+} from '@/utils/botPresentation'
 
 const router = useRouter()
 const botsStore = useBotsStore()
@@ -293,6 +337,13 @@ const enableStateValid = computed(() => {
   return enableState.value.departmentIds.length > 0 || enableState.value.userUids.length > 0
 })
 
+const enableBoundary = computed(() => {
+  const template = enableState.value?.template
+  if (!template) return ''
+  const automation = botTemplatePolicy(template).find((item) => item.label === '无人值守')?.value
+  return `启用只创建实例，不会自动运行。${automation || ''}。`
+})
+
 const originLabel = (template) => (template.origin === 'preset' ? '官方模板' : '自建模板')
 
 const toolTiers = (template) =>
@@ -331,9 +382,12 @@ const automationLabel = (template) => {
   return '仅派发'
 }
 
-const entryHint = (template) => {
-  const hints = template.bot?.entry_hints
-  return Array.isArray(hints) && hints.length ? hints[0].label : ''
+const templateHints = (template) => {
+  const hints = Array.isArray(template.bot?.entry_hints) ? template.bot.entry_hints : []
+  return hints
+    .map((hint) => (typeof hint?.label === 'string' ? hint.label.trim() : ''))
+    .filter(Boolean)
+    .slice(0, 2)
 }
 
 const instancesFor = (template) =>
@@ -479,8 +533,11 @@ watch(
 
 h1 {
   margin: 0;
-  font-size: 24px;
-  font-weight: 600;
+  font-family: var(--font-editorial);
+  font-size: 26px;
+  font-weight: 500;
+  letter-spacing: -0.015em;
+  line-height: 1.35;
 }
 
 .lead {
@@ -572,6 +629,40 @@ h1 {
   margin: 0;
   font-size: 14px;
   font-weight: 600;
+}
+
+.card-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.pending-chip {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--color-warning-50);
+  color: var(--color-warning-700);
+  font-size: 10px;
+  line-height: 17px;
+  white-space: nowrap;
+}
+
+.drawer .pending-note {
+  margin: 5px 0 0;
+  color: var(--color-warning-700);
+  font-size: 11px;
+}
+
+.hint-row {
+  display: block;
+  margin-bottom: 4px;
+  padding: 4px 7px;
+  border-radius: 6px;
+  background: var(--gray-50);
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  line-height: 1.45;
 }
 
 .card-title-wrap p {
@@ -756,6 +847,13 @@ h1 {
   display: flex;
   align-items: flex-start;
   gap: 12px;
+}
+
+.drawer-head .card-title-wrap h2 {
+  font-family: var(--font-editorial);
+  font-size: 21px;
+  font-weight: 500;
+  line-height: 1.35;
 }
 
 .drawer h3 {

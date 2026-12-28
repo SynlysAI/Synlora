@@ -1818,6 +1818,7 @@ async def test_bot_definition_update_preserves_pending_automation_and_role_bound
             "bot": {
                 **agent.config_json["bot"],
                 "purpose": "原职责",
+                "purpose_pending": True,
                 "capabilities": {
                     **agent.config_json["bot"]["capabilities"],
                     "roles": [],
@@ -1897,6 +1898,7 @@ async def test_bot_definition_update_preserves_pending_automation_and_role_bound
         await db.refresh(agent)
         assert agent.name == "新职责 Bot"
         assert agent.config_json["bot"]["purpose"] == "新职责"
+        assert agent.config_json["bot"].get("purpose_pending") is False
         assert "automation" in agent.config_json["bot"]["surfaces"]
         assert agent.config_json["bot"].get("unattended_approved") is not True
 
@@ -2296,6 +2298,164 @@ async def test_revoked_approval_skips_scheduled_automation(env):
                 request_id=f"denied-{uuid.uuid4().hex[:16]}",
             )
         assert denied.value.code == "bot_unattended_not_approved"
+
+
+@pytest.mark.asyncio
+async def test_automation_update_enforces_approval_and_instance_boundary(env):
+    """自动化在批准撤销或实例暂停后不能重新启用，但仍可安全暂停。"""
+    async with env.factory() as db:
+        user = await _user(db, env)
+        instance = await _create_instance(db, env)
+        _attach_test_workspace(instance)
+        automation = await bot_service.create_automation(
+            db,
+            user=user,
+            instance=instance,
+            payload={
+                "request_id": f"auto-boundary-{uuid.uuid4().hex[:16]}",
+                "kind": "SCHEDULE",
+                "schedule": {"every": "daily", "at": "08:00", "timezone": "Asia/Shanghai"},
+                "params": {"lookback_days": 3},
+                "enabled": True,
+            },
+        )
+        disabled = await bot_service.update_automation(
+            db,
+            user=user,
+            instance=instance,
+            automation=automation,
+            payload={
+                "request_id": f"auto-disable-{uuid.uuid4().hex[:16]}",
+                "revision": automation.revision,
+                "enabled": False,
+            },
+        )
+        assert disabled.enabled is False
+
+        agent = await db.scalar(select(Agent).where(Agent.slug == env.slug))
+        agent.config_json = {
+            **agent.config_json,
+            "bot": {**agent.config_json["bot"], "unattended_approved": False},
+        }
+        await db.commit()
+        with pytest.raises(BotError) as unapproved:
+            await bot_service.update_automation(
+                db,
+                user=user,
+                instance=instance,
+                automation=automation,
+                payload={
+                    "request_id": f"auto-enable-unapproved-{uuid.uuid4().hex[:16]}",
+                    "revision": automation.revision,
+                    "enabled": True,
+                },
+            )
+        assert unapproved.value.code == "bot_unattended_not_approved"
+        await db.refresh(automation)
+        assert automation.enabled is False
+
+        agent.config_json = {
+            **agent.config_json,
+            "bot": {**agent.config_json["bot"], "unattended_approved": True},
+        }
+        await db.commit()
+        paused = await bot_service.update_instance(
+            db,
+            user=user,
+            instance=instance,
+            payload={
+                "request_id": f"pause-instance-{uuid.uuid4().hex[:16]}",
+                "revision": instance.revision,
+                "status": "PAUSED",
+            },
+        )
+        assert paused.status == "PAUSED"
+        with pytest.raises(BotError) as inactive:
+            await bot_service.update_automation(
+                db,
+                user=user,
+                instance=paused,
+                automation=automation,
+                payload={
+                    "request_id": f"auto-enable-paused-{uuid.uuid4().hex[:16]}",
+                    "revision": automation.revision,
+                    "enabled": True,
+                },
+            )
+        assert inactive.value.code == "bot_instance_invalid"
+        await db.refresh(automation)
+        assert automation.enabled is False
+
+        still_paused = await bot_service.update_automation(
+            db,
+            user=user,
+            instance=paused,
+            automation=automation,
+            payload={
+                "request_id": f"auto-stay-paused-{uuid.uuid4().hex[:16]}",
+                "revision": automation.revision,
+                "enabled": False,
+            },
+        )
+        assert still_paused.enabled is False
+
+
+@pytest.mark.asyncio
+async def test_automation_update_requires_enabled_feature_toggle(env):
+    """关闭四处看看后不能重新启用仍受阻塞的自动化。"""
+    async with env.factory() as db:
+        user = await _user(db, env)
+        instance = await _create_instance(db, env)
+        _attach_test_workspace(instance)
+        await db.commit()
+        enabled = await bot_service.update_instance(
+            db,
+            user=user,
+            instance=instance,
+            payload={
+                "request_id": f"look-enable-{uuid.uuid4().hex[:16]}",
+                "revision": instance.revision,
+                "look_around_enabled": True,
+            },
+        )
+        automation = next(
+            row for row in await BotRepository(db).list_automations(str(enabled.id)) if row.kind == "LOOK_AROUND"
+        )
+        await bot_service.update_automation(
+            db,
+            user=user,
+            instance=enabled,
+            automation=automation,
+            payload={
+                "request_id": f"look-pause-{uuid.uuid4().hex[:16]}",
+                "revision": automation.revision,
+                "enabled": False,
+            },
+        )
+        await db.refresh(automation)
+        disabled = await bot_service.update_instance(
+            db,
+            user=user,
+            instance=enabled,
+            payload={
+                "request_id": f"look-disable-{uuid.uuid4().hex[:16]}",
+                "revision": enabled.revision,
+                "look_around_enabled": False,
+            },
+        )
+        with pytest.raises(BotError) as refused:
+            await bot_service.update_automation(
+                db,
+                user=user,
+                instance=disabled,
+                automation=automation,
+                payload={
+                    "request_id": f"look-reenable-{uuid.uuid4().hex[:16]}",
+                    "revision": automation.revision,
+                    "enabled": True,
+                },
+            )
+        assert refused.value.code == "bot_automation_invalid"
 
 
 @pytest.mark.asyncio
@@ -2704,7 +2864,7 @@ async def test_concurrent_dispatches_cannot_bypass_single_user_limit(env):
 
 @pytest.mark.asyncio
 async def test_memory_review_roundtrip_and_owner_edit_clears_pending(env):
-    """记忆整理产出的修订可确认审阅；所有者新写入后待审状态自动收敛。"""
+    """记忆整理只生成待审修订，确认后才生效；所有者新写入会取代待审建议。"""
     async with env.factory() as db:
         user = await _user(db, env)
         instance = await _create_instance(db, env)
@@ -2742,10 +2902,20 @@ async def test_memory_review_roundtrip_and_owner_edit_clears_pending(env):
 
         pending = await bot_memory_service.read_memory(db, instance=instance, user=user)
         assert pending["pending_review_revision"] == 2
+        assert pending["revision"] == 1
+        assert pending["content"] == "旧记忆"
+        assert pending["revisions"][0]["pending"] is True
+        pending_detail = await bot_memory_service.read_memory_revision(db, instance=instance, user=user, revision=2)
+        assert pending_detail["pending"] is True
+        assert pending_detail["previous_revision"] == 1
+        assert pending_detail["previous_content"] == "旧记忆"
+        assert pending_detail["content"] == "新记忆"
+        assert "旧记忆" in await bot_memory_service.build_upkeep_prompt(db, instance=instance)
         updated_events = [
             event for event in await BotRepository(db).list_item_events(str(item.id)) if event.type == "memory.updated"
         ]
         assert updated_events[-1].payload["author_kind"] == "upkeep"
+        assert updated_events[-1].payload["pending"] is True
         assert sum(1 for event in updated_events if event.payload.get("revision") == 2) == 1
 
         reviewed = await bot_memory_service.acknowledge_memory_review(
@@ -2756,7 +2926,10 @@ async def test_memory_review_roundtrip_and_owner_edit_clears_pending(env):
             request_id=f"review-{uuid.uuid4().hex[:12]}",
         )
         assert reviewed["reviewed"] is True
-        assert (await bot_memory_service.read_memory(db, instance=instance, user=user))["pending_review_revision"] == 0
+        applied = await bot_memory_service.read_memory(db, instance=instance, user=user)
+        assert applied["pending_review_revision"] == 0
+        assert applied["revision"] == 2
+        assert applied["content"] == "新记忆"
         assert "memory.reviewed" in await _events(db, str(item.id))
 
         second_item = await bot_service.create_item(
@@ -2771,7 +2944,22 @@ async def test_memory_review_roundtrip_and_owner_edit_clears_pending(env):
         await db.commit()
         await bot_memory_service.apply_upkeep_output(db, item=second_item, text="再次整理")
         await db.commit()
-        assert (await bot_memory_service.read_memory(db, instance=instance, user=user))["pending_review_revision"] == 3
+        second_pending = await bot_memory_service.read_memory(db, instance=instance, user=user)
+        assert second_pending["pending_review_revision"] == 3
+        assert second_pending["revision"] == 2
+        assert second_pending["content"] == "新记忆"
+        second_detail = await bot_memory_service.read_memory_revision(db, instance=instance, user=user, revision=3)
+        assert second_detail["previous_revision"] == 2
+        assert second_detail["previous_content"] == "新记忆"
+        with pytest.raises(BotError) as stale:
+            await bot_memory_service.acknowledge_memory_review(
+                db,
+                instance=instance,
+                user=user,
+                revision=2,
+                request_id=f"review-stale-{uuid.uuid4().hex[:12]}",
+            )
+        assert stale.value.code == "bot_revision_conflict"
         await bot_memory_service.write_memory(
             db,
             instance=instance,
@@ -2779,10 +2967,184 @@ async def test_memory_review_roundtrip_and_owner_edit_clears_pending(env):
             content="所有者修订",
             request_id=f"mem-owner-{uuid.uuid4().hex[:12]}",
         )
-        assert (await bot_memory_service.read_memory(db, instance=instance, user=user))["pending_review_revision"] == 0
+        superseded = await bot_memory_service.read_memory(db, instance=instance, user=user)
+        assert superseded["pending_review_revision"] == 0
+        assert superseded["revision"] == 4
+        assert superseded["content"] == "所有者修订"
         second_events = await BotRepository(db).list_item_events(str(second_item.id))
         assert second_events[-1].type == "memory.updated"
         assert second_events[-1].payload["author_kind"] == "owner"
+
+
+@pytest.mark.asyncio
+async def test_memory_review_reject_keeps_active_memory_and_cannot_reapply(env):
+    """退回整理建议保留当前生效正文，且同一修订之后不能再次应用。"""
+    async with env.factory() as db:
+        user = await _user(db, env)
+        instance = await _create_instance(db, env)
+        await bot_memory_service.write_memory(
+            db,
+            instance=instance,
+            user=user,
+            content="当前生效记忆",
+            request_id=f"reject-active-{uuid.uuid4().hex[:12]}",
+        )
+        item = await bot_service.create_item(
+            db,
+            instance=instance,
+            source="MEMORY_UPKEEP",
+            title="记忆整理",
+            intent=None,
+            requester={"kind": "bot", "uid": env.uid, "plane_user_id": None, "label": "Bot"},
+            request_id=f"reject-upkeep-{uuid.uuid4().hex[:12]}",
+        )
+        await db.commit()
+        await bot_memory_service.apply_upkeep_output(db, item=item, text="建议内容")
+        await db.commit()
+        with pytest.raises(BotError) as invalid:
+            await bot_memory_service.acknowledge_memory_review(
+                db,
+                instance=instance,
+                user=user,
+                revision=2,
+                request_id=f"reject-invalid-{uuid.uuid4().hex[:12]}",
+                accepted="false",
+            )
+        assert invalid.value.code == "bot_invalid_request"
+
+        rejected = await bot_memory_service.acknowledge_memory_review(
+            db,
+            instance=instance,
+            user=user,
+            revision=2,
+            request_id=f"reject-{uuid.uuid4().hex[:12]}",
+            accepted=False,
+        )
+        assert rejected["accepted"] is False
+        state = await bot_memory_service.read_memory(db, instance=instance, user=user)
+        assert state["content"] == "当前生效记忆"
+        assert state["revision"] == 1
+        assert state["pending_review_revision"] == 0
+        assert state["revisions"][0]["pending"] is False
+        events = await BotRepository(db).list_item_events(str(item.id))
+        reviewed = [event for event in events if event.type == "memory.reviewed"]
+        assert reviewed[-1].payload == {"revision": 2, "accepted": False}
+
+        with pytest.raises(BotError) as reapply:
+            await bot_memory_service.acknowledge_memory_review(
+                db,
+                instance=instance,
+                user=user,
+                revision=2,
+                request_id=f"reapply-{uuid.uuid4().hex[:12]}",
+                accepted=True,
+            )
+        assert reapply.value.code == "bot_revision_conflict"
+        with pytest.raises(BotError) as rereject:
+            await bot_memory_service.acknowledge_memory_review(
+                db,
+                instance=instance,
+                user=user,
+                revision=2,
+                request_id=f"rereject-{uuid.uuid4().hex[:12]}",
+                accepted=False,
+            )
+        assert rereject.value.code == "bot_revision_conflict"
+        await bot_memory_service.write_memory(
+            db,
+            instance=instance,
+            user=user,
+            content="新的当前记忆",
+            request_id=f"reject-owner-{uuid.uuid4().hex[:12]}",
+        )
+        updated = await bot_memory_service.read_memory(db, instance=instance, user=user)
+        assert updated["revision"] == 3
+        assert updated["content"] == "新的当前记忆"
+
+
+@pytest.mark.asyncio
+async def test_legacy_applied_upkeep_memory_only_allows_confirmation(env):
+    """升级前已写入生效正文的整理修订可确认收敛，但不能退回。"""
+    async with env.factory() as db:
+        user = await _user(db, env)
+        instance = await _create_instance(db, env)
+        await bot_memory_service.write_memory(
+            db,
+            instance=instance,
+            user=user,
+            content="旧记忆",
+            request_id=f"legacy-active-{uuid.uuid4().hex[:12]}",
+        )
+        item = await bot_service.create_item(
+            db,
+            instance=instance,
+            source="MEMORY_UPKEEP",
+            title="记忆整理",
+            intent=None,
+            requester={"kind": "bot", "uid": env.uid, "plane_user_id": None, "label": "Bot"},
+            request_id=f"legacy-upkeep-item-{uuid.uuid4().hex[:12]}",
+        )
+        await db.commit()
+        legacy_revision = await bot_memory_service._append_revision(
+            db,
+            instance_id=str(instance.id),
+            content="已应用的整理",
+            author_kind="upkeep",
+            author_uid=env.uid,
+            request_id=f"legacy-upkeep-{uuid.uuid4().hex[:12]}",
+            activate=True,
+        )
+        await bot_service.append_item_event(
+            db,
+            item=item,
+            event_type="memory.updated",
+            payload={
+                "revision": legacy_revision,
+                "diff_summary": "升级前直接生效的整理",
+                "author_kind": "upkeep",
+            },
+            source_key=f"memory-updated:{item.id}:{legacy_revision}",
+        )
+        await db.commit()
+
+        state = await bot_memory_service.read_memory(db, instance=instance, user=user)
+        assert state["revision"] == legacy_revision
+        assert state["content"] == "已应用的整理"
+        assert state["pending_review_revision"] == legacy_revision
+        detail = await bot_memory_service.read_memory_revision(
+            db,
+            instance=instance,
+            user=user,
+            revision=legacy_revision,
+        )
+        assert detail["pending"] is True
+        assert detail["previous_revision"] == legacy_revision
+        assert detail["previous_content"] == "已应用的整理"
+
+        with pytest.raises(BotError) as rejected:
+            await bot_memory_service.acknowledge_memory_review(
+                db,
+                instance=instance,
+                user=user,
+                revision=legacy_revision,
+                request_id=f"legacy-reject-{uuid.uuid4().hex[:12]}",
+                accepted=False,
+            )
+        assert rejected.value.code == "bot_revision_conflict"
+
+        confirmed = await bot_memory_service.acknowledge_memory_review(
+            db,
+            instance=instance,
+            user=user,
+            revision=legacy_revision,
+            request_id=f"legacy-confirm-{uuid.uuid4().hex[:12]}",
+            accepted=True,
+        )
+        assert confirmed["accepted"] is True
+        converged = await bot_memory_service.read_memory(db, instance=instance, user=user)
+        assert converged["pending_review_revision"] == 0
+        assert converged["content"] == "已应用的整理"
+        assert converged["revision"] == legacy_revision
 
 
 @pytest.mark.asyncio

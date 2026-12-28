@@ -40,3 +40,17 @@ test('失败轮次把关闭说明保留为用户可见回复', () => {
   assert.equal(message.text, '运行失败\n\nPlane 授权不可用')
   assert.equal(message.tone, 'danger')
 })
+
+test('未能启动的轮次直接展示稳定错误码，不伪装成普通失败', () => {
+  const message = botChatMessage({
+    status: 'CLOSED',
+    closed_reason: 'failed',
+    start_failed: true,
+    error_code: 'chat_model_not_found',
+    summary: '运行创建失败'
+  })
+  assert.equal(message.label, '未能启动')
+  assert.equal(message.tone, 'danger')
+  assert.match(message.text, /运行未能启动：chat_model_not_found/)
+  assert.match(message.text, /已有输入和材料未改动/)
+})
