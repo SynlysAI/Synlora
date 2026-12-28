@@ -43,6 +43,16 @@ Plane 导出的每项旧计划带稳定 `plan_id`、`legacy-plan-<plan_id>` 幂�
 
 日志与指标只保留会话、运行、事项、实例或工作区 ID、聚合值和稳定错误码，不写消息正文、页面上下文、记忆内容或凭据。
 
+## Plane 自动接入
+
+原生 `POST /api/bots`、模板库个人/团队启用与草稿应用在未显式提供 `plane_workspace` 时，只为声明了 Plane 角色或工具档位的 Bot 读取当前用户的 `plane_account_links`：
+
+- 恰好绑定一个 Plane 工作区：调用 Plane `GET /api/research/workspaces/<uuid>/synlora/workspace/` 取 slug，实例写入 `plane_workspace_id`、`plane_ask_scope=members`，状态置为 `PENDING_BINDING` 并调用 Plane `bind`。
+- 绑定多个工作区、未绑定或 Plane 不可达：创建未接入实例，不阻塞创建；前端显示「未接入 Plane 工作区」与「接入工作区」动作。
+- 同一 `request_id` 重放先按既有实例返回，自动接入结果变化不会报 `bot_request_conflict`。
+
+存量实例通过 `POST /api/bots/{instance_id}/attach-workspace/` 接入；多工作区账号用 `GET /api/bots/plane-workspaces/` 选择。绑定失败保留 `PENDING_BINDING` 并由 outbox 重试。
+
 ## 失败与恢复
 
 - 导入的创建者未绑定、绑定歧义或用户停用时返回 `needs_attention`；Bot 缺失、未批准、作用域冲突或参数不合法也保留源计划并等重试或人工处理。

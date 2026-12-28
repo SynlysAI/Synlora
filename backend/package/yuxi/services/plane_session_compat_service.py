@@ -21,7 +21,10 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from yuxi.repositories.agent_repository import AgentRepository, published_manifest
 from yuxi.repositories.agent_run_repository import AgentRunRepository
-from yuxi.repositories.conversation_repository import ConversationRepository
+from yuxi.repositories.conversation_repository import (
+    INVOCATION_CONVERSATION_SOURCES,
+    ConversationRepository,
+)
 from yuxi.repositories.plane_account_link_repository import PlaneAccountLinkRepository
 from yuxi.repositories.plane_session_compat_repository import (
     PlaneCompatRunRepository,
@@ -296,7 +299,12 @@ class PlaneSessionCompatService:
             uid = result.scalar_one_or_none()
             if uid is None:
                 continue
-            for conversation in await repo.list_conversations(uid=uid, status="active", limit=500):
+            for conversation in await repo.list_conversations(
+                uid=uid,
+                status="active",
+                limit=500,
+                exclude_sources=INVOCATION_CONVERSATION_SOURCES,
+            ):
                 if conversation.thread_id not in seen:
                     seen.add(conversation.thread_id)
                     docs.append(conversation)

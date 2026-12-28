@@ -11,7 +11,10 @@
     <div v-else-if="!instanceId" class="page-empty">
       <h2>选择一个常驻 Bot</h2>
       <p>从左侧 Bot 区进入，直接开始对话，或查看事项和设置。</p>
-      <RouterLink to="/bot-templates" class="btn btn-primary">打开模板库</RouterLink>
+      <span class="empty-actions">
+        <RouterLink to="/agent-manage?tab=bots" class="btn">返回智能体</RouterLink>
+        <RouterLink to="/bot-templates" class="btn btn-primary">打开模板库</RouterLink>
+      </span>
     </div>
     <div v-else-if="instancesLoaded && !instance" class="page-empty">
       <h2>Bot 不存在或不可见</h2>
@@ -58,6 +61,7 @@
             工作区
             <span v-if="needsYouCount" class="header-count">{{ needsYouCount }}</span>
           </button>
+          <RouterLink to="/agent-manage?tab=bots" class="btn btn-ghost">返回智能体</RouterLink>
           <RouterLink to="/agent" class="btn btn-ghost">回主对话</RouterLink>
         </div>
       </header>
@@ -65,6 +69,17 @@
       <p v-if="notice" class="notice" role="status" :class="`notice--${notice.kind}`">
         {{ notice.text }}
       </p>
+
+      <div
+        v-if="instance && botUsesPlane(instance) && !instance.plane_workspace && planeAccountLinked"
+        class="notice notice--warning"
+        role="status"
+      >
+        <span>该 Bot 未接入 Plane 工作区，派发时无法使用 Plane 数据与工具。</span>
+        <button v-if="canAttachWorkspace" type="button" class="btn" @click="openAttach">
+          接入工作区
+        </button>
+      </div>
 
       <div class="bot-body">
         <BotChatPanel
@@ -177,6 +192,53 @@
           @click="closeInspector({ restoreFocus: true })"
         ></button>
       </div>
+
+      <a-modal
+        v-if="attachState"
+        :open="true"
+        title="接入 Plane 工作区"
+        :footer="null"
+        :width="480"
+        @cancel="attachState = null"
+      >
+        <div class="attach-body">
+          <p class="muted small">
+            接入后该 Bot 会出现在 Plane 助手里，并可使用当前工作区的数据与工具。
+          </p>
+          <p v-if="attachState.loading" class="muted small" role="status">
+            正在读取可接入的工作区…
+          </p>
+          <p v-else-if="!botsStore.planeWorkspaces.length" class="muted small">
+            当前账号没有可接入的 Plane 工作区。
+          </p>
+          <label class="field">
+            <span class="field-label">工作区</span>
+            <select v-model="attachState.workspaceId" class="select">
+              <option
+                v-for="item in botsStore.planeWorkspaces"
+                :key="item.workspace_id"
+                :value="item.workspace_id"
+              >
+                {{ item.workspace_name || item.workspace_slug }}
+              </option>
+            </select>
+          </label>
+          <p v-if="attachState.error" class="notice notice--error" role="alert">
+            {{ attachState.error }}
+          </p>
+          <div class="attach-actions">
+            <button type="button" class="btn" @click="attachState = null">取消</button>
+            <button
+              type="button"
+              class="btn btn-primary"
+              :disabled="attachState.saving || !attachState.workspaceId"
+              @click="confirmAttach"
+            >
+              {{ attachState.saving ? '正在接入…' : '确认接入' }}
+            </button>
+          </div>
+        </div>
+      </a-modal>
     </div>
   </main>
 </template>
@@ -205,13 +267,17 @@ import BotMemoryPanel from '@/components/bots/BotMemoryPanel.vue'
 import BotRunsPanel from '@/components/bots/BotRunsPanel.vue'
 import { botApi } from '@/apis/bot_api'
 import { useBotsStore } from '@/stores/bots'
+import { useUserStore } from '@/stores/user'
+import { botUsesPlane } from '@/utils/botRuns'
 
 const route = useRoute()
 const botsStore = useBotsStore()
+const userStore = useUserStore()
 const {
   isLoading: instancesLoading,
   hasLoaded: instancesLoaded,
-  error: instancesError
+  error: instancesError,
+  planeAccountLinked
 } = storeToRefs(botsStore)
 
 const allPanels = [
@@ -226,9 +292,21 @@ const storeInstance = computed(() =>
   instanceId.value ? botsStore.getInstance(instanceId.value) : null
 )
 const instance = ref(null)
+const canAttachWorkspace = computed(() => {
+  const current = instance.value
+  return Boolean(
+    current &&
+      botUsesPlane(current) &&
+      !current.plane_workspace &&
+      current.visibility !== 'workspace' &&
+      current.status !== 'INVALID' &&
+      String(current.owner_uid || '') === String(userStore.uid || '')
+  )
+})
 const refreshing = ref(false)
 const notice = ref(null)
 const activePanel = ref('items')
+const attachState = ref(null)
 const focusedItemId = ref('')
 const chatRef = ref(null)
 const itemsRef = ref(null)
@@ -290,6 +368,40 @@ const reloadInstances = () =>
     .loadInstances({ force: true })
     .then(refresh)
     .catch(() => undefined)
+
+const openAttach = async () => {
+  attachState.value = { open: true, workspaceId: '', saving: false, loading: true, error: '' }
+  try {
+    const workspaces = await botsStore.loadPlaneWorkspaces()
+    if (attachState.value) attachState.value.workspaceId = workspaces[0]?.workspace_id || ''
+  } catch {
+    if (attachState.value) attachState.value.error = '无法读取可接入的工作区'
+  } finally {
+    if (attachState.value) attachState.value.loading = false
+  }
+}
+
+const confirmAttach = async () => {
+  const state = attachState.value
+  if (!state || state.saving) return
+  state.saving = true
+  state.error = ''
+  try {
+    const updated = await botApi.attachWorkspace(instanceId.value, state.workspaceId)
+    instance.value = updated
+    attachState.value = null
+    await refresh()
+    notice.value = { kind: 'success', text: '正在接入工作区…' }
+  } catch (failure) {
+    state.error =
+      failure?.response?.data?.detail?.message ||
+      failure?.response?.data?.message ||
+      failure?.message ||
+      '接入失败，请稍后重试'
+  } finally {
+    state.saving = false
+  }
+}
 
 const refresh = async () => {
   if (!instanceId.value) {
@@ -618,6 +730,35 @@ onUnmounted(() => {
   color: var(--color-error-700);
 }
 
+.notice--warning {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  background: var(--color-warning-50);
+  color: var(--color-warning-700);
+}
+
+.attach-body {
+  display: grid;
+  gap: 12px;
+}
+
+.attach-body .select {
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--gray-200);
+  border-radius: 6px;
+  background: var(--gray-0);
+  color: var(--color-text-primary);
+}
+
+.attach-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
 .bot-body {
   position: relative;
   display: flex;
@@ -796,6 +937,11 @@ onUnmounted(() => {
   max-width: 420px;
   margin: 0;
   font-size: 12px;
+}
+
+.empty-actions {
+  display: flex;
+  gap: 8px;
 }
 
 .spinning {

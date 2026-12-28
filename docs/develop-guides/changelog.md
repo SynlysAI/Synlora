@@ -6,6 +6,15 @@
 
 ## v0.27.0.dev1
 
+### 常驻 Bot 自动接入与入口合并
+
+- 已绑定 Plane 的用户在 Synlora 创建依赖 Plane 角色或工具档位的个人/团队 Bot 时，自动继承唯一 Plane 工作区并调用 Plane `bind`；通用 Bot 不自动接入，多工作区、未绑定或 Plane 不可达时保持未接入。
+- 新增 `POST /api/bots/{instance_id}/attach-workspace/` 与 `GET /api/bots/plane-workspaces/`；存量未接入实例可在 Bot 页一键接入，多工作区账号先选择工作区。
+- 接入工作区仅由实例所有者发起，保留暂停状态，并在绑定后同步事件订阅。
+- `GET /api/bots` 增加 `plane_account_linked`，侧栏与 Bot 页据此显示「未接入 Plane」提示。
+- 侧栏合并为单一「智能体」入口，内部分对话智能体、常驻 Bot、模型供应商与定时任务；保留 Bot 快速列表与「模板库/新建 Bot」。
+- 周报 Bot 的 `automation_state=none` 时隐藏自动化页签；设置页显示「周报正式提交始终需要审批」。
+
 ### Bot 主对话与设置模块
 
 - Bot 首页改为对话优先：主对话直接展示当前用户与实例的派发轮次，输入区直接发送；事项、自动化、记忆与运行收进可收起的右侧工作区，窄屏使用支持焦点圈定和 Escape 关闭的抽屉。

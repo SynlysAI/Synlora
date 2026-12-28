@@ -9,7 +9,10 @@
             Bot 常驻在侧栏，有自己的事项、自动化与记忆。启用是引用，不复制；模板详情不展示提示词。
           </p>
         </div>
-        <RouterLink to="/agent" class="back-link">回主对话</RouterLink>
+        <span class="header-links">
+          <RouterLink to="/agent-manage?tab=bots" class="back-link">返回智能体</RouterLink>
+          <RouterLink to="/agent" class="back-link">回主对话</RouterLink>
+        </span>
       </header>
 
       <div class="toolbar">
@@ -58,7 +61,9 @@
             </span>
           </div>
           <div class="card-foot">
-            <button type="button" class="btn btn-ghost" @click="detailTemplate = template">详情</button>
+            <button type="button" class="btn btn-ghost" @click="detailTemplate = template">
+              详情
+            </button>
             <span class="spacer"></span>
             <RouterLink
               v-if="personalInstance(template)"
@@ -179,6 +184,9 @@
             </button>
           </div>
           <p class="muted small">工作区实例请由管理员在 Plane「工作区设置 › Bot」上架。</p>
+          <p v-if="planeAccountLinked" class="muted small">
+            依赖 Plane 的个人/团队实例会接入你已绑定的 Plane 工作区，并出现在 Plane 助手里。
+          </p>
         </div>
 
         <template v-if="enableState.visibility === 'team'">
@@ -190,12 +198,12 @@
           <div class="field">
             <span class="field-label">部门</span>
             <div class="option-grid">
-              <label v-for="department in teamOptions.departments" :key="department.id" class="option">
-                <input
-                  v-model="enableState.departmentIds"
-                  type="checkbox"
-                  :value="department.id"
-                />
+              <label
+                v-for="department in teamOptions.departments"
+                :key="department.id"
+                class="option"
+              >
+                <input v-model="enableState.departmentIds" type="checkbox" :value="department.id" />
                 <span>{{ department.name }}</span>
               </label>
             </div>
@@ -248,6 +256,7 @@ import { useBotsStore } from '@/stores/bots'
 
 const router = useRouter()
 const botsStore = useBotsStore()
+const planeAccountLinked = computed(() => botsStore.planeAccountLinked)
 
 const templates = ref([])
 const loading = ref(false)
@@ -281,9 +290,7 @@ const filteredMembers = computed(() => {
 const enableStateValid = computed(() => {
   if (!enableState.value) return false
   if (enableState.value.visibility !== 'team') return true
-  return (
-    enableState.value.departmentIds.length > 0 || enableState.value.userUids.length > 0
-  )
+  return enableState.value.departmentIds.length > 0 || enableState.value.userUids.length > 0
 })
 
 const originLabel = (template) => (template.origin === 'preset' ? '官方模板' : '自建模板')
@@ -333,7 +340,9 @@ const instancesFor = (template) =>
   botsStore.instances.filter((instance) => instance.bot_slug === template.slug)
 
 const personalInstance = (template) =>
-  instancesFor(template).find((instance) => instance.visibility === 'personal' && instance.can_manage)
+  instancesFor(template).find(
+    (instance) => instance.visibility === 'personal' && instance.can_manage
+  )
 
 const teamInstance = (template) =>
   instancesFor(template).find((instance) => instance.visibility === 'team' && instance.can_manage)
@@ -422,8 +431,7 @@ const confirmEnable = async () => {
     enableState.value = null
     if (instance?.instance_id) await router.push(`/bots/${instance.instance_id}`)
   } catch (error) {
-    state.error =
-      error?.response?.data?.detail?.message || error?.message || '启用失败，请稍后重试'
+    state.error = error?.response?.data?.detail?.message || error?.message || '启用失败，请稍后重试'
   } finally {
     state.saving = false
   }
@@ -488,6 +496,12 @@ h1 {
   color: var(--main-color);
   font-size: 12px;
   text-decoration: none;
+}
+
+.header-links {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 12px;
 }
 
 .toolbar {

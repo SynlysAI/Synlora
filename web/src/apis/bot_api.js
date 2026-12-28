@@ -19,12 +19,24 @@ const queryString = (params = {}) => {
 export const botApi = {
   /** 列出当前用户可问的常驻 Bot 实例。 */
   listInstances: (params = {}) =>
-    apiGet(`/api/bots${queryString({ limit: 100, plane_workspace_id: params.plane_workspace_id, cursor: params.cursor })}`),
+    apiGet(
+      `/api/bots${queryString({ limit: 100, plane_workspace_id: params.plane_workspace_id, cursor: params.cursor })}`
+    ),
 
   createInstance: (payload) =>
     apiPost('/api/bots', { request_id: requestId('bot-create'), ...payload }),
 
   getInstance: (instanceId) => apiGet(`/api/bots/${encodeURIComponent(instanceId)}`),
+
+  /** 把未接入的个人/团队实例接入当前用户的 Plane 工作区。 */
+  attachWorkspace: (instanceId, workspaceId = '') =>
+    apiPost(`/api/bots/${encodeURIComponent(instanceId)}/attach-workspace`, {
+      request_id: requestId('bot-attach-workspace'),
+      ...(workspaceId ? { workspace_id: workspaceId } : {})
+    }),
+
+  /** 当前用户可接入的 Plane 工作区。 */
+  listPlaneWorkspaces: () => apiGet('/api/bots/plane-workspaces'),
 
   updateInstance: (instanceId, payload) =>
     apiPatch(`/api/bots/${encodeURIComponent(instanceId)}`, {

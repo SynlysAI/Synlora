@@ -2,9 +2,12 @@
   <section class="bot-sidebar-section" aria-label="常驻 Bot">
     <header class="bot-sidebar-header">
       <span>常驻 Bot</span>
-      <button type="button" aria-label="刷新常驻 Bot" :disabled="isLoading" @click="refresh">
-        <RefreshCw :size="13" :class="{ spinning: isLoading }" />
-      </button>
+      <span class="bot-sidebar-header-actions">
+        <RouterLink to="/agent-manage?tab=bots" class="bot-sidebar-manage">管理</RouterLink>
+        <button type="button" aria-label="刷新常驻 Bot" :disabled="isLoading" @click="refresh">
+          <RefreshCw :size="13" :class="{ spinning: isLoading }" />
+        </button>
+      </span>
     </header>
     <p v-if="isLoading && !instances.length" class="bot-sidebar-state" role="status">
       <Loader2 :size="13" class="spinning" />
@@ -45,11 +48,18 @@
       </RouterLink>
     </nav>
     <div class="bot-sidebar-actions">
-      <RouterLink to="/bot-templates" class="bot-sidebar-action" :class="{ active: route.name === 'BotTemplates' }">
+      <RouterLink
+        to="/bot-templates"
+        class="bot-sidebar-action"
+        :class="{ active: route.name === 'BotTemplates' }"
+      >
         <Search :size="13" aria-hidden="true" />
         模板库
       </RouterLink>
-      <RouterLink to="/agent?prefill=%E5%B8%AE%E6%88%91%E5%88%9B%E5%BB%BA%E4%B8%80%E4%B8%AA%E5%B8%B8%E9%A9%BB%20Bot%EF%BC%9A" class="bot-sidebar-action">
+      <RouterLink
+        to="/agent?prefill=%E5%B8%AE%E6%88%91%E5%88%9B%E5%BB%BA%E4%B8%80%E4%B8%AA%E5%B8%B8%E9%A9%BB%20Bot%EF%BC%9A"
+        class="bot-sidebar-action"
+      >
         <Plus :size="13" aria-hidden="true" />
         新建 Bot
       </RouterLink>
@@ -64,10 +74,11 @@ import { useRoute } from 'vue-router'
 import { Loader2, Plus, RefreshCw, Search } from '@lucide/vue'
 import BotAvatar from '@/components/BotAvatar.vue'
 import { useBotsStore } from '@/stores/bots'
+import { botUsesPlane } from '@/utils/botRuns'
 
 const route = useRoute()
 const botsStore = useBotsStore()
-const { instances, isLoading, error } = storeToRefs(botsStore)
+const { instances, isLoading, error, planeAccountLinked } = storeToRefs(botsStore)
 
 const sortedInstances = computed(() =>
   [...instances.value].sort((left, right) => {
@@ -87,8 +98,9 @@ const botName = (instance) => instance.display?.name || instance.bot_slug || 'Bo
 const needsYou = (instance) => Number(instance.counts?.needs_you || 0)
 const botMeta = (instance) => {
   if (instance.status === 'PENDING_BINDING') return '等待接入'
-  if (instance.status === 'PAUSED') return '已暂停'
   if (instance.status === 'INVALID') return '实例失效'
+  if (instance.status === 'PAUSED') return '已暂停'
+  if (botUsesPlane(instance) && !instance.plane_workspace && planeAccountLinked.value) return '未接入 Plane'
   const counts = instance.counts || {}
   if (needsYou(instance)) return `${needsYou(instance)} 待你处理`
   if (counts.in_progress) return `${counts.in_progress} 进行中`
@@ -134,6 +146,21 @@ onMounted(() => {
   background: transparent;
   color: inherit;
   cursor: pointer;
+}
+
+.bot-sidebar-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.bot-sidebar-manage {
+  color: var(--color-text-tertiary);
+  font-size: 11px;
+}
+
+.bot-sidebar-manage:hover {
+  color: var(--color-primary-500);
 }
 
 .bot-sidebar-header button:hover {

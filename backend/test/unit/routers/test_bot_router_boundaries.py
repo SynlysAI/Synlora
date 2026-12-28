@@ -40,6 +40,89 @@ async def test_native_create_rejects_delegated_workspace_fields(payload):
 
 
 @pytest.mark.asyncio
+async def test_native_create_inherits_plane_workspace(monkeypatch):
+    """原生创建个人实例时自动继承已绑定的工作区。"""
+    router = _router()
+    captured: dict[str, object] = {}
+
+    async def fake_create_instance(db, *, user, payload, **kwargs):
+        del db, user, payload
+        captured.update(kwargs)
+        return SimpleNamespace(instance_id="instance-1")
+
+    async def fake_counts(db, instance, *, user):
+        del db, user
+        return {"instance_id": instance.instance_id}
+
+    monkeypatch.setattr(router.bot_service, "create_instance", fake_create_instance)
+    monkeypatch.setattr(router, "_instance_with_counts", fake_counts)
+    await router.create_bot(
+        payload={"bot_slug": "bot", "visibility": "personal"},
+        user=SimpleNamespace(uid="user-1", role="user"),
+        db=object(),
+    )
+    assert captured["inherit_plane_workspace"] is True
+
+
+@pytest.mark.asyncio
+async def test_native_attach_workspace_calls_service(monkeypatch):
+    """存量接入按实例 ID 读取并透传工作区选择。"""
+    router = _router()
+    instance = SimpleNamespace(instance_id="instance-1")
+
+    async def fake_get_instance(db, *, user, instance_id, for_manage=False):
+        del db, user, instance_id
+        assert for_manage is True
+        return instance
+
+    async def fake_attach(db, *, instance, user, workspace_id):
+        del db, instance, user
+        assert workspace_id == "workspace-1"
+        return {"instance_id": "instance-1"}
+
+    async def fake_counts(db, instance, *, user):
+        del db, user
+        return instance
+
+    monkeypatch.setattr(router.bot_service, "get_instance", fake_get_instance)
+    monkeypatch.setattr(router.bot_service, "attach_plane_workspace", fake_attach)
+    monkeypatch.setattr(router, "_instance_with_counts", fake_counts)
+    result = await router.attach_workspace(
+        instance_id="instance-1",
+        payload={"workspace_id": "workspace-1"},
+        user=SimpleNamespace(uid="user-1", role="user"),
+        db=object(),
+    )
+    assert result == {"instance_id": "instance-1"}
+
+
+@pytest.mark.asyncio
+async def test_native_list_reports_plane_account_linked(monkeypatch):
+    """列表响应带上账号是否绑定 Plane，供前端显示未接入提示。"""
+    router = _router()
+
+    async def fake_list_visible(db, *, user, plane_workspace_id=None, limit=50, cursor=None):
+        del db, user, plane_workspace_id, limit, cursor
+        return [], None
+
+    class _Repo:
+        def __init__(self, db):
+            del db
+
+        async def list_for_synlora_user(self, user_id):
+            del self, user_id
+            return [SimpleNamespace(plane_workspace_id="workspace-1")]
+
+    monkeypatch.setattr(router.bot_service, "list_visible_instances", fake_list_visible)
+    monkeypatch.setattr(
+        "yuxi.repositories.plane_account_link_repository.PlaneAccountLinkRepository",
+        _Repo,
+    )
+    result = await router.list_bots(user=SimpleNamespace(id=1), db=object())
+    assert result["plane_account_linked"] is True
+
+
+@pytest.mark.asyncio
 async def test_native_patch_rejects_workspace_visibility_change(monkeypatch):
     """已有工作区实例不能经原生接口被改回个人或团队。"""
     router = _router()

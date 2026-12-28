@@ -44,6 +44,12 @@ async def _skip_reason(db, *, instance: BotInstance, automation: BotAutomation, 
         return "bot_not_found"
     if state != "approved":
         return "automation_not_approved"
+    if (
+        automation.kind in bot_service.PLANE_AUTOMATION_KINDS
+        and bot_service.requires_plane_workspace(instance)
+        and not instance.plane_workspace_id
+    ):
+        return "plane_binding_required"
     if automation.kind == "LOOK_AROUND" and not instance.look_around_enabled:
         return "look_around_disabled"
     if automation.kind == "MEMORY_UPKEEP" and not instance.memory_enabled:
@@ -189,10 +195,13 @@ async def _execute_call(db, call: BotOutboxCall) -> None:
             workspace_id=workspace_id,
             payload=bot_service.bind_payload(instance),
         )
-        if instance.status == "PENDING_BINDING":
+        became_active = instance.status == "PENDING_BINDING"
+        if became_active:
             instance.status = "ACTIVE"
             instance.pending_binding_since = None
             instance.updated_at = utc_now_naive()
+        if became_active:
+            await bot_service.sync_instance_subscriptions(db, instance=instance)
         return
     if call.kind == "revoke_binding":
         user = await db.scalar(select(User).where(User.uid == str(payload.get("uid") or ""), User.is_deleted == 0))

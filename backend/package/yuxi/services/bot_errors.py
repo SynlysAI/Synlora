@@ -36,6 +36,10 @@ ERROR_STATUS: dict[str, int] = {
     "bot_forbidden": 403,
     "bot_invalid_request": 422,
     "bot_revision_conflict": 409,
+    "bot_workspace_conflict": 409,
+    "bot_plane_binding_required": 409,
+    "bot_plane_context_missing": 409,
+    "plane_workspace_required": 422,
 }
 
 

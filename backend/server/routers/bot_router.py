@@ -19,6 +19,7 @@ from yuxi.services import (
     bot_observability_service,
     bot_service,
 )
+from yuxi.services import plane_bot_client
 from yuxi.services.bot_config import bots_enabled
 from yuxi.services.bot_errors import BotError
 from yuxi.storage.postgres.models_business import User
@@ -71,7 +72,15 @@ async def list_bots(
         limit=limit,
         cursor=cursor,
     )
-    return {"instances": instances, "next_cursor": next_cursor}
+    from yuxi.repositories.plane_account_link_repository import PlaneAccountLinkRepository
+
+    links = await PlaneAccountLinkRepository(db).list_for_synlora_user(int(user.id))
+    plane_account_linked = any(str(link.plane_workspace_id or "") for link in links)
+    return {
+        "instances": instances,
+        "next_cursor": next_cursor,
+        "plane_account_linked": plane_account_linked,
+    }
 
 
 @bot_router.post("", status_code=201)
@@ -82,7 +91,12 @@ async def create_bot(
 ) -> dict[str, Any]:
     """启用实例（个人、团队或工作区）。"""
     _reject_delegated_binding_fields(payload)
-    instance = await bot_service.create_instance(db, user=user, payload=payload)
+    instance = await bot_service.create_instance(
+        db,
+        user=user,
+        payload=payload,
+        inherit_plane_workspace=True,
+    )
     return await _instance_with_counts(db, instance, user=user)
 
 
@@ -386,6 +400,30 @@ async def cancel_run(
     )
 
 
+@bot_router.get("/plane-workspaces")
+async def list_plane_workspaces(
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """当前用户可接入的 Plane 工作区；供多工作区账号选择。"""
+    _require_enabled()
+    from yuxi.repositories.plane_account_link_repository import PlaneAccountLinkRepository
+
+    links = await PlaneAccountLinkRepository(db).list_for_synlora_user(int(user.id))
+    workspace_ids = [item for item in dict.fromkeys(str(link.plane_workspace_id or "") for link in links) if item]
+    workspaces: list[dict[str, Any]] = []
+    first_error: BotError | None = None
+    for workspace_id in workspace_ids:
+        try:
+            workspaces.append(await plane_bot_client.resolve_workspace(db, user=user, workspace_id=workspace_id))
+        except BotError as exc:
+            first_error = first_error or exc
+            continue
+    if not workspaces and first_error is not None:
+        raise first_error
+    return {"workspaces": workspaces}
+
+
 @bot_router.get("/{instance_id}")
 async def get_bot(
     instance_id: str,
@@ -409,6 +447,26 @@ async def patch_bot(
     instance = await bot_service.get_instance(db, user=user, instance_id=instance_id, for_manage=True)
     _reject_delegated_binding_fields(payload, instance=instance)
     instance = await bot_service.update_instance(db, user=user, instance=instance, payload=payload)
+    return await _instance_with_counts(db, instance, user=user)
+
+
+@bot_router.post("/{instance_id}/attach-workspace")
+async def attach_workspace(
+    instance_id: str,
+    payload: dict = Body(default={}),
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """把未接入的个人/团队实例接入当前用户的 Plane 工作区。"""
+    _require_enabled()
+    instance = await bot_service.get_instance(db, user=user, instance_id=instance_id, for_manage=True)
+    workspace_id = str((payload or {}).get("workspace_id") or "")
+    instance = await bot_service.attach_plane_workspace(
+        db,
+        instance=instance,
+        user=user,
+        workspace_id=workspace_id,
+    )
     return await _instance_with_counts(db, instance, user=user)
 
 

@@ -32,6 +32,13 @@ def _base_url(workspace_id: str) -> str:
     return f"{base}/api/research/workspaces/{workspace_id}/synlora/bots"
 
 
+def _workspace_url(workspace_id: str) -> str:
+    base = (plane_config.plane_base_url or "").rstrip("/")
+    if not base:
+        raise BotError("plane_unavailable", "Plane 集成未配置")
+    return f"{base}/api/research/workspaces/{workspace_id}/synlora/workspace/"
+
+
 def _service_token() -> str:
     token = (plane_config.plane_service_token or "").strip()
     if not token:
@@ -59,6 +66,45 @@ async def resolve_plane_user_id(db: AsyncSession, user: User, workspace_id: str)
         )
     latest = max(candidates, key=lambda link: link.updated_at or link.created_at or datetime.min)
     return str(latest.plane_user_id)
+
+
+async def resolve_workspace(db: AsyncSession, *, user: User, workspace_id: str) -> dict[str, Any]:
+    """读取 Plane 工作区的 slug 与名称，供自动接入实例时回填。
+
+    Args:
+        db: 调用方事务的数据库会话。
+        user: 已绑定该工作区的 Synlora 用户。
+        workspace_id: Plane 工作区 ID。
+
+    Returns:
+        ``{"workspace_id", "workspace_slug", "workspace_name"}``。
+
+    Raises:
+        BotError: 没有该工作区绑定、Plane 不可达或响应不完整。
+    """
+    plane_user_id = await resolve_plane_user_id(db, user, workspace_id)
+    headers = {
+        "Authorization": f"Bearer {_service_token()}",
+        "X-Plane-User-ID": plane_user_id,
+    }
+    try:
+        async with httpx.AsyncClient(timeout=PLANE_BOT_TIMEOUT_SECONDS, follow_redirects=False) as client:
+            response = await client.get(_workspace_url(workspace_id), headers=headers)
+    except httpx.HTTPError as exc:
+        raise BotError("plane_unavailable", "Plane 服务不可达") from exc
+    if response.status_code >= 400:
+        raise BotError(
+            "plane_unavailable",
+            f"Plane 工作区解析失败（HTTP {response.status_code}）",
+        )
+    body = _json_body(response)
+    if not body.get("workspace_id") or not body.get("slug"):
+        raise BotError("plane_unavailable", "Plane 工作区响应不完整")
+    return {
+        "workspace_id": str(body["workspace_id"]),
+        "workspace_slug": str(body["slug"]),
+        "workspace_name": str(body.get("name") or ""),
+    }
 
 
 async def _post(
