@@ -4,6 +4,18 @@
 
 同一版本的多次更新按功能归并。后续修复某项功能引入的问题时，直接更新原条目，避免同一问题在多个位置重复出现。当前版本的条目优先说明用户影响、操作变化和验证边界；实现细节只保留对升级、排障或贡献有帮助的部分。
 
+## v0.28.0.dev1
+
+### 常驻 Bot 同事式协作（Phase 0–3）
+
+- 新增跨 Bot 总览 `GET /api/bots/overview/items`（兼容 `/api/v1/bots/overview/items`）：只读聚合当前用户可见实例的待你处理与进行中事项，支持状态过滤、游标分页、深链聚焦与返回恢复；工作区实例仍逐项校验 Plane 授权，Plane 不可达时显式失败。
+- 单 Bot 空间补齐工作约定、首任务与完成标准、状态回执、可读工作时间线、可读依据与技术详情；15 秒静默刷新在页面隐藏时暂停，失败保留已加载内容，有未保存草稿时不覆盖输入。
+- 夜间整理改为追加待审修订，确认前不覆盖当前生效正文，也不进入运行注入；记忆页提供待审 diff、应用/退回、历史版本对比、草稿保护与过期冲突刷新。升级前已生效的整理修订显示「已生效 · 待确认」，只允许确认收敛。
+- 自动化在启用态修改时重新校验目录批准、实例 `ACTIVE` 与四处看看/夜间整理开关；模板库展示来源、语义化版本和治理规则，启用确认明确只创建独立实例且不会自动运行。
+- `GET /memory` 增加 `pending_review_revision`，修订详情增加 `pending`、`previous_revision`、`previous_content`，`POST /memory/review` 支持应用与退回；无数据库迁移，旧消费端可忽略新增字段。
+- 登记 `administrative.read` 工具档位并新增 `plane-gfz-patrol` 官方预置模板：默认每天 09:00（Asia/Shanghai）巡检行政项目，只展开行政项目只读工具，实际数据范围仍由 Plane 成员资格与 `authorize-run` 收窄。
+- 决策见[同事式协作 Phase 1](./decisions/implemented/2026-12-28-bot-collaboration-phase1.md)、[Phase 2](./decisions/implemented/2026-12-28-bot-collaboration-phase2.md)、[Phase 3](./decisions/implemented/2026-12-28-bot-collaboration-phase3.md) 与 [行政项目只读档位](./decisions/implemented/2026-12-28-mcp-administrative-read-tier.md)。
+
 ## v0.27.0.dev1
 
 ### 常驻 Bot 自动接入与入口合并
