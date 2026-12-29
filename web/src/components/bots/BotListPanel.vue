@@ -3,17 +3,14 @@
     <header class="bot-list-header">
       <div>
         <h2>常驻 Bot</h2>
-        <p>长期驻留、可派发与自动化的助手；由对话智能体提供能力。</p>
+        <p>长期执行任务，保留事项、运行与记忆。</p>
       </div>
       <div class="bot-list-actions">
         <RouterLink to="/bot-templates" class="btn">
-          <Search :size="14" aria-hidden="true" />
-          模板库
+          <LayoutTemplate :size="14" aria-hidden="true" />
+          从模板创建
         </RouterLink>
-        <RouterLink
-          to="/agent?prefill=%E5%B8%AE%E6%88%91%E5%88%9B%E5%BB%BA%E4%B8%80%E4%B8%AA%E5%B8%B8%E9%A9%BB%20Bot%EF%BC%9A"
-          class="btn btn-primary"
-        >
+        <RouterLink to="/agent-manage?tab=bots&create=1" class="btn btn-primary">
           <Plus :size="14" aria-hidden="true" />
           新建 Bot
         </RouterLink>
@@ -33,46 +30,90 @@
       Bot 不可用 · 重试
     </button>
     <p v-else-if="!instances.length" class="bot-list-state">
-      还没有常驻 Bot。从模板库启用，或用一句话新建。
+      还没有常驻 Bot。从一个常用职责开始。
     </p>
-    <ul v-else class="bot-list" aria-label="常驻 Bot 列表">
-      <li v-for="instance in sortedInstances" :key="instance.instance_id">
-        <RouterLink :to="`/bots/${instance.instance_id}`" class="bot-list-item">
-          <BotAvatar :avatar="instance.display?.avatar" :name="botName(instance)" :size="28" />
-          <span class="bot-list-copy">
-            <span class="bot-list-name">{{ botName(instance) }}</span>
-            <span class="bot-list-meta">{{ botMeta(instance) }}</span>
+    <ExtensionCardGrid v-else :min-width="300" class="bot-card-grid" aria-label="常驻 Bot 列表">
+      <InfoCard
+        v-for="instance in sortedInstances"
+        :key="instance.instance_id"
+        :title="botName(instance)"
+        :subtitle="visibilityLabel(instance)"
+        :description="botCardDescription(instance)"
+        :status="cardStatus(instance)"
+        class="bot-card"
+        role="group"
+        tabindex="0"
+        :aria-label="`打开 ${botName(instance)}`"
+        @click="openBot(instance)"
+        @keydown.enter.self.prevent="openBot(instance)"
+        @keydown.space.self.prevent="openBot(instance)"
+      >
+        <template #icon>
+          <BotAvatar :avatar="instance.display?.avatar" :name="botName(instance)" :size="40" />
+        </template>
+
+        <template #card-more-action-corner>
+          <a-menu>
+            <a-menu-item key="settings" @click.stop="openBotSettings(instance)">
+              <Settings2 :size="14" aria-hidden="true" />
+              Bot 设置
+            </a-menu-item>
+            <a-menu-item key="lifecycle" @click.stop="openBotLifecycle(instance)">
+              <SlidersHorizontal :size="14" aria-hidden="true" />
+              实例管理
+            </a-menu-item>
+          </a-menu>
+        </template>
+
+        <template #tags>
+          <span v-for="tag in capabilityTags(instance)" :key="tag" class="card-tag tag-gray">
+            {{ tag }}
           </span>
-          <span class="bot-list-chips">
-            <span v-if="needsYou(instance)" class="bot-list-badge">
-              {{ needsYou(instance) > 99 ? '99+' : needsYou(instance) }}
-            </span>
-            <span class="bot-list-chip">{{ visibilityLabel(instance) }}</span>
-            <span class="bot-list-chip" :class="`bot-list-chip--${statusTone(instance)}`">
-              {{ botStatusLabel(instance) }}
-            </span>
-          </span>
-        </RouterLink>
-      </li>
-    </ul>
+        </template>
+      </InfoCard>
+    </ExtensionCardGrid>
+
+    <BotCreateDialog
+      :open="createOpen"
+      :initial-draft-id="initialDraftId"
+      @close="closeCreate"
+      @created="handleCreated"
+    />
   </section>
 </template>
 
 <script setup>
-import { computed, onMounted } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
-import { Loader2, Plus, Search } from '@lucide/vue'
+import { useRoute, useRouter } from 'vue-router'
+import {
+  LayoutTemplate,
+  Loader2,
+  Plus,
+  Settings2,
+  SlidersHorizontal
+} from '@lucide/vue'
 import BotAvatar from '@/components/BotAvatar.vue'
+import BotCreateDialog from '@/components/bots/BotCreateDialog.vue'
+import ExtensionCardGrid from '@/components/extensions/ExtensionCardGrid.vue'
+import InfoCard from '@/components/shared/InfoCard.vue'
 import { useBotsStore } from '@/stores/bots'
 import { botUsesPlane } from '@/utils/botRuns'
 import {
+  botCapabilityLabel,
   botIsArchived,
   botStatusDetail,
   botStatusLabel
 } from '@/utils/botPresentation'
 
+const router = useRouter()
+const route = useRoute()
 const botsStore = useBotsStore()
 const { instances, isLoading, error, planeAccountLinked } = storeToRefs(botsStore)
+const createOpen = ref(false)
+const initialDraftId = computed(() =>
+  typeof route.query.draft_id === 'string' ? route.query.draft_id : ''
+)
 
 const sortedInstances = computed(() =>
   [...instances.value].sort((left, right) => {
@@ -95,12 +136,6 @@ const visibilityLabel = (instance) => {
   if (instance.visibility === 'team') return '团队'
   return '个人'
 }
-const statusTone = (instance) => {
-  if (botIsArchived(instance)) return 'muted'
-  if (instance.status === 'ACTIVE') return 'active'
-  if (instance.status === 'INVALID') return 'danger'
-  return 'warning'
-}
 const botMeta = (instance) => {
   if (botIsArchived(instance) || instance.status === 'INVALID' || instance.binding_error) {
     return botStatusDetail(instance)
@@ -115,6 +150,77 @@ const botMeta = (instance) => {
   if (counts.in_progress) return `${counts.in_progress} 进行中`
   return instance.bot?.purpose || '暂无事项'
 }
+const hasAttentionStatus = (instance) =>
+  botIsArchived(instance) ||
+  instance.status === 'INVALID' ||
+  instance.status === 'PENDING_BINDING' ||
+  Boolean(instance.binding_error)
+const botCardDescription = (instance) => {
+  const purpose = String(instance.bot?.purpose || '').trim()
+  if (hasAttentionStatus(instance)) {
+    const detail = botStatusDetail(instance)
+    return purpose ? `${detail} · ${purpose}` : detail
+  }
+  return purpose || botMeta(instance)
+}
+const cardStatus = (instance) => {
+  if (botIsArchived(instance)) {
+    return { label: botStatusLabel(instance), level: 'info', showDot: false }
+  }
+  if (instance.status === 'INVALID') {
+    return { label: botStatusLabel(instance), level: 'error', showDot: false }
+  }
+  if (instance.binding_error) {
+    return { label: botStatusLabel(instance), level: 'warning', showDot: false }
+  }
+  if (needsYou(instance)) {
+    return {
+      label: `${needsYou(instance) > 99 ? '99+' : needsYou(instance)} 待处理`,
+      level: 'warning',
+      showDot: false
+    }
+  }
+  return {
+    label: botStatusLabel(instance),
+    level: instance.status === 'ACTIVE' ? 'success' : 'warning',
+    showDot: false
+  }
+}
+const capabilityTags = (instance) => {
+  const labels = botCapabilityLabel(instance)
+    .split('·')
+    .map((item) => item.trim())
+    .filter(Boolean)
+  return labels.slice(0, 2)
+}
+const openBot = (instance) => router.push(`/bots/${instance.instance_id}`)
+const openBotSettings = (instance) =>
+  router.push(`/bots/${instance.instance_id}/settings/profile`)
+const openBotLifecycle = (instance) =>
+  router.push(
+    instance.visibility === 'workspace'
+      ? `/bots/${instance.instance_id}/settings/workspace?manage=1`
+      : `/bots/${instance.instance_id}/settings/lifecycle`
+  )
+const closeCreate = () => {
+  createOpen.value = false
+  if (route.query.create) {
+    router
+      .replace({ query: { ...route.query, create: undefined, draft_id: undefined } })
+      .catch(() => undefined)
+  }
+}
+const handleCreated = async (instance) => {
+  createOpen.value = false
+  await botsStore.loadInstances({ force: true }).catch(() => undefined)
+  if (instance?.instance_id) {
+    await router.push(
+      instance.visibility === 'workspace'
+        ? `/bots/${instance.instance_id}/settings/workspace?manage=1`
+        : `/bots/${instance.instance_id}`
+    )
+  }
+}
 
 const refresh = () => {
   botsStore.loadInstances({ force: true }).catch(() => undefined)
@@ -123,6 +229,14 @@ const refresh = () => {
 onMounted(() => {
   botsStore.loadInstances().catch(() => undefined)
 })
+
+watch(
+  () => route.query.create,
+  (value) => {
+    createOpen.value = value === '1'
+  },
+  { immediate: true }
+)
 </script>
 
 <style scoped lang="less">
@@ -157,102 +271,57 @@ onMounted(() => {
   gap: 8px;
 }
 
-.bot-list-state {
-  margin: 0;
-  padding: 24px;
-  border: 1px dashed var(--gray-200);
-  border-radius: 8px;
-  color: var(--color-text-tertiary);
-  font-size: 12px;
-  text-align: center;
-  background: transparent;
-}
-
-.bot-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.bot-list-item {
-  display: flex;
+.bot-list-actions .btn {
+  display: inline-flex;
+  min-height: 34px;
   align-items: center;
-  gap: 10px;
-  padding: 9px 12px;
-  border: 1px solid var(--gray-150);
-  border-radius: 8px;
-  color: inherit;
+  gap: 6px;
+  padding: 6px 12px;
+  border: 1px solid var(--gray-200);
+  border-radius: 7px;
+  color: var(--gray-1000);
   background: var(--gray-0);
+  font-size: 12px;
+  text-decoration: none;
 }
 
-.bot-list-item:hover {
+.bot-list-actions .btn:hover {
   border-color: var(--gray-300);
   background: var(--gray-25);
 }
 
-.bot-list-copy {
-  display: flex;
-  min-width: 0;
-  flex: 1;
-  flex-direction: column;
+.bot-list-actions .btn-primary {
+  border-color: var(--main-color);
+  color: var(--gray-0);
+  background: var(--main-color);
 }
 
-.bot-list-name {
-  overflow: hidden;
-  font-size: 13px;
-  font-weight: 500;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.bot-list-actions .btn-primary:hover {
+  border-color: var(--main-600);
+  background: var(--main-600);
 }
 
-.bot-list-meta {
-  overflow: hidden;
+.bot-list-state {
+  margin: 16px var(--page-padding) 0;
+  padding: 48px 24px;
   color: var(--color-text-tertiary);
-  font-size: 11px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.bot-list-chips {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.bot-list-badge {
-  min-width: 18px;
-  padding: 1px 5px;
-  border-radius: 999px;
-  background: var(--color-primary-500);
-  color: #fff;
-  font-size: 10px;
+  font-size: 13px;
   text-align: center;
+  background: transparent;
 }
 
-.bot-list-chip {
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: var(--gray-100);
-  color: var(--color-text-secondary);
-  font-size: 10px;
+.bot-card {
+  min-height: 190px;
 }
 
-.bot-list-chip--active {
-  background: var(--color-primary-50);
-  color: var(--color-primary-700);
+.bot-card:focus-visible {
+  outline: 2px solid var(--main-300);
+  outline-offset: 2px;
 }
 
-.bot-list-chip--warning {
-  background: var(--color-warning-50);
-  color: var(--color-warning-700);
-}
-
-.bot-list-chip--danger {
-  background: var(--color-error-50);
-  color: var(--color-error-700);
+.bot-card :deep(.info-card-tags) {
+  justify-content: flex-start;
+  margin-top: auto;
 }
 
 @media @phone-layout {

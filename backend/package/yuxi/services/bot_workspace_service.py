@@ -754,6 +754,7 @@ async def publish_workspace_bot(
                 }
                 for key in (
                     "approval_mode",
+                    "display",
                     "memory_enabled",
                     "look_around_enabled",
                     "memory_upkeep_enabled",

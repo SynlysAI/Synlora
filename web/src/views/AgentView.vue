@@ -1,5 +1,12 @@
 <template>
   <div class="agent-view">
+    <div v-if="isBotCreation" class="creation-context" role="status">
+      <span>
+        <Bot :size="15" aria-hidden="true" />
+        正在创建常驻 Bot，确认前不会创建。
+      </span>
+      <button type="button" @click="exitBotCreation">退出创建</button>
+    </div>
     <div class="agent-view-body">
       <div class="content">
         <AgentChatComponent
@@ -17,6 +24,7 @@
 <script setup>
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { Bot } from '@lucide/vue'
 import AgentChatComponent from '@/components/AgentChatComponent.vue'
 import { BUILTIN_AGENT_ID, useAgentStore } from '@/stores/agent'
 import { handleChatError } from '@/utils/errorHandler'
@@ -38,6 +46,7 @@ const routeDraftProjectId = computed(() => {
   const value = route.query.project_id
   return typeof value === 'string' ? value : ''
 })
+const isBotCreation = computed(() => route.query.botCreate === '1')
 
 const ensureMainAssistant = async () => {
   if (!agentStore.isInitialized) await agentStore.initialize()
@@ -129,10 +138,23 @@ const handleThreadChange = (threadId) => {
   if (currentRouteThreadId === nextThreadId) return
 
   if (nextThreadId) {
-    router.replace({ name: 'AgentCompWithThreadId', params: { thread_id: nextThreadId } })
+    router.replace({
+      name: 'AgentCompWithThreadId',
+      params: { thread_id: nextThreadId },
+      query: isBotCreation.value ? { botCreate: '1' } : {}
+    })
   } else {
-    router.replace({ name: 'AgentComp' })
+    router.replace({
+      name: 'AgentComp',
+      query: isBotCreation.value ? { botCreate: '1' } : {}
+    })
   }
+}
+
+const exitBotCreation = () => {
+  const nextQuery = { ...route.query }
+  delete nextQuery.botCreate
+  router.replace({ query: nextQuery })
 }
 
 onMounted(() => {
@@ -166,5 +188,36 @@ onMounted(() => {
     flex-direction: column;
     overflow: hidden;
   }
+}
+
+.creation-context {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 18px;
+  border-bottom: 1px solid var(--main-100);
+  color: var(--main-700);
+  background: var(--main-10);
+  font-size: 12px;
+}
+
+.creation-context span {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.creation-context button {
+  padding: 4px 7px;
+  border: 0;
+  border-radius: 5px;
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
+}
+
+.creation-context button:hover {
+  background: var(--main-30);
 }
 </style>

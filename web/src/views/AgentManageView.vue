@@ -95,7 +95,6 @@ onBeforeRouteUpdate((to) => canChangeTab(normalizeTab(to.query.tab)))
         </div>
         <div v-else-if="activeTab === 'bots'" class="summary-strip">
           <span>{{ activeStats.total || 0 }} 个常驻 Bot</span>
-          <span>由对话智能体提供能力</span>
         </div>
         <div v-else-if="activeTab === 'providers'" class="summary-strip">
           <span>{{ activeStats.enabled || 0 }} 个启用</span>
@@ -108,7 +107,7 @@ onBeforeRouteUpdate((to) => canChangeTab(normalizeTab(to.query.tab)))
     </PageHeader>
 
     <p class="hub-note">
-      对话智能体用于即时问答；常驻 Bot 由智能体提供能力，适合长期派发、自动化与记忆。
+      对话智能体处理即时问题；常驻 Bot 持续执行任务，保留运行与记忆。
     </p>
 
     <div class="agent-manage-content">

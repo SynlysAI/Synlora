@@ -13,8 +13,8 @@
       <div v-else-if="!items.length" class="chat-empty">
         <BotAvatar :avatar="instance.display?.avatar" :name="botName" :size="48" />
         <div>
-          <h2>还没有交给它的事。</h2>
-          <p>从一件反复出现、能说清结果的小事开始。建议只会填入任务，不会直接派发。</p>
+          <h2>还没有事项</h2>
+          <p>把任务交给它，运行结果会留在这里。</p>
           <div v-if="entryHints.length" class="hint-list">
             <button
               v-for="hint in entryHints"
@@ -26,7 +26,6 @@
               试试：{{ hint }}
             </button>
           </div>
-          <small>完成标准可以稍后再写，但写清会更便于验收。</small>
         </div>
       </div>
 

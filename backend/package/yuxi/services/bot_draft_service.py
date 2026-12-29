@@ -6,12 +6,14 @@ import json
 import re
 import uuid
 from copy import deepcopy
+from dataclasses import fields
 from datetime import timedelta
 from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+from yuxi.agents.buildin import get_agent_backend
 from yuxi.agents.bot_manifest import (
     BOT_CATEGORIES,
     BOT_EVENT_KEYS,
@@ -22,8 +24,15 @@ from yuxi.agents.bot_manifest import (
     BotDeclarationError,
     parse_bot_declaration,
 )
-from yuxi.repositories.agent_repository import AgentRepository, published_bot, user_can_access_agent
+from yuxi.repositories.agent_repository import (
+    AgentRepository,
+    published_bot,
+    trusted_preset_bot,
+    user_can_access_agent,
+    user_can_manage_agent,
+)
 from yuxi.repositories.bot_repository import BotRepository
+from yuxi.services.agent_config_service import prepare_agent_config_write
 from yuxi.services.bot_errors import BotError
 from yuxi.services.run_queue_service import get_redis_client
 from yuxi.storage.postgres.models_business import Agent, User
@@ -207,6 +216,27 @@ async def _name_conflict(db: AsyncSession, *, name: str, slug: str) -> bool:
     return slug_id is not None
 
 
+async def _load_source_agent(db: AsyncSession, *, user: User, source_agent_id: str) -> Agent | None:
+    """读取可复制为专用 Bot 能力的现有智能体。"""
+    try:
+        agent_id = int(str(source_agent_id or "").strip())
+    except (TypeError, ValueError):
+        return None
+    agent = await db.get(Agent, agent_id)
+    raw_config = agent.config_json if agent is not None and isinstance(agent.config_json, dict) else {}
+    if (
+        agent is None
+        or agent.is_subagent
+        or not user_can_access_agent(user, agent)
+        or not user_can_manage_agent(user, agent)
+        or published_bot(agent)[0] is not None
+        or trusted_preset_bot(agent) is not None
+        or raw_config.get("bot") is not None
+    ):
+        return None
+    return agent
+
+
 async def _dry_run(
     db: AsyncSession,
     *,
@@ -258,6 +288,13 @@ async def create_draft(*, user: User, payload: dict[str, Any], db: AsyncSession 
     if any(key in payload for key in ("plane_workspace", "ask_scope", "ask_user_ids")):
         raise BotError("bot_forbidden", "工作区绑定与谁能问只能由 Plane 工作区设置管理")
     template_slug = str(payload.get("template_slug") or "").strip()
+    source_agent_id = str(payload.get("source_agent_id") or "").strip()
+    if template_slug and source_agent_id:
+        raise BotError("bot_invalid_request", "模板与现有智能体只能选择一种创建来源")
+    if source_agent_id:
+        source_agent = await _load_source_agent(db, user=user, source_agent_id=source_agent_id)
+        if source_agent is None:
+            raise BotError("bot_not_found", "所选对话智能体不存在或不可导入")
     base_declaration = await _load_template_declaration(db, user=user, template_slug=template_slug)
     declaration, notes = build_declaration(payload, base_declaration=base_declaration)
     visibility = str(payload.get("visibility") or "personal")
@@ -281,6 +318,7 @@ async def create_draft(*, user: User, payload: dict[str, Any], db: AsyncSession 
         "name": name,
         "slug_suggestion": slug_suggestion,
         "template_slug": template_slug or None,
+        "source_agent_id": source_agent_id or None,
         "purpose": declaration["purpose"],
         "category": declaration["category"],
         "avatar": declaration["avatar"],
@@ -357,9 +395,72 @@ def _draft_apply_fields(draft: dict[str, Any], payload: dict[str, Any]) -> tuple
     return name, declaration, instance_payload
 
 
-def _draft_apply_intent(draft_id: str, name: str, declaration: dict[str, Any]) -> dict[str, Any]:
+async def _draft_source_agent(
+    db: AsyncSession,
+    *,
+    user: User,
+    draft: dict[str, Any],
+) -> Agent | None:
+    """读取草稿绑定的来源智能体，并再次确认它仍可导入。"""
+    source_agent_id = str(draft.get("source_agent_id") or "")
+    if not source_agent_id:
+        return None
+    source_agent = await _load_source_agent(db, user=user, source_agent_id=source_agent_id)
+    if source_agent is None:
+        raise BotError("bot_not_found", "所选对话智能体不存在或不可导入")
+    return source_agent
+
+
+async def _draft_context(
+    db: AsyncSession,
+    *,
+    user: User,
+    source_agent: Agent | None,
+    payload: dict[str, Any],
+) -> tuple[str, dict[str, Any], dict[str, set[str]]]:
+    """校验草稿导入与确认载荷中的上下文，并返回可写配置。"""
+    backend_id = source_agent.backend_id if source_agent is not None else "ChatbotAgent"
+    context_schema = get_agent_backend(backend_id).context_schema
+    source_context = deepcopy((source_agent.config_json or {}).get("context") or {}) if source_agent is not None else {}
+    submitted_context = payload.get("context")
+    if submitted_context is not None and not isinstance(submitted_context, dict):
+        raise BotError("bot_invalid_request", "context 必须是对象")
+    submitted_context = submitted_context if isinstance(submitted_context, dict) else {}
+    declared_fields = {item.name for item in fields(context_schema) if item.metadata.get("configurable", True)}
+    unknown_context = sorted(set(submitted_context) - declared_fields)
+    if unknown_context:
+        raise BotError("bot_invalid_request", f"未知智能体配置：{'、'.join(unknown_context)}")
+    try:
+        filtered, config_resource_access = await prepare_agent_config_write(
+            {"context": {**source_context, **submitted_context}},
+            context_schema=context_schema,
+            db=db,
+            user=user,
+        )
+    except (ValueError, RuntimeError) as exc:
+        raise BotError("bot_invalid_request", f"智能体配置不合法：{exc}") from exc
+    filtered_context = filtered.get("context") if isinstance(filtered.get("context"), dict) else {}
+    denied_context = sorted(set(submitted_context) - set(filtered_context))
+    if denied_context:
+        raise BotError("bot_forbidden", f"当前角色不能修改智能体配置：{'、'.join(denied_context)}")
+    return backend_id, filtered_context, config_resource_access
+
+
+def _draft_apply_intent(
+    draft_id: str,
+    name: str,
+    declaration: dict[str, Any],
+    source_agent_id: str,
+    context: dict[str, Any],
+) -> dict[str, Any]:
     """草稿确认的稳定意图；同名请求重放时用于拒绝不同载荷。"""
-    return {"draft_id": draft_id, "name": name, "declaration": declaration}
+    return {
+        "draft_id": draft_id,
+        "name": name,
+        "declaration": declaration,
+        "source_agent_id": source_agent_id,
+        "context": context,
+    }
 
 
 async def _draft_apply_result(db: AsyncSession, *, instance, user: User) -> dict[str, Any]:
@@ -407,12 +508,30 @@ async def apply_draft(
             if applied_request_id and applied_request_id != request_id:
                 raise BotError("bot_request_conflict", "request_id 已被不同载荷复用")
             name, declaration, instance_payload = _draft_apply_fields(draft, payload)
+            try:
+                source_agent = await _draft_source_agent(db, user=user, draft=draft)
+            except BotError as exc:
+                if exc.code == "bot_not_found":
+                    return await _draft_apply_result(db, instance=existing, user=user)
+                raise
+            _backend_id, context, _resource_access = await _draft_context(
+                db,
+                user=user,
+                source_agent=source_agent,
+                payload=payload,
+            )
             replay_payload = {**instance_payload, "request_id": request_id, "bot_slug": existing.bot_slug}
             await bot_service.create_instance(
                 db,
                 user=user,
                 payload=replay_payload,
-                extra_intent=_draft_apply_intent(draft_id, name, declaration),
+                extra_intent=_draft_apply_intent(
+                    draft_id,
+                    name,
+                    declaration,
+                    str(draft.get("source_agent_id") or ""),
+                    context,
+                ),
                 commit=False,
                 inherit_plane_workspace=True,
             )
@@ -425,13 +544,22 @@ async def apply_draft(
     if existing_name is not None:
         raise BotError("bot_name_conflict", "已有同名 Bot，请改名后再创建")
     slug = _slugify(payload.get("slug") or draft.get("slug_suggestion") or name)
+    source_agent_id = str(draft.get("source_agent_id") or "")
+    source_agent = await _draft_source_agent(db, user=user, draft=draft)
+    backend_id, context, config_resource_access = await _draft_context(
+        db,
+        user=user,
+        source_agent=source_agent,
+        payload=payload,
+    )
     try:
         agent = await AgentRepository(db).create(
             name=name,
             slug=slug,
-            backend_id="ChatbotAgent",
+            backend_id=backend_id,
             description=declaration["purpose"],
-            config_json={"bot": declaration},
+            config_json={"bot": declaration, **({"context": context} if context else {})},
+            config_resource_access=config_resource_access,
             created_by=str(user.uid),
             creator=user,
             commit=False,
@@ -440,7 +568,13 @@ async def apply_draft(
             db,
             user=user,
             payload={**instance_payload, "request_id": request_id, "bot_slug": agent.slug},
-            extra_intent=_draft_apply_intent(draft_id, name, declaration),
+            extra_intent=_draft_apply_intent(
+                draft_id,
+                name,
+                declaration,
+                source_agent_id,
+                context,
+            ),
             commit=False,
             inherit_plane_workspace=True,
         )
@@ -457,6 +591,9 @@ async def apply_draft(
     except BotDeclarationError as exc:
         await db.rollback()
         raise BotError("bot_manifest_invalid", f"声明不合法：{exc}") from exc
+    except ValueError as exc:
+        await db.rollback()
+        raise BotError("bot_invalid_request", f"智能体配置不合法：{exc}") from exc
     except BotError:
         await db.rollback()
         raise

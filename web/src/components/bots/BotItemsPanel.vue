@@ -11,8 +11,8 @@
       正在读取事项…
     </div>
     <div v-else-if="!items.length" class="empty empty--compact">
-      <h2>还没有事项。</h2>
-      <p>回到主对话交代第一件事；运行和结果会留在这里。</p>
+      <h2>还没有事项</h2>
+      <p>交给它一件事，运行记录会出现在这里。</p>
     </div>
     <div v-else class="groups">
       <section v-for="group in visibleGroups" :key="group.status" class="group">

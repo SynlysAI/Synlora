@@ -215,6 +215,30 @@ async def resolve_bot(
     return agent, published, state
 
 
+def approval_mode_is_locked(published: dict[str, Any] | None) -> bool:
+    """判断目录声明是否有不可放宽的审批规则。"""
+    roles = (published or {}).get("capabilities", {}).get("roles", [])
+    return isinstance(roles, list) and "research.weekly_report" in roles
+
+
+def _initial_display(
+    payload: dict[str, Any],
+    *,
+    default_name: str,
+    default_avatar: dict[str, Any] | None,
+) -> tuple[str, dict[str, Any]]:
+    """校验并返回新建实例时可覆盖的名称与头像。"""
+    raw = payload.get("display")
+    if raw is not None and not isinstance(raw, dict):
+        raise BotError("bot_invalid_request", "display 必须是对象")
+    display = raw if isinstance(raw, dict) else {}
+    name = str(display.get("name") or "").strip() if "name" in display else default_name
+    if not name or len(name) > 100:
+        raise BotError("bot_invalid_request", "display.name 不能为空且不超过 100 字")
+    avatar = validate_avatar(display.get("avatar")) if "avatar" in display else deepcopy(default_avatar or {})
+    return name, avatar
+
+
 # ---------------------------------------------------------------------------
 # 序列化（协议对象）
 # ---------------------------------------------------------------------------
@@ -1245,6 +1269,12 @@ async def create_instance(
     approval_mode = payload.get("approval_mode")
     if approval_mode is not None and str(approval_mode) not in ("default", "always_trust"):
         raise BotError("bot_invalid_request", "approval_mode 只能是 default 或 always_trust")
+    if approval_mode_is_locked(published):
+        if "approval_mode" in payload and approval_mode not in (None, "default"):
+            raise BotError("bot_invalid_request", "正式提交必须审批，不能设为完全允许")
+        approval_mode = "default"
+    elif approval_mode is None:
+        approval_mode = "always_trust"
     concurrency_limit = int(payload.get("concurrency_limit") or DEFAULT_CONCURRENCY_LIMIT)
     daily_limit = int(
         payload.get("daily_unattended_limit")
@@ -1254,6 +1284,12 @@ async def create_instance(
     if concurrency_limit < 1 or daily_limit < 0:
         raise BotError("bot_invalid_request", "并发上限至少为 1，每日无值守上限不能为负")
     notification = _validate_notification(payload.get("notification"))
+    snapshot_avatar = published.get("avatar") or {}
+    display_name, display_avatar = _initial_display(
+        payload,
+        default_name=str(agent.name or bot_slug),
+        default_avatar=snapshot_avatar,
+    )
 
     intent = {
         "bot_slug": bot_slug,
@@ -1261,6 +1297,10 @@ async def create_instance(
         "team": team,
         "plane_workspace": plane_workspace,
         "approval_mode": approval_mode,
+        "display": {
+            "name": display_name,
+            "avatar": display_avatar,
+        },
         "memory_enabled": bool(payload.get("memory_enabled", (published.get("memory") or {}).get("enabled", False))),
         "look_around_enabled": bool(payload.get("look_around_enabled", False)),
         "memory_upkeep_enabled": bool(payload.get("memory_upkeep_enabled", False)),
@@ -1444,8 +1484,8 @@ async def create_instance(
         instance.concurrency_limit = concurrency_limit
         instance.daily_unattended_limit = daily_limit
         instance.notification_config = notification
-        instance.display_name = str(agent.name or bot_slug)
-        instance.display_avatar = snapshot.get("avatar") or {}
+        instance.display_name = display_name
+        instance.display_avatar = display_avatar or snapshot_avatar
         instance.creation_request_id = request_id
         instance.creation_intent_hash = intent_hash
         instance.revision = int(instance.revision) + 1
@@ -1476,8 +1516,8 @@ async def create_instance(
             concurrency_limit=concurrency_limit,
             daily_unattended_limit=daily_limit,
             notification_config=notification,
-            display_name=str(agent.name or bot_slug),
-            display_avatar=snapshot.get("avatar") or {},
+            display_name=display_name,
+            display_avatar=display_avatar or snapshot_avatar,
             revision=1,
             creation_request_id=request_id,
             creation_intent_hash=intent_hash,
@@ -1713,6 +1753,10 @@ async def update_instance(
         value = payload.get("approval_mode")
         if value is not None and str(value) not in ("default", "always_trust"):
             raise BotError("bot_invalid_request", "approval_mode 只能是 default 或 always_trust")
+        if approval_mode_is_locked(instance.manifest_snapshot) and value not in (None, "default"):
+            raise BotError("bot_invalid_request", "正式提交必须审批，不能设为完全允许")
+        if approval_mode_is_locked(instance.manifest_snapshot):
+            value = "default"
         instance.approval_mode = value
     if "display" in payload:
         display = payload.get("display")

@@ -175,7 +175,7 @@ const mainList = computed(() => {
   })
 
   items.push({
-    name: '知识库 · 技能',
+    name: '智能体扩展',
     path: '/extensions',
     activePaths: ['/extensions'],
     icon: LibraryBig,

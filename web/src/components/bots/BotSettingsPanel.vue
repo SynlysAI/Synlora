@@ -120,17 +120,18 @@
         <section class="settings-section">
           <div class="section-head">
             <h3>审批方式</h3>
-            <p>默认模式会在写入或高风险操作前询问；总是允许只适合可核对的任务。</p>
+            <p>关键审批会在写入或删除等操作前确认；完全允许仍受账号和工具权限约束。</p>
           </div>
-          <p v-if="weeklyReportLocked" class="inline-guide">
-            周报正式提交始终需要审批；「总是允许」不适用于本 Bot。
-          </p>
-          <label v-else class="field">
+          <label class="field">
             <span>默认审批模式</span>
-            <select v-model="form.approvalMode" :disabled="!canManage">
-              <option value="default">危险时询问</option>
-              <option value="always_trust">总是允许</option>
+            <select
+              v-model="form.approvalMode"
+              :disabled="!canManage || weeklyReportLocked"
+            >
+              <option value="default">关键审批</option>
+              <option value="always_trust">完全允许</option>
             </select>
+            <small v-if="weeklyReportLocked">正式提交必须审批，此规则不可关闭。</small>
           </label>
         </section>
 
@@ -800,7 +801,9 @@ const hydrateSection = (section) => {
       : []
     form.resultKind = capabilities.result_kind || 'report'
   } else if (section === 'access') {
-    form.approvalMode = instance.approval_mode || bot.approval || 'default'
+    form.approvalMode = weeklyReportLocked.value
+      ? 'default'
+      : instance.approval_mode || bot.approval || 'default'
     form.visibility = instance.visibility || 'personal'
     form.team = {
       department_ids: Array.isArray(instance.team?.department_ids)

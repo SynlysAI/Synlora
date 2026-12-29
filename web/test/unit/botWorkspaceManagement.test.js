@@ -10,6 +10,10 @@ const templates = readFileSync(
   new URL('../../src/views/BotTemplatesView.vue', import.meta.url),
   'utf8'
 )
+const createDialog = readFileSync(
+  new URL('../../src/components/bots/BotCreateDialog.vue', import.meta.url),
+  'utf8'
+)
 const settingsView = readFileSync(
   new URL('../../src/views/BotSettingsView.vue', import.meta.url),
   'utf8'
@@ -29,15 +33,21 @@ test('工作区动作只在请求期间禁用，并沿用未完成操作的原�
   )
 })
 
-test('模板库先读取可管理工作区，再启用工作区选项', () => {
+test('模板库复用统一创建弹窗，工作区选项以实时可管理工作区为准', () => {
+  assert.match(templates, /<BotCreateDialog/)
+  assert.doesNotMatch(templates, /enableState/)
+  assert.match(createDialog, /botApi\.listManageableWorkspaces\(\)/)
   assert.match(
-    templates,
-    /onMounted\(\(\) => \{\s*void load\(\)\s*void loadWorkspaceOptions\(\)\s*\}\)/
+    createDialog,
+    /sourceMode\.value === 'template' && manageableWorkspaces\.value\.length > 0/
   )
-  assert.match(
-    templates,
-    /workspaceOptionsLoading \|\|\s*!workspaceOptionsChecked \|\|\s*\(!manageableWorkspaces\.length && !workspaceOptionsError\)/
-  )
+  assert.match(createDialog, /option\.value === 'workspace' && !canCreateInWorkspace/)
+})
+
+test('导入现有智能体按 slug 读取详情，模板职责只读且已应用草稿直达实例', () => {
+  assert.match(createDialog, /getAgentDetail\(agent\.agent_id \|\| agent\.slug \|\| agent\.id\)/)
+  assert.match(createDialog, /<textarea[\s\S]*?:disabled="definitionLocked"/)
+  assert.match(createDialog, /storedDraft\?\.applied_instance_id/)
 })
 
 test('失去管理员的工作区所有者默认进入只读工作区面板', () => {

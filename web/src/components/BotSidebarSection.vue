@@ -18,7 +18,7 @@
       </button>
       <span class="bot-sidebar-header-actions">
         <RouterLink
-          to="/agent?prefill=%E5%B8%AE%E6%88%91%E5%88%9B%E5%BB%BA%E4%B8%80%E4%B8%AA%E5%B8%B8%E9%A9%BB%20Bot%EF%BC%9A"
+          to="/agent-manage?tab=bots&create=1"
           class="bot-sidebar-create"
           aria-label="新建 Bot"
           title="新建 Bot"
