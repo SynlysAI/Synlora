@@ -857,7 +857,6 @@ watch(
 
 h1 {
   margin: 0;
-  font-family: var(--font-editorial);
   font-size: 26px;
   font-weight: 500;
   letter-spacing: -0.015em;
@@ -1233,7 +1232,6 @@ h1 {
 }
 
 .drawer-head .card-title-wrap h2 {
-  font-family: var(--font-editorial);
   font-size: 21px;
   font-weight: 500;
   line-height: 1.35;

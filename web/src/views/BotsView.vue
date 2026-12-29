@@ -742,7 +742,6 @@ onUnmounted(() => {
 .identity-title h1 {
   margin: 0;
   color: var(--color-text);
-  font-family: var(--font-editorial);
   font-size: 22px;
   font-weight: 500;
   letter-spacing: -0.01em;
@@ -1130,7 +1129,6 @@ onUnmounted(() => {
 .page-empty h2 {
   margin: 0;
   color: var(--color-text);
-  font-family: var(--font-editorial);
   font-size: 22px;
   font-weight: 500;
 }

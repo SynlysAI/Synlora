@@ -472,7 +472,6 @@ defineExpose({ reload: () => loadItems({ quiet: true }) })
 .empty h2 {
   margin: 2px 0 0;
   color: var(--color-text);
-  font-family: var(--font-editorial);
   font-size: 20px;
   font-weight: 500;
   line-height: 1.4;

@@ -88,7 +88,7 @@ Yuxi 通过 `:root.dark` 覆盖同名 token。新增 UI 必须使用 CSS 变量�
 
 ## 3. 字体与文本层级
 
-全局字体栈定义在 `web/src/assets/css/main.css`，新增组件不要私自引入新字体。代码、命令、路径和技术标识可使用 monospace，优先复用现有 `@mono-font` 或系统 monospace 栈。
+全局字体栈定义在 `web/src/assets/css/main.css`，新增组件不要私自引入新字体。页面标题、空态与 Dock 标题也继承该字体，不另设衬线或编辑字体；代码、命令、路径和技术标识可使用 monospace，优先复用现有 `@mono-font` 或系统 monospace 栈。
 
 建议层级：
 

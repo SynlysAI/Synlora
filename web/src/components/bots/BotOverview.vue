@@ -616,7 +616,6 @@ onMounted(async () => {
 
 .overview-heading h1 {
   margin: 0;
-  font-family: var(--font-editorial);
   font-size: 26px;
   font-weight: 500;
   letter-spacing: -0.015em;
@@ -1087,7 +1086,6 @@ onMounted(async () => {
 .empty h2 {
   margin: 2px 0 0;
   color: var(--color-text);
-  font-family: var(--font-editorial);
   font-size: 20px;
   font-weight: 500;
   line-height: 1.4;
