@@ -1634,6 +1634,10 @@ async def test_submission_publishes_committed_request_and_replays_same_view(
         assert not session.in_transaction()
         effects.append("materialize")
 
+    async def before_enqueue():
+        assert not session.in_transaction()
+        effects.append("before_enqueue")
+
     async def enqueue(run_id):
         assert not session.in_transaction()
         request = await AgentRunRequestRepository(session).get_by_request_id(
@@ -1657,10 +1661,15 @@ async def test_submission_publishes_committed_request_and_replays_same_view(
     )
     user = SimpleNamespace(uid="user-1")
     result = await agent_request_service.submit_agent_request(
-        request_input=request_input, current_user=user, db=session
+        request_input=request_input,
+        current_user=user,
+        db=session,
+        before_enqueue=before_enqueue,
     )
     assert result["status"] == expected
-    assert effects == (["materialize", "enqueue"] if expected == "dispatched" or older else ["materialize"])
+    assert effects == (
+        ["materialize", "before_enqueue", "enqueue"] if expected == "dispatched" or older else ["materialize"]
+    )
     session.expire_all()
     from dataclasses import replace
 
@@ -1673,4 +1682,6 @@ async def test_submission_publishes_committed_request_and_replays_same_view(
     )
     assert replay == result
     assert (await session.get(Message, result["message_id"])).content == "first input"
-    assert effects == (["materialize", "enqueue"] if expected == "dispatched" or older else ["materialize"])
+    assert effects == (
+        ["materialize", "before_enqueue", "enqueue"] if expected == "dispatched" or older else ["materialize"]
+    )

@@ -7,6 +7,7 @@ Resume 与 Subagent 保留各自的特殊生命周期，不经过本服务。
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -76,6 +77,7 @@ async def submit_agent_request(
     request_input: AgentRequestInput,
     current_user: User,
     db: AsyncSession,
+    before_enqueue: Callable[[], Awaitable[None]] | None = None,
 ) -> dict[str, Any]:
     """校验作用域、写入 Request 并在提交后投递消息型 AgentRun。
 
@@ -228,6 +230,8 @@ async def submit_agent_request(
     if workdir_binding.materialize_managed:
         ensure_bound_user_workdir(workdir_binding.uid, workdir_binding.workdir_path)
     if dispatch is not None:
+        if before_enqueue is not None:
+            await before_enqueue()
         await enqueue_agent_run(dispatch.run_id)
     return response
 

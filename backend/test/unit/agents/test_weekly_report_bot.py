@@ -56,7 +56,7 @@ async def test_dispatch_graph_adds_only_weekly_report_tools(monkeypatch):
     weekly_tool = SimpleNamespace(name="get_weekly_report_context")
     support_tools = [SimpleNamespace(name="ask_user_question")]
 
-    async def fake_weekly_tools(thread_id, config):
+    async def fake_weekly_tools(thread_id, config, **_kwargs):
         assert thread_id == "thread-weekly"
         assert config["grant_id"] == "grant-weekly"
         return [weekly_tool]
@@ -108,6 +108,66 @@ async def test_dispatch_graph_adds_only_weekly_report_tools(monkeypatch):
     )
     assert blocked.status == "error"
     assert blocked.additional_kwargs["tool_allowlist"]["reason"] == "tool_not_allowed"
+
+
+@pytest.mark.asyncio
+async def test_interactive_chat_with_weekly_report_keeps_generic_tools_and_approval(monkeypatch):
+    """普通交互会话可叠加周报工具并保留通用工具，写入仍进入人工审批。"""
+    captured = {}
+    generic_tool = SimpleNamespace(name="plane_get_context")
+    weekly_tool = SimpleNamespace(name="get_weekly_report_context")
+
+    async def fake_weekly_tools(thread_id, config, **_kwargs):
+        assert thread_id == "thread-chat"
+        assert config["grant_id"] == "grant-weekly"
+        return [weekly_tool]
+
+    async def fake_generic(context, *, unattended=False):
+        assert unattended is False
+        return [generic_tool]
+
+    async def noop_optional(_context):
+        return None
+
+    monkeypatch.setattr(chatbot_graph, "sync_agent_context_skills", noop_optional)
+    monkeypatch.setattr(chatbot_graph, "create_agent_composite_backend", lambda *_a, **_k: object())
+    monkeypatch.setattr(chatbot_graph, "resolve_configured_runtime_tools", fake_generic)
+    monkeypatch.setattr(chatbot_graph, "create_agent_filesystem_middleware", lambda *_a, **_k: object())
+    monkeypatch.setattr(chatbot_graph, "create_summary_middleware_from_context", lambda *_a, **_k: object())
+    monkeypatch.setattr(chatbot_graph, "create_memory_middleware", noop_optional)
+    monkeypatch.setattr(chatbot_graph, "create_bot_task_middleware", noop_optional)
+    monkeypatch.setattr(chatbot_graph, "create_bot_memory_middleware", noop_optional)
+    monkeypatch.setattr(chatbot_graph, "create_subagent_task_middleware", noop_optional)
+    monkeypatch.setattr("yuxi.services.plane_mcp_client.build_plane_weekly_report_tools", fake_weekly_tools)
+    monkeypatch.setattr(chatbot_graph, "resolve_chat_model_spec", lambda _model: "test/model")
+    monkeypatch.setattr(chatbot_graph, "load_chat_model", lambda **_kwargs: object())
+    monkeypatch.setattr(chatbot_graph, "build_prompt_with_context", lambda _context: "prompt")
+    monkeypatch.setattr(chatbot_graph, "create_agent", lambda **kwargs: captured.update(kwargs) or object())
+    agent = chatbot_graph.ChatbotAgent()
+    agent._get_checkpointer = lambda: _async_none()
+    context = SimpleNamespace(
+        _runtime_prepared=True,
+        model=None,
+        thread_id="thread-chat",
+        uid="user-1",
+        tool_approval_mode="always_trust",
+        workdir_relative_path="projects/11111111-1111-4111-8111-111111111111",
+        tool_token_limit=8,
+        plane_reference_tools=False,
+        plane_runtime={
+            "weekly_report": {"grant_id": "grant-weekly"},
+            "plane_mcp": {"url": "http://plane.test/mcp/", "allowed_tools": ["plane_get_context"]},
+        },
+    )
+
+    await agent.get_graph(context=context)
+
+    assert [tool.name for tool in captured["tools"]] == ["plane_get_context", "get_weekly_report_context"]
+    approval = next(middleware for middleware in captured["middleware"] if hasattr(middleware, "interrupt_on"))
+    assert "execute_weekly_report_operation" in approval.interrupt_on
+
+    with pytest.raises(ValueError, match="封闭装配"):
+        await chatbot_graph._build_middlewares(context, object(), bot_run=True)
 
 
 def test_weekly_token_never_enters_persisted_plane_runtime():

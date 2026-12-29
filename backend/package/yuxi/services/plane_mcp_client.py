@@ -395,17 +395,30 @@ async def build_plane_runtime_tools(
     return tools
 
 
-async def build_plane_weekly_report_tools(thread_id: str, weekly_report: dict[str, Any]) -> list[StructuredTool]:
-    """按单次周报授权装配固定工具面；缺令牌或目录不完整时失败关闭。"""
+async def build_plane_weekly_report_tools(
+    thread_id: str,
+    weekly_report: dict[str, Any],
+    *,
+    expected_url: str = "",
+) -> list[StructuredTool]:
+    """按单次周报授权装配固定工具面；缺令牌、地址或目录不完整时失败关闭。"""
     token = await load_plane_weekly_report_token(thread_id)
     if not token:
         raise PlaneMcpError("周报 MCP 凭证缺失")
-    if token != token.strip() or not token.isascii() or "\n" in token or "\r" in token:
+    if (
+        token != token.strip()
+        or not token.isascii()
+        or any(ord(character) < 33 or ord(character) > 126 for character in token)
+        or not token.startswith("pwr_")
+        or not 40 <= len(token) <= 128
+    ):
         raise PlaneMcpError("周报 MCP 凭证格式无效")
     url = str(weekly_report.get("url") or "")
     parsed = urlsplit(url)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         raise PlaneMcpError("周报 MCP 地址无效")
+    if expected_url and url != expected_url:
+        raise PlaneMcpError("周报 MCP 地址与上下文签发方不一致")
     allowed = [
         str(name) for name in weekly_report.get("allowed_tools") or [] if str(name) in WEEKLY_REPORT_BOT_TOOL_NAMES
     ]

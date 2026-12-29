@@ -6,6 +6,13 @@
 
 ## v0.31.0.dev1
 
+### Plane 交互式周报与评估工作流契约
+
+- Plane 页面上下文升级为 `agent-page-context.v2`，附带版本化页面帮助 `plane-page-help.v1` 与周报看板/详情快照；Synlora 按数据渲染，不硬编码产品规则。
+- 周报页面的普通交互会话复用当前用户有效的个人周报连接：令牌只经请求头进入 Synlora 并写入 Redis，不进入运行元数据；`execute_weekly_report_operation` 继续进入人工审批，Bot 运行的封闭工具面不变。
+- 研究评估运行携带版本化 workflow 契约（`workflow_key`/`workflow_version`/`input_version`/`output_contract_version`）；Plane 的 `plane_read_resource` 支持 `resource_ids` 批量读取材料，评估输出可省略固定判据标题并由 Plane 补齐。
+- 决策与验证见 [Plane 交互式周报、页面帮助与评估工作流契约](./decisions/implemented/2026-12-29-plane-runtime-context-and-workflow-contract.md)。
+
 ### Agent 工具结果、公开网页读取与等待态
 
 - 大型工具结果通过受管引用交给始终可见的只读 `read_tool_result` 按文本行或 JSON 记录分页续读，不再要求模型用 `execute` 或脚本解析沙盒文件；上下文压缩后的归档同样给出该入口。
