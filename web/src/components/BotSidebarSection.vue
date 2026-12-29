@@ -147,9 +147,9 @@ onMounted(() => {
   justify-content: space-between;
   gap: 8px;
   padding: 0 6px 4px;
-  color: var(--color-text-tertiary);
-  font-size: 11px;
-  font-weight: 500;
+  color: var(--gray-600);
+  font-size: 14px;
+  font-weight: 600;
 }
 
 .bot-sidebar-toggle {
@@ -163,6 +163,10 @@ onMounted(() => {
   color: inherit;
   cursor: pointer;
   font: inherit;
+}
+
+.bot-sidebar-toggle > span {
+  font-weight: inherit;
 }
 
 .bot-sidebar-toggle:hover {
