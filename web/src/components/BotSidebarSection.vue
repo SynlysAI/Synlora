@@ -132,7 +132,9 @@ onMounted(() => {
 })
 </script>
 
-<style scoped>
+<style scoped lang="less">
+@import '@/assets/css/responsive.less';
+
 .bot-sidebar-section {
   margin: 4px 8px 8px;
   padding-top: 8px;
@@ -312,6 +314,24 @@ onMounted(() => {
 @media (prefers-reduced-motion: reduce) {
   .bot-sidebar-chevron {
     transition-duration: 0.01ms !important;
+  }
+}
+
+@media @phone-layout {
+  .bot-sidebar-toggle,
+  .bot-sidebar-create,
+  .bot-sidebar-refresh {
+    min-width: @touch-target;
+    min-height: @touch-target;
+    justify-content: center;
+  }
+
+  .bot-sidebar-toggle {
+    justify-content: flex-start;
+  }
+
+  .bot-sidebar-item {
+    min-height: 52px;
   }
 }
 </style>

@@ -21,7 +21,9 @@ const props = defineProps({
 const items = computed(() => botWorkAgreement(props.instance))
 </script>
 
-<style scoped>
+<style scoped lang="less">
+@import '@/assets/css/responsive.less';
+
 .work-agreement {
   display: flex;
   flex-direction: column;
@@ -59,5 +61,22 @@ p {
   color: var(--color-text-tertiary);
   font-size: 10px;
   line-height: 1.55;
+}
+
+@media @phone-layout {
+  .agreement-toggle {
+    min-height: @touch-target;
+    padding-top: 4px;
+    padding-bottom: 4px;
+  }
+
+  .agreement-summary {
+    gap: 2px 12px;
+  }
+
+  .agreement-details dl,
+  .agreement-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 </style>

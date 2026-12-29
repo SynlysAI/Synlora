@@ -129,6 +129,8 @@ onBeforeRouteUpdate((to) => canChangeTab(normalizeTab(to.query.tab)))
 </template>
 
 <style lang="less" scoped>
+@import '@/assets/css/responsive.less';
+
 .agent-manage-view {
   display: flex;
   flex-direction: column;
@@ -178,6 +180,29 @@ onBeforeRouteUpdate((to) => canChangeTab(normalizeTab(to.query.tab)))
     background: var(--color-warning-50);
     border-color: var(--color-warning-100);
     color: var(--color-warning-700);
+  }
+}
+
+@media @phone-layout {
+  .agent-manage-view {
+    height: 100%;
+  }
+
+  .hub-note {
+    padding: 6px 12px 0;
+    line-height: 1.45;
+  }
+
+  .summary-strip {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 4px;
+
+    span {
+      padding: 3px 7px;
+      font-size: 11px;
+      line-height: 16px;
+    }
   }
 }
 </style>

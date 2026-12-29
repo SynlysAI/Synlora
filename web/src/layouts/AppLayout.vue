@@ -480,7 +480,8 @@ provide('settingsModal', {
             </button>
           </div>
         </div>
-        <div class="nav">
+        <div class="drawer-scroll">
+          <div class="nav">
           <RouterLink
             v-if="primaryNavItem"
             :to="primaryNavItem.path"
@@ -535,30 +536,31 @@ provide('settingsModal', {
             </a-tooltip>
             <span class="nav-text">{{ item.name }}</span>
           </RouterLink>
-        </div>
-        <BotSidebarSection v-if="!desktopSidebarCollapsed" />
-        <div class="fill">
-          <ConversationNavSection
-            v-if="!desktopSidebarCollapsed"
-            class="sidebar-conversations"
-            :current-chat-id="activeConversationThreadId"
-            :chats-list="threads"
-            :projects="projects"
-            :projects-loading="projectsLoading && !projectsStore.hasLoaded"
-            :projects-error="projectsStore.hasLoaded ? '' : projectsError"
-            :project-pending-id="projectPendingId"
-            :has-more-chats="hasMoreThreads"
-            :is-loading-more="isLoadingMoreThreads"
-            @select-chat="handleSelectChat"
-            @delete-chat="handleDeleteChat"
-            @rename-chat="handleRenameChat"
-            @toggle-pin="handleTogglePinChat"
-            @rename-project="handleRenameProject"
-            @delete-project="handleDeleteProject"
-            @create-project-chat="handleCreateProjectChat"
-            @retry-projects="loadProjects"
-            @load-more-chats="() => chatThreadsStore.loadMoreThreads()"
-          />
+          </div>
+          <BotSidebarSection v-if="!desktopSidebarCollapsed" />
+          <div class="fill">
+            <ConversationNavSection
+              v-if="!desktopSidebarCollapsed"
+              class="sidebar-conversations"
+              :current-chat-id="activeConversationThreadId"
+              :chats-list="threads"
+              :projects="projects"
+              :projects-loading="projectsLoading && !projectsStore.hasLoaded"
+              :projects-error="projectsStore.hasLoaded ? '' : projectsError"
+              :project-pending-id="projectPendingId"
+              :has-more-chats="hasMoreThreads"
+              :is-loading-more="isLoadingMoreThreads"
+              @select-chat="handleSelectChat"
+              @delete-chat="handleDeleteChat"
+              @rename-chat="handleRenameChat"
+              @toggle-pin="handleTogglePinChat"
+              @rename-project="handleRenameProject"
+              @delete-project="handleDeleteProject"
+              @create-project-chat="handleCreateProjectChat"
+              @retry-projects="loadProjects"
+              @load-more-chats="() => chatThreadsStore.loadMoreThreads()"
+            />
+          </div>
         </div>
         <div class="foo">
           <!-- 用户信息组件 -->
@@ -622,6 +624,8 @@ provide('settingsModal', {
 </template>
 
 <style lang="less" scoped>
+@import '@/assets/css/responsive.less';
+
 // Less 变量定义
 @sidebar-width: 230px;
 @sidebar-collapsed-width: 52px;
@@ -675,6 +679,10 @@ div.header,
     flex: 1 1 0;
     width: 100%;
   }
+}
+
+.drawer-scroll {
+  display: contents;
 }
 
 .compact-navigation {
@@ -736,6 +744,67 @@ div.header,
 
   .nav-item {
     height: 44px;
+  }
+}
+
+@media @phone-layout {
+  .header.header--drawer {
+    height: 100%;
+    min-height: 0;
+    overflow: hidden;
+
+    .sidebar-brand {
+      min-height: 44px;
+      margin-top: 0;
+    }
+
+    .brand-link {
+      min-height: @touch-target;
+    }
+
+    .drawer-scroll {
+      display: flex;
+      flex: 1 1 0;
+      min-height: 0;
+      flex-direction: column;
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      scrollbar-width: thin;
+    }
+
+    .drawer-scroll > * {
+      flex: 0 0 auto;
+    }
+
+    .nav {
+      margin-top: 6px;
+    }
+
+    .fill {
+      min-height: auto;
+    }
+
+    .sidebar-conversations {
+      height: auto;
+      overflow: visible;
+    }
+
+    :deep(.conversation-nav-section .history-panel),
+    :deep(.conversation-nav-section .conversation-list) {
+      min-height: auto;
+      flex: none;
+      overflow: visible;
+    }
+
+    .foo {
+      border-top: 1px solid var(--gray-150);
+      background: var(--gray-0);
+    }
+
+    :deep(.user-task-center) {
+      min-width: @touch-target;
+      min-height: @touch-target;
+    }
   }
 }
 

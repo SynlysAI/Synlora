@@ -29,8 +29,14 @@
                   {{ automationLabel(instance) }}
                 </span>
               </div>
-              <p class="purpose-text">{{ purposeText || '职责尚未填写，仍可按当前授权派发。' }}</p>
-              <p v-if="purposePending" class="purpose-pending">
+              <p v-show="!isPhone || mobileDetailsOpen" class="purpose-text">
+                {{ purposeText || '职责尚未填写，仍可按当前授权派发。' }}
+              </p>
+              <p
+                v-if="purposePending"
+                v-show="!isPhone || mobileDetailsOpen"
+                class="purpose-pending"
+              >
                 职责由名称回填，可能不够准确。
                 <RouterLink
                   v-if="instance.can_manage"
@@ -78,11 +84,38 @@
               <span v-if="needsYouCount" class="header-count">{{ needsYouCount }}</span>
             </button>
             <RouterLink :to="overviewHref" class="btn overview-back">总览</RouterLink>
+            <button
+              type="button"
+              class="btn mobile-details-toggle"
+              :aria-expanded="mobileDetailsOpen"
+              @click="mobileDetailsOpen = !mobileDetailsOpen"
+            >
+              <ChevronDown
+                :size="14"
+                aria-hidden="true"
+                :class="{ rotated: mobileDetailsOpen }"
+              />
+              职责与约定
+            </button>
+            <a-dropdown placement="bottomRight">
+              <button type="button" class="icon-btn mobile-more-actions" aria-label="更多操作">
+                <MoreHorizontal :size="18" aria-hidden="true" />
+              </button>
+              <template #overlay>
+                <a-menu>
+                  <a-menu-item key="overview" @click="router.push(overviewHref)">Bot 总览</a-menu-item>
+                  <a-menu-item key="manage" @click="router.push('/agent-manage?tab=bots')">
+                    返回智能体
+                  </a-menu-item>
+                  <a-menu-item key="chat" @click="router.push('/agent')">回主对话</a-menu-item>
+                </a-menu>
+              </template>
+            </a-dropdown>
             <RouterLink to="/agent-manage?tab=bots" class="btn btn-ghost">返回智能体</RouterLink>
             <RouterLink to="/agent" class="btn btn-ghost">回主对话</RouterLink>
           </div>
         </div>
-        <BotWorkAgreement :instance="instance" />
+        <BotWorkAgreement v-show="!isPhone || mobileDetailsOpen" :instance="instance" />
       </header>
 
       <p v-if="notice" class="notice" role="status" :class="`notice--${notice.kind}`">
@@ -276,13 +309,15 @@
 <script setup>
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import {
   BookOpen,
   CalendarClock,
+  ChevronDown,
   ChevronRight,
   ListChecks,
   Loader2,
+  MoreHorizontal,
   PanelRight,
   RefreshCw,
   Settings,
@@ -298,6 +333,7 @@ import BotOverview from '@/components/bots/BotOverview.vue'
 import WorkspaceBotManagementList from '@/components/bots/WorkspaceBotManagementList.vue'
 import BotRunsPanel from '@/components/bots/BotRunsPanel.vue'
 import BotWorkAgreement from '@/components/bots/BotWorkAgreement.vue'
+import { useResponsiveLayout } from '@/composables/useResponsiveLayout'
 import { useVisiblePolling } from '@/composables/useVisiblePolling'
 import { botApi } from '@/apis/bot_api'
 import { useBotsStore } from '@/stores/bots'
@@ -318,8 +354,10 @@ import {
 } from '@/utils/botPresentation'
 
 const route = useRoute()
+const router = useRouter()
 const botsStore = useBotsStore()
 const userStore = useUserStore()
+const { isPhone } = useResponsiveLayout()
 const {
   isLoading: instancesLoading,
   hasLoaded: instancesLoaded,
@@ -357,6 +395,7 @@ const profileSyncWarning = ref('')
 const activePanel = ref('items')
 const attachState = ref(null)
 const focusedItemId = ref('')
+const mobileDetailsOpen = ref(false)
 const chatRef = ref(null)
 const itemsRef = ref(null)
 const desktopQuery = typeof window !== 'undefined' ? window.matchMedia('(min-width: 1120px)') : null
@@ -603,6 +642,7 @@ watch(
     inspectorOpen.value = desktopQuery?.matches ?? false
     activePanel.value = 'items'
     focusedItemId.value = ''
+    mobileDetailsOpen.value = false
     profileSyncWarning.value = ''
     if (!instanceId.value) {
       instance.value = null
@@ -641,7 +681,9 @@ onUnmounted(() => {
 })
 </script>
 
-<style scoped>
+<style scoped lang="less">
+@import '@/assets/css/responsive.less';
+
 .bots-view {
   height: 100%;
   min-height: 0;
@@ -799,6 +841,19 @@ onUnmounted(() => {
   align-items: center;
   justify-content: flex-end;
   gap: 6px;
+}
+
+.header-actions .mobile-details-toggle,
+.header-actions .mobile-more-actions {
+  display: none;
+}
+
+.mobile-details-toggle svg {
+  transition: transform 0.16s ease;
+}
+
+.mobile-details-toggle svg.rotated {
+  transform: rotate(180deg);
 }
 
 .icon-btn,
@@ -1142,23 +1197,133 @@ onUnmounted(() => {
   }
 }
 
-@media (max-width: 720px) {
+@media @phone-layout {
+  .bot-inspector {
+    width: 100vw;
+    height: var(--app-viewport-height, 100dvh);
+    bottom: auto;
+    box-sizing: border-box;
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
+      env(safe-area-inset-left);
+    border-left: 0;
+  }
+
+  .inspector-head {
+    padding: 8px 8px 6px 12px;
+  }
+
+  .inspector-head h2 {
+    font-size: 15px;
+  }
+
+  .inspector-close {
+    width: @touch-target;
+    min-width: @touch-target;
+    height: @touch-target;
+  }
+
+  .inspector-tabs {
+    padding: 0 8px 6px;
+    scrollbar-width: none;
+  }
+
+  .inspector-tabs::-webkit-scrollbar {
+    display: none;
+  }
+
+  .inspector-tab {
+    min-height: @touch-target;
+    padding-right: 10px;
+    padding-left: 10px;
+    font-size: 12px;
+  }
+
+  .panel-scroll {
+    padding: 10px 12px 16px;
+  }
+
+  .panel-scroll :deep(.btn),
+  .panel-scroll :deep(.primary-btn),
+  .panel-scroll :deep(.text-btn) {
+    min-height: @touch-target;
+  }
+
+  .panel-scroll :deep(input),
+  .panel-scroll :deep(textarea),
+  .panel-scroll :deep(select) {
+    min-height: @touch-target;
+    font-size: 16px;
+  }
+
+  .inspector-foot {
+    padding: 6px 8px 8px;
+  }
+
+  .settings-link {
+    min-height: @touch-target;
+  }
+
   .bot-header {
-    min-height: 56px;
+    min-height: 0;
     padding: 8px 12px;
   }
 
   .bot-header-row {
-    flex-wrap: wrap;
+    flex-direction: column;
+    align-items: stretch;
     gap: 8px;
   }
 
-  .header-actions .btn-ghost {
+  .bot-identity {
+    width: 100%;
+  }
+
+  .identity-title h1 {
+    font-size: 20px;
+  }
+
+  .header-actions {
+    width: 100%;
+    justify-content: flex-start;
+  }
+
+  .header-actions .btn-ghost,
+  .header-actions .overview-back {
     display: none;
   }
 
-  .workspace-toggle {
-    padding: 0 8px;
+  .header-actions .btn {
+    min-height: @touch-target;
+    padding-right: 12px;
+    padding-left: 12px;
+    white-space: nowrap;
+  }
+
+  .header-actions .icon-btn {
+    width: @touch-target;
+    min-width: @touch-target;
+    height: @touch-target;
+  }
+
+  .header-actions .mobile-details-toggle {
+    display: inline-flex;
+  }
+
+  .header-actions .mobile-more-actions {
+    display: inline-flex;
+  }
+
+  .notice {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 8px 12px;
+  }
+
+  .notice .btn {
+    min-height: @touch-target;
   }
 }
 

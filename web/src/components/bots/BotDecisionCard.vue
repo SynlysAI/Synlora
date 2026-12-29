@@ -193,7 +193,9 @@ const resetQuestionDrafts = () => {
 watch(() => props.item.item_id, resetQuestionDrafts, { immediate: true })
 </script>
 
-<style scoped>
+<style scoped lang="less">
+@import '@/assets/css/responsive.less';
+
 .decision-card {
   display: flex;
   flex-direction: column;
@@ -314,6 +316,18 @@ watch(() => props.item.item_id, resetQuestionDrafts, { immediate: true })
 @keyframes spin {
   to {
     transform: rotate(360deg);
+  }
+}
+
+@media @phone-layout {
+  .other-input {
+    min-height: @touch-target;
+    font-size: 16px;
+  }
+
+  .btn,
+  .primary-btn {
+    min-height: @touch-target;
   }
 }
 </style>

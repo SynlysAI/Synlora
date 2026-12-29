@@ -177,6 +177,8 @@ const renameChat = () => {
 </style>
 
 <style lang="less" scoped>
+@import '@/assets/css/responsive.less';
+
 .conversation-item {
   position: relative;
   display: flex;
@@ -370,6 +372,42 @@ const renameChat = () => {
 @keyframes thread-status-spin {
   to {
     transform: rotate(360deg);
+  }
+}
+
+@media @phone-layout {
+  .conversation-item {
+    height: @touch-target;
+  }
+
+  .conversation-select {
+    height: @touch-target;
+    padding-right: 52px;
+  }
+
+  .conversation-item .conversation-actions,
+  .conversation-item.has-status:not(:hover) .conversation-actions {
+    right: 0;
+    opacity: 1;
+  }
+
+  .conversation-item .actions-mask,
+  .conversation-item.has-status:not(:hover) .actions-mask {
+    opacity: 1;
+  }
+
+  .action-btn-wrapper,
+  .more-btn {
+    width: @touch-target;
+    height: @touch-target;
+  }
+
+  .more-btn {
+    display: inline-flex;
+  }
+
+  .thread-status {
+    right: 52px;
   }
 }
 </style>

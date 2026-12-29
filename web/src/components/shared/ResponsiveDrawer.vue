@@ -22,6 +22,8 @@ defineEmits(['update:open', 'after-close'])
 </script>
 
 <style lang="less">
+@import '@/assets/css/responsive.less';
+
 .responsive-drawer .ant-modal {
   top: 0;
   width: min(360px, 100vw);
@@ -57,6 +59,34 @@ defineEmits(['update:open', 'after-close'])
     flex: 1 1 0;
     min-height: 0;
     overflow: auto;
+  }
+}
+
+@media @phone-layout {
+  .responsive-drawer .ant-modal {
+    width: 100vw !important;
+    max-width: 100vw;
+  }
+
+  .responsive-drawer .ant-modal-content {
+    height: var(--app-viewport-height, 100dvh);
+    padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
+  }
+
+  .responsive-drawer .ant-modal-header {
+    min-height: 52px;
+    padding: 0 56px 0 16px;
+  }
+
+  .responsive-drawer .ant-modal-title {
+    display: flex;
+    min-height: 52px;
+    align-items: center;
+    font-size: 16px;
+  }
+
+  .responsive-drawer .ant-modal-body {
+    overflow: hidden;
   }
 }
 </style>

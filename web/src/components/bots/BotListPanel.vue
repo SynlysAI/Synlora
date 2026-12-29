@@ -125,7 +125,9 @@ onMounted(() => {
 })
 </script>
 
-<style scoped>
+<style scoped lang="less">
+@import '@/assets/css/responsive.less';
+
 .bot-list-panel {
   display: flex;
   flex-direction: column;
@@ -251,5 +253,72 @@ onMounted(() => {
 .bot-list-chip--danger {
   background: var(--color-error-50);
   color: var(--color-error-700);
+}
+
+@media @phone-layout {
+  .bot-list-header {
+    align-items: stretch;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .bot-list-header > div:first-child p {
+    display: none;
+  }
+
+  .bot-list-actions {
+    width: 100%;
+    gap: 8px;
+  }
+
+  .bot-list-actions .btn {
+    flex: 1;
+    min-height: @touch-target;
+    justify-content: center;
+    white-space: nowrap;
+  }
+
+  .bot-list-item {
+    min-height: 56px;
+  }
+
+  .bot-list-name,
+  .bot-list-meta {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .bot-card-grid {
+    grid-template-columns: minmax(0, 1fr) !important;
+    gap: 10px;
+    padding: 10px 12px 16px;
+  }
+
+  .bot-card {
+    min-height: 0;
+  }
+
+  .bot-card :deep(.info-card-header) {
+    align-items: flex-start;
+  }
+
+  .bot-card :deep(.info-card-name) {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .bot-card :deep(.info-card-desc) {
+    line-height: 1.55;
+  }
+
+  .bot-card :deep(.info-card-tags) {
+    margin-top: 0;
+  }
+
+  .bot-card :deep(.card-more-action-trigger) {
+    width: @touch-target;
+    min-width: @touch-target;
+    height: @touch-target;
+  }
 }
 </style>
