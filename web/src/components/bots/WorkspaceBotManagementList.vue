@@ -11,7 +11,9 @@
       </div>
       <div class="header-actions">
         <RouterLink to="/bots" class="btn">返回可问列表</RouterLink>
-        <RouterLink to="/bot-templates" class="btn btn-primary">从模板上架</RouterLink>
+        <RouterLink to="/agent-manage?tab=bots&create=1" class="btn btn-primary">
+          新建 Bot
+        </RouterLink>
       </div>
     </header>
 
@@ -62,8 +64,10 @@
       </div>
       <div v-else-if="!bots.length" class="empty" role="status">
         <h2>这个工作区还没有 Bot</h2>
-        <p>可以从模板库创建独立工作区实例；个人或团队实例不会被改写。</p>
-        <RouterLink to="/bot-templates" class="btn btn-primary">从模板上架</RouterLink>
+        <p>可以在“新建 Bot”中选择模板并创建独立工作区实例；个人或团队实例不会被改写。</p>
+        <RouterLink to="/agent-manage?tab=bots&create=1" class="btn btn-primary">
+          新建 Bot
+        </RouterLink>
       </div>
       <div v-else class="bot-list">
         <article v-for="bot in bots" :key="bot.instance_id" class="bot-card">

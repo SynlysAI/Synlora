@@ -83,6 +83,16 @@ def user_can_manage_agent(user: User, agent: Agent) -> bool:
     return resolve_agent_permission(user, agent) == ResourcePermission.MANAGE
 
 
+def user_can_share_agent(user: User, agent: Agent) -> bool:
+    """判断来源能否直接发布为用户作品，排除预置、模板和子智能体。"""
+    if agent.is_subagent or not user_can_manage_agent(user, agent):
+        return False
+    if get_agent_preset(agent.slug) is not None:
+        return False
+    published, _state = published_bot(agent)
+    return not is_published_template(agent, published)
+
+
 def trusted_preset_manifest(agent: Agent) -> AgentManifest | None:
     """返回由启动流程登记、且仍使用预置后端的代码清单。"""
     preset = get_agent_preset(agent.slug)
@@ -411,8 +421,12 @@ class AgentRepository:
         result = await self.db.execute(statement)
         return list(result.scalars().all())
 
-    async def get_by_slug(self, slug: str) -> Agent | None:
-        result = await self.db.execute(select(Agent).where(Agent.slug == slug))
+    async def get_by_slug(self, slug: str, *, for_update: bool = False) -> Agent | None:
+        """按 slug 读取智能体；创建与删除竞争时锁定来源行。"""
+        statement = select(Agent).where(Agent.slug == slug)
+        if for_update:
+            statement = statement.with_for_update()
+        result = await self.db.execute(statement)
         return result.scalar_one_or_none()
 
     async def list_by_slugs(self, slugs: list[str]) -> list[Agent]:
@@ -420,10 +434,15 @@ class AgentRepository:
         return list(result.scalars().all())
 
     async def get_visible_by_slug(
-        self, *, slug: str, user: User, kind: Literal["main", "subagent", "any"] = "main"
+        self,
+        *,
+        slug: str,
+        user: User,
+        kind: Literal["main", "subagent", "any"] = "main",
+        for_update: bool = False,
     ) -> Agent | None:
         """按 slug 读取用户可见智能体，并按入口语义过滤主/子智能体。"""
-        agent = await self.get_by_slug(slug)
+        agent = await self.get_by_slug(slug, for_update=for_update)
         if not agent:
             return None
         if not user_can_access_agent(user, agent):
@@ -701,6 +720,7 @@ class AgentRepository:
         permission = resolve_agent_permission(user, agent)
         is_builtin = is_builtin_agent(agent)
         data["can_manage"] = user_can_manage_agent(user, agent)
+        data["can_share"] = user_can_share_agent(user, agent)
         data["effective_permission"] = permission.value
         data["is_builtin"] = is_builtin
         data["permission_locked"] = is_builtin

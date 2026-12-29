@@ -73,6 +73,13 @@ class BotRepository:
     async def get_instance_by_creation_request(self, request_id: str) -> BotInstance | None:
         return await self.db.scalar(select(BotInstance).where(BotInstance.creation_request_id == str(request_id)))
 
+    async def has_instances_for_bot_slug(self, bot_slug: str) -> bool:
+        """判断一个智能体 slug 是否仍被常驻实例引用。"""
+        return (
+            await self.db.scalar(select(BotInstance.id).where(BotInstance.bot_slug == str(bot_slug)).limit(1))
+            is not None
+        )
+
     async def list_archived_instances_for_scope(self, *, bot_slug: str, scope_key: str) -> list[BotInstance]:
         """列出同一作用域内已移除的实例，供再次启用时复用原历史。"""
         result = await self.db.execute(

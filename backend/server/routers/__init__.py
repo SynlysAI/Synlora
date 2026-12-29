@@ -17,6 +17,7 @@ from server.routers.knowledge_dashboard_router import knowledge_dashboard
 from server.routers.knowledge_eval_router import evaluation
 from server.routers.knowledge_router import knowledge
 from server.routers.mcp_router import mcp
+from server.routers.market_router import market_router
 from server.routers.mention_router import mention_router
 from server.routers.model_provider_router import model_providers
 from server.routers.plane_compat_router import plane_compat
@@ -40,6 +41,7 @@ router.include_router(plane_workspace)  # /api/v1/plane/* Synlora 侧科研空�
 router.include_router(bot_compat)  # /api/v1/bots*、/api/v1/bot-items*、/api/v1/bot-runs*、/api/v1/bot-triggers
 router.include_router(bot_router)  # /api/bots/* Synlora 原生常驻 Bot 管理
 router.include_router(agent_router)  # /api/agent/* 智能体管理与运行态
+router.include_router(market_router)  # /api/market/* 工作区作品市场
 router.include_router(agent_invocation_call_router)  # /api/agent-invocation/agent-call/*
 router.include_router(agent_invocation_channel_router)  # /api/agent-invocation/channel/*
 router.include_router(agent_invocation_eval_router)  # /api/agent-invocation/eval/*

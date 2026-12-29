@@ -24,6 +24,10 @@ class _Session:
     async def commit(self):
         return None
 
+    async def scalars(self, statement):
+        del statement
+        return SimpleNamespace(all=lambda: [])
+
 
 @pytest.mark.asyncio
 async def test_storage_migration_reads_legacy_schema_before_cutover(monkeypatch):
@@ -54,10 +58,9 @@ async def test_storage_migration_reads_legacy_schema_before_cutover(monkeypatch)
         upgrade_bot_item_outcome_schema=lambda: _record(calls, "upgrade_bot_item_outcome_schema"),
         upgrade_bot_item_start_error_schema=lambda: _record(calls, "upgrade_bot_item_start_error_schema"),
         upgrade_bot_lifecycle_schema=lambda: _record(calls, "upgrade_bot_lifecycle_schema"),
-        upgrade_bot_definition_revisions_schema=lambda: _record(
-            calls, "upgrade_bot_definition_revisions_schema"
-        ),
+        upgrade_bot_definition_revisions_schema=lambda: _record(calls, "upgrade_bot_definition_revisions_schema"),
         upgrade_bot_workspace_operation_schema=lambda: _record(calls, "upgrade_bot_workspace_operation_schema"),
+        upgrade_market_schema=lambda: _record(calls, "upgrade_market_schema"),
         record_schema_version=lambda domain, version: _record(calls, f"version:{domain}:{version}"),
         create_business_tables=lambda: _record(calls, "create_business_tables"),
         create_knowledge_tables=lambda: _record(calls, "create_knowledge_tables"),
@@ -288,10 +291,9 @@ async def test_supported_legacy_business_schema_is_converged_and_versioned_as_cu
         upgrade_bot_item_outcome_schema=lambda: _record(calls, "upgrade_bot_item_outcome_schema"),
         upgrade_bot_item_start_error_schema=lambda: _record(calls, "upgrade_bot_item_start_error_schema"),
         upgrade_bot_lifecycle_schema=lambda: _record(calls, "upgrade_bot_lifecycle_schema"),
-        upgrade_bot_definition_revisions_schema=lambda: _record(
-            calls, "upgrade_bot_definition_revisions_schema"
-        ),
+        upgrade_bot_definition_revisions_schema=lambda: _record(calls, "upgrade_bot_definition_revisions_schema"),
         upgrade_bot_workspace_operation_schema=lambda: _record(calls, "upgrade_bot_workspace_operation_schema"),
+        upgrade_market_schema=lambda: _record(calls, "upgrade_market_schema"),
         record_schema_version=lambda domain, version: _record(calls, f"version:{domain}:{version}"),
         create_business_tables=lambda: _record(calls, "create_business"),
         create_knowledge_tables=lambda: _record(calls, "create_knowledge"),
@@ -403,10 +405,9 @@ async def test_current_schema_does_not_rewrite_workdir_data(monkeypatch):
         upgrade_bot_item_outcome_schema=lambda: _record(calls, "upgrade_bot_item_outcome_schema"),
         upgrade_bot_item_start_error_schema=lambda: _record(calls, "upgrade_bot_item_start_error_schema"),
         upgrade_bot_lifecycle_schema=lambda: _record(calls, "upgrade_bot_lifecycle_schema"),
-        upgrade_bot_definition_revisions_schema=lambda: _record(
-            calls, "upgrade_bot_definition_revisions_schema"
-        ),
+        upgrade_bot_definition_revisions_schema=lambda: _record(calls, "upgrade_bot_definition_revisions_schema"),
         upgrade_bot_workspace_operation_schema=lambda: _record(calls, "upgrade_bot_workspace_operation_schema"),
+        upgrade_market_schema=lambda: _record(calls, "upgrade_market_schema"),
         record_schema_version=lambda domain, version: _record(calls, f"version:{domain}:{version}"),
         create_business_tables=lambda: _record(calls, "create"),
         create_knowledge_tables=lambda: _record(calls, "create_knowledge"),

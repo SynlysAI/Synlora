@@ -158,7 +158,7 @@
               工作区实例由本页「工作区」中的实时管理员操作管理，不能改回个人或团队实例。
             </small>
             <small v-else-if="instance.visibility !== 'workspace'" class="muted">
-              工作区可见性请通过模板库的「上架到工作区」创建独立实例；这里只切换个人与团队。
+              工作区可见性由 Plane 工作区设置管理；这里只切换个人与团队。
             </small>
           </div>
 

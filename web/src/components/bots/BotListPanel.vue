@@ -7,8 +7,7 @@
       </div>
       <div class="bot-list-actions">
         <RouterLink to="/bot-templates" class="btn">
-          <LayoutTemplate :size="14" aria-hidden="true" />
-          从模板创建
+          已移除的 Bot
         </RouterLink>
         <RouterLink to="/agent-manage?tab=bots&create=1" class="btn btn-primary">
           <Plus :size="14" aria-hidden="true" />
@@ -58,6 +57,10 @@
               <Settings2 :size="14" aria-hidden="true" />
               Bot 设置
             </a-menu-item>
+            <a-menu-item v-if="instance.can_share === true" key="share" @click.stop="shareBot(instance)">
+              <Share2 :size="14" aria-hidden="true" />
+              分享到市场
+            </a-menu-item>
             <a-menu-item key="lifecycle" @click.stop="openBotLifecycle(instance)">
               <SlidersHorizontal :size="14" aria-hidden="true" />
               实例管理
@@ -87,9 +90,9 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useRoute, useRouter } from 'vue-router'
 import {
-  LayoutTemplate,
   Loader2,
   Plus,
+  Share2,
   Settings2,
   SlidersHorizontal
 } from '@lucide/vue'
@@ -202,6 +205,11 @@ const openBotLifecycle = (instance) =>
       ? `/bots/${instance.instance_id}/settings/workspace?manage=1`
       : `/bots/${instance.instance_id}/settings/lifecycle`
   )
+const shareBot = (instance) =>
+  router.push({
+    path: '/market',
+    query: { share: '1', source: instance.bot_slug, preset_type: 'bot' }
+  })
 const closeCreate = () => {
   createOpen.value = false
   if (route.query.create) {

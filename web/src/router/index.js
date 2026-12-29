@@ -97,7 +97,26 @@ const router = createRouter({
         {
           path: '',
           name: 'BotTemplatesComp',
-          component: () => import('@/views/BotTemplatesView.vue'),
+          component: () => import('@/views/BotArchiveView.vue'),
+          meta: { keepAlive: false, requiresAuth: true }
+        }
+      ]
+    },
+    {
+      path: '/market',
+      name: 'Market',
+      component: AppLayout,
+      children: [
+        {
+          path: '',
+          name: 'MarketComp',
+          component: () => import('@/views/MarketView.vue'),
+          meta: { keepAlive: false, requiresAuth: true }
+        },
+        {
+          path: ':listing_id',
+          name: 'MarketDetail',
+          component: () => import('@/views/MarketDetailView.vue'),
           meta: { keepAlive: false, requiresAuth: true }
         }
       ]

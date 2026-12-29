@@ -13,7 +13,7 @@
     <div v-else-if="instancesLoaded && !instance" class="page-empty">
       <h2>Bot 不存在或不可见</h2>
       <p>实例可能已停用，或已不在你的可问范围内。</p>
-      <RouterLink to="/bot-templates" class="btn">从模板库重新启用</RouterLink>
+      <RouterLink to="/market?type=bot" class="btn">到市场重新启用</RouterLink>
     </div>
 
     <div v-else-if="instance" class="bot-page">
@@ -124,7 +124,7 @@
 
       <div v-if="botIsArchived(instance)" class="notice notice--warning" role="status">
         <span>该 Bot 已移除，历史、运行与记忆仍保留；再次启用会复用原实例。</span>
-        <RouterLink to="/bot-templates" class="btn">到模板库重新启用</RouterLink>
+        <RouterLink to="/bot-templates" class="btn">查看已移除的 Bot</RouterLink>
       </div>
 
       <div

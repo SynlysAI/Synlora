@@ -34,6 +34,7 @@ from yuxi.repositories.agent_repository import (
     published_bot,
     user_can_access_agent,
     user_can_manage_agent,
+    user_can_share_agent,
 )
 from yuxi.repositories.bot_repository import BotRepository, decode_cursor, encode_cursor
 from yuxi.repositories.department_repository import DepartmentRepository
@@ -197,14 +198,18 @@ def _require_request_id(value: Any) -> str:
 
 
 async def resolve_bot(
-    db: AsyncSession, *, bot_slug: str, user: User | None = None
+    db: AsyncSession,
+    *,
+    bot_slug: str,
+    user: User | None = None,
+    for_update: bool = False,
 ) -> tuple[Agent, dict[str, Any], str]:
     """解析目录里发布的 Bot。
 
     Raises:
         BotError: 目录里没有这个 Bot（``bot_not_found``）。
     """
-    agent = await AgentRepository(db).get_by_slug(str(bot_slug))
+    agent = await AgentRepository(db).get_by_slug(str(bot_slug), for_update=for_update)
     if agent is None or agent.is_subagent:
         raise BotError("bot_not_found", "目录里没有这个 Bot")
     if user is not None and not user_can_access_agent(user, agent):
@@ -277,6 +282,7 @@ def serialize_instance(
     *,
     counts: dict[str, int] | None = None,
     can_manage: bool | None = None,
+    can_share: bool | None = None,
     bot: dict[str, Any] | None = None,
     automation_state: str | None = None,
 ) -> dict[str, Any]:
@@ -315,6 +321,8 @@ def serialize_instance(
         payload["approval_mode"] = instance.approval_mode
     if can_manage is not None:
         payload["can_manage"] = bool(can_manage)
+    if can_share is not None:
+        payload["can_share"] = bool(can_share)
     if bot is not None:
         payload["bot"] = bot
     if automation_state is not None:
@@ -371,6 +379,23 @@ async def bot_metadata_for_instances(
     return metadata
 
 
+async def _shareable_instance_ids(
+    db: AsyncSession,
+    instances: list[BotInstance],
+    *,
+    user: User,
+) -> set[str]:
+    """按来源 Agent 的管理与发布边界筛选可继续分享的实例。"""
+    slugs = sorted({str(item.bot_slug) for item in instances if item.bot_slug})
+    agents = await AgentRepository(db).list_by_slugs(slugs) if slugs else []
+    by_slug = {agent.slug: agent for agent in agents}
+    return {
+        str(instance.id)
+        for instance in instances
+        if (agent := by_slug.get(str(instance.bot_slug))) is not None and user_can_share_agent(user, agent)
+    }
+
+
 async def serialize_instance_detail(
     db: AsyncSession,
     instance: BotInstance,
@@ -381,10 +406,12 @@ async def serialize_instance_detail(
     """序列化单个实例，补齐目录声明与自动化批准状态。"""
     metadata = await bot_metadata_for_instances(db, [instance])
     bot, state = metadata[str(instance.id)]
+    shareable = await _shareable_instance_ids(db, [instance], user=user)
     payload = serialize_instance(
         instance,
         counts=counts,
         can_manage=can_manage_instance(instance, user),
+        can_share=str(instance.id) in shareable,
         bot=bot,
         automation_state=state,
     )
@@ -688,7 +715,7 @@ async def require_askable(db: AsyncSession, *, user: User, instance: BotInstance
         BotError: 实例失效、尚未绑定、已暂停、当前用户不可问或 Plane 不可达。
     """
     if getattr(instance, "archived_at", None):
-        raise BotError("bot_instance_archived", "该 Bot 已移除，请从模板库重新启用")
+        raise BotError("bot_instance_archived", "该 Bot 已移除，请到智能体管理的“已移除的 Bot”中重新启用")
     if await BotRepository(db).has_blocking_workspace_operation(str(instance.id)):
         raise BotError("bot_not_askable", "该 Bot 正在下架，已禁止新运行")
     if instance.status == "INVALID":
@@ -820,12 +847,14 @@ async def list_visible_instances(
     page = visible[start : start + min(max(1, limit), MAX_PAGE_SIZE)]
     counts = await repo.counts_for_instances([str(item.id) for item in page])
     metadata = await bot_metadata_for_instances(db, page)
+    shareable = await _shareable_instance_ids(db, page, user=user)
     next_cursor = encode_cursor({"id": str(page[-1].id)}) if len(visible) > start + len(page) else None
     return [
         serialize_instance(
             item,
             counts=counts.get(str(item.id)),
             can_manage=can_manage_instance(item, user),
+            can_share=str(item.id) in shareable,
             bot=metadata[str(item.id)][0],
             automation_state=metadata[str(item.id)][1],
         )
@@ -1256,7 +1285,12 @@ async def create_instance(
     require_enabled()
     request_id = _require_request_id(payload.get("request_id"))
     bot_slug = _require_text(payload.get("bot_slug"), "bot_slug", 64)
-    agent, published, automation_state = await resolve_bot(db, bot_slug=bot_slug, user=user)
+    agent, published, automation_state = await resolve_bot(
+        db,
+        bot_slug=bot_slug,
+        user=user,
+        for_update=True,
+    )
     await record_definition_revision(
         db, agent=agent, published=published, source="instance_create", user_uid=str(user.uid)
     )
@@ -1678,7 +1712,7 @@ async def update_instance(
     if "revision" in payload and int(payload["revision"]) != int(instance.revision):
         raise BotError("bot_revision_conflict", "实例版本已变化，请刷新后重试")
     if getattr(instance, "archived_at", None):
-        raise BotError("bot_instance_archived", "该 Bot 已移除，请从模板库重新启用")
+        raise BotError("bot_instance_archived", "该 Bot 已移除，请到智能体管理的“已移除的 Bot”中重新启用")
 
     old_visibility = instance.visibility
     old_plane_ws = str(instance.plane_workspace_id or "")

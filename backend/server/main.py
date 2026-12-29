@@ -25,6 +25,7 @@ from server.utils.lifespan import lifespan
 from server.utils.common_utils import setup_logging
 from server.utils.access_log_middleware import AccessLogMiddleware
 from yuxi.services.bot_errors import BotError
+from yuxi.services.market_errors import MarketError
 
 # 设置日志配置
 setup_logging()
@@ -82,6 +83,16 @@ app.include_router(router, prefix="/api")
 async def _bot_error_handler(_request: Request, exc: BotError) -> JSONResponse:
     """常驻 Bot 协议错误统一返回 ``{code, message}``。"""
     return JSONResponse(status_code=exc.status_code, content=exc.to_payload())
+
+
+@app.exception_handler(MarketError)
+async def _market_error_handler(_request: Request, exc: MarketError) -> JSONResponse:
+    """市场用例错误统一返回稳定错误码与可读说明。"""
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"code": exc.code, "message": exc.message},
+    )
+
 
 # CORS 设置
 app.add_middleware(

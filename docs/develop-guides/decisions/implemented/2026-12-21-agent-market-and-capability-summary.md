@@ -1,5 +1,7 @@
 # 智能体市场与能力摘要
 
+> 本文的市场列表、审核与安装部分已退场并被[工作区市场最小闭环](./2026-12-29-market-minimal-loop.md)取代；能力摘要与目录展示仍以当前代码和文档为准。
+
 状态：implemented
 类型：feature
 Owner：backend/package/yuxi/repositories/agent_repository.py

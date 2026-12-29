@@ -12,7 +12,8 @@ import {
   PanelLeft,
   PanelLeftOpen,
   MessageCirclePlus,
-  Search
+  Search,
+  Store
 } from '@lucide/vue'
 
 import { useConfigStore } from '@/stores/config'
@@ -165,6 +166,14 @@ const mainList = computed(() => {
     activePaths: ['/agent-manage', '/bots', '/bot-templates'],
     icon: Box,
     activeIcon: Box
+  })
+
+  items.push({
+    name: '市场',
+    path: '/market',
+    activePaths: ['/market'],
+    icon: Store,
+    activeIcon: Store
   })
 
   items.push({

@@ -18,7 +18,7 @@
             管理工作区 Bot
           </RouterLink>
           <template v-if="instances.length">
-            <RouterLink to="/bot-templates" class="btn">模板库</RouterLink>
+            <RouterLink to="/market?type=bot" class="btn">浏览市场</RouterLink>
             <RouterLink :to="createHref" class="btn btn-primary">一句话创建</RouterLink>
           </template>
         </div>
@@ -37,7 +37,7 @@
         <h2>还没有常驻 Bot。</h2>
         <p>从模板启用一位有明确职责的同事，或用一句话创建自己的 Bot。</p>
         <div class="empty-actions">
-          <RouterLink to="/bot-templates" class="btn btn-primary">从模板库启用</RouterLink>
+          <RouterLink to="/market?type=bot" class="btn btn-primary">到市场启用</RouterLink>
           <RouterLink :to="createHref" class="btn">用一句话创建</RouterLink>
         </div>
       </div>
@@ -121,7 +121,7 @@
                 <button v-if="activeBots.length" type="button" class="btn" @click="focusTeam">
                   查看常驻 Bot 队伍
                 </button>
-                <RouterLink v-else to="/bot-templates" class="btn">从模板库启用</RouterLink>
+                <RouterLink v-else to="/market?type=bot" class="btn">到市场启用</RouterLink>
               </template>
               <template v-else-if="activeBots.length">
                 <p class="empty-guide">从队伍里选一位，先交代一件能说清结果的事。</p>
@@ -137,7 +137,7 @@
                   </RouterLink>
                 </div>
               </template>
-              <RouterLink v-else to="/bot-templates" class="btn">查看模板库</RouterLink>
+              <RouterLink v-else to="/market?type=bot" class="btn">浏览市场</RouterLink>
             </div>
             <div v-else class="overview-list">
               <RouterLink

@@ -4,6 +4,8 @@
 类型：feature
 Owner：backend/package/yuxi/services/bot_plan_import.py
 
+> 旧市场退场与接口保留约束继续有效；新的工作区分享能力由[工作区市场最小闭环](./2026-12-29-market-minimal-loop.md)拥有。
+
 ## 问题
 
 M4 已让实例、事项、自动化、记忆与事件触发可用，但存量智能体仍只有 v1 清单或 `config_json.market`，旧 Plane 定时计划没有稳定映射，市场接口仍在运行，人工验收查询也不能作为日常观测和告警复用。迁移需要可 dry-run、可重试、可回滚，又不能删除旧计划、旧会话、市场历史或用户声明。

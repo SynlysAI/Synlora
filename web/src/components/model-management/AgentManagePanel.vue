@@ -1,7 +1,8 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import { message, Modal } from 'ant-design-vue'
-import { Plus, RefreshCw, Trash2, SquarePen, Bot } from '@lucide/vue'
+import { Plus, RefreshCw, Share2, Trash2, SquarePen, Bot } from '@lucide/vue'
+import { useRoute, useRouter } from 'vue-router'
 
 import { agentApi } from '@/apis/agent_api'
 import AgentEditModal from '@/components/model-management/AgentEditModal.vue'
@@ -16,8 +17,17 @@ import { generatePixelAvatar } from '@/utils/pixelAvatar'
 import { getShareConfigLabel } from '@/utils/shareConfig'
 
 const agentStore = useAgentStore()
+const route = useRoute()
+const router = useRouter()
 const agentLoading = ref(false)
 const searchQuery = ref('')
+
+const shareToMarket = (agent) => {
+  void router.push({
+    path: '/market',
+    query: { share: '1', source: agent.slug, preset_type: 'agent' }
+  })
+}
 
 const agentBackendOptions = ref([])
 const managedAgents = ref([])
@@ -117,6 +127,18 @@ const openEditAgentModal = (agent) => {
   agentEditModalRef.value?.openEdit(agent)
 }
 
+const openRequestedAgent = async () => {
+  const slug = String(route.query.edit_agent || '').trim()
+  if (!slug) return
+  await nextTick()
+  const agent = managedAgents.value.find((item) => item.slug === slug || item.id === slug)
+  if (!agent) return
+  openEditAgentModal(agent)
+  const query = { ...route.query }
+  delete query.edit_agent
+  await router.replace({ query })
+}
+
 const refreshAgentLists = async () => {
   await Promise.all([loadAgents(), agentStore.fetchAgents()])
 }
@@ -149,6 +171,8 @@ onMounted(async () => {
   const failedLoad = results.find((result) => result.status === 'rejected')
   if (failedLoad) {
     message.error(failedLoad.reason?.message || '加载智能体失败')
+  } else {
+    await openRequestedAgent()
   }
 })
 
@@ -225,6 +249,16 @@ defineExpose({
                   </span>
                 </a-menu-item>
                 <a-menu-item
+                  v-if="agent.can_share === true"
+                  key="share"
+                  @click.stop="shareToMarket(agent)"
+                >
+                  <span class="lucide-menu-item">
+                    <Share2 :size="14" />
+                    <span>分享到市场</span>
+                  </span>
+                </a-menu-item>
+                <a-menu-item
                   key="delete"
                   :disabled="isBuiltinAgent(agent)"
                   :danger="!isBuiltinAgent(agent)"
@@ -239,10 +273,12 @@ defineExpose({
             </template>
 
             <template #tags>
-              <AgentCardCapabilitySummary v-if="!agent.is_subagent" :summary="agent.capability_summary" />
+              <AgentCardCapabilitySummary
+                v-if="!agent.is_subagent"
+                :summary="agent.capability_summary"
+              />
               <span class="card-tag tag-gray">{{ getAgentShareLabel(agent) }}</span>
             </template>
-
           </InfoCard>
         </ExtensionCardGrid>
       </section>
