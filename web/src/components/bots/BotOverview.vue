@@ -5,9 +5,7 @@
         <div class="overview-heading">
           <p class="eyebrow">常驻 Bot / 总览</p>
           <h1>需要你决定的事，<br />和正在负责的工作。</h1>
-          <p class="lead">
-            每位 Bot 都有自己的职责与事项。没有绑定 Plane，也能在这里完成协作。
-          </p>
+          <p class="lead">每位 Bot 都有自己的职责与事项。没有绑定 Plane，也能在这里完成协作。</p>
         </div>
         <div class="overview-header-actions">
           <RouterLink
@@ -17,10 +15,9 @@
           >
             管理工作区 Bot
           </RouterLink>
-          <template v-if="instances.length">
-            <RouterLink to="/market?type=bot" class="btn">浏览市场</RouterLink>
-            <RouterLink :to="createHref" class="btn btn-primary">一句话创建</RouterLink>
-          </template>
+          <RouterLink v-if="instances.length" :to="createHref" class="btn btn-primary">
+            新建 Bot
+          </RouterLink>
         </div>
       </header>
 
@@ -35,10 +32,9 @@
       <div v-else-if="!instances.length" class="empty empty--page">
         <BotAvatar :avatar="emptyAvatar" name="常驻 Bot" :size="48" />
         <h2>还没有常驻 Bot。</h2>
-        <p>从模板启用一位有明确职责的同事，或用一句话创建自己的 Bot。</p>
+        <p>从常用职责开始，创建一位长期为你工作的 Bot。</p>
         <div class="empty-actions">
-          <RouterLink to="/market?type=bot" class="btn btn-primary">到市场启用</RouterLink>
-          <RouterLink :to="createHref" class="btn">用一句话创建</RouterLink>
+          <RouterLink :to="createHref" class="btn btn-primary">新建 Bot</RouterLink>
         </div>
       </div>
 
@@ -113,7 +109,13 @@
               />
               <h2>{{ emptyTitle }}</h2>
               <p>{{ emptyCopy }}</p>
-              <button v-if="nextCursor" type="button" class="btn" :disabled="loadingMore" @click="loadMore">
+              <button
+                v-if="nextCursor"
+                type="button"
+                class="btn"
+                :disabled="loadingMore"
+                @click="loadMore"
+              >
                 <Loader2 v-if="loadingMore" :size="13" class="spinning" />
                 {{ loadingMore ? '正在查找…' : '继续查找' }}
               </button>
@@ -121,7 +123,6 @@
                 <button v-if="activeBots.length" type="button" class="btn" @click="focusTeam">
                   查看常驻 Bot 队伍
                 </button>
-                <RouterLink v-else to="/market?type=bot" class="btn">到市场启用</RouterLink>
               </template>
               <template v-else-if="activeBots.length">
                 <p class="empty-guide">从队伍里选一位，先交代一件能说清结果的事。</p>
@@ -137,7 +138,7 @@
                   </RouterLink>
                 </div>
               </template>
-              <RouterLink v-else to="/market?type=bot" class="btn">浏览市场</RouterLink>
+              <p v-else class="empty-guide">暂时没有可以派发的 Bot。</p>
             </div>
             <div v-else class="overview-list">
               <RouterLink
@@ -168,12 +169,7 @@
             </div>
 
             <footer v-if="nextCursor && items.length" class="overview-panel-footer">
-              <button
-                type="button"
-                class="btn"
-                :disabled="loadingMore"
-                @click="loadMore"
-              >
+              <button type="button" class="btn" :disabled="loadingMore" @click="loadMore">
                 <Loader2 v-if="loadingMore" :size="13" class="spinning" />
                 {{ loadingMore ? '正在加载…' : '加载更多' }}
               </button>
@@ -189,7 +185,6 @@
           >
             <header class="overview-panel-header">
               <h2>常驻 Bot 队伍</h2>
-              <RouterLink to="/agent-manage?tab=bots" class="panel-link">管理队伍</RouterLink>
             </header>
             <div class="team-meta">
               <span class="meta-chip">{{ sortedInstances.length }} 位可见</span>
@@ -200,11 +195,7 @@
               <button type="button" class="text-btn" @click="reloadAll">重试</button>
             </div>
             <div class="team-grid">
-              <article
-                v-for="bot in sortedInstances"
-                :key="bot.instance_id"
-                class="team-card"
-              >
+              <article v-for="bot in sortedInstances" :key="bot.instance_id" class="team-card">
                 <RouterLink :to="botLink(bot)" class="team-identity">
                   <BotAvatar :avatar="bot.display?.avatar" :name="botName(bot)" :size="32" />
                   <span class="team-copy">
@@ -281,8 +272,7 @@ import {
   rememberOverviewReturn
 } from '@/utils/botOverview'
 
-const CREATE_HREF =
-  '/agent?prefill=%E5%B8%AE%E6%88%91%E5%88%9B%E5%BB%BA%E4%B8%80%E4%B8%AA%E5%B8%B8%E9%A9%BB%20Bot%EF%BC%9A'
+const CREATE_HREF = '/agent-manage?tab=bots&create=1'
 const createHref = CREATE_HREF
 
 const route = useRoute()
@@ -767,7 +757,6 @@ onMounted(async () => {
   font-size: 10px;
 }
 
-.panel-link,
 .team-action,
 .text-btn {
   color: var(--main-color);
@@ -779,14 +768,9 @@ onMounted(async () => {
   cursor: pointer;
 }
 
-.panel-link:hover,
 .team-action:hover,
 .text-btn:hover {
   text-decoration: underline;
-}
-
-.overview-panel-header .panel-link {
-  margin-left: auto;
 }
 
 .sync-warning {

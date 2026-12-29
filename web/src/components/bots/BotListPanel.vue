@@ -6,7 +6,7 @@
         <p>长期执行任务，保留事项、运行与记忆。</p>
       </div>
       <div class="bot-list-actions">
-        <RouterLink to="/bot-templates" class="btn">
+        <RouterLink v-if="!createOpen" to="/bot-templates" class="bot-list-recovery">
           已移除的 Bot
         </RouterLink>
         <RouterLink to="/agent-manage?tab=bots&create=1" class="btn btn-primary">
@@ -28,9 +28,7 @@
     >
       Bot 不可用 · 重试
     </button>
-    <p v-else-if="!instances.length" class="bot-list-state">
-      还没有常驻 Bot。从一个常用职责开始。
-    </p>
+    <p v-else-if="!instances.length" class="bot-list-state">还没有常驻 Bot。从一个常用职责开始。</p>
     <ExtensionCardGrid v-else :min-width="300" class="bot-card-grid" aria-label="常驻 Bot 列表">
       <InfoCard
         v-for="instance in sortedInstances"
@@ -53,17 +51,17 @@
 
         <template #card-more-action-corner>
           <a-menu>
-            <a-menu-item key="settings" @click.stop="openBotSettings(instance)">
+            <a-menu-item key="settings" @click="openBotSettings(instance)">
               <Settings2 :size="14" aria-hidden="true" />
               Bot 设置
             </a-menu-item>
-            <a-menu-item v-if="instance.can_share === true" key="share" @click.stop="shareBot(instance)">
+            <a-menu-item v-if="instance.can_share === true" key="share" @click="shareBot(instance)">
               <Share2 :size="14" aria-hidden="true" />
               分享到市场
             </a-menu-item>
-            <a-menu-item key="lifecycle" @click.stop="openBotLifecycle(instance)">
+            <a-menu-item key="lifecycle" @click="openBotLifecycle(instance)">
               <SlidersHorizontal :size="14" aria-hidden="true" />
-              实例管理
+              {{ instance.visibility === 'workspace' ? '工作区管理' : '实例管理' }}
             </a-menu-item>
           </a-menu>
         </template>
@@ -79,6 +77,8 @@
     <BotCreateDialog
       :open="createOpen"
       :initial-draft-id="initialDraftId"
+      :initial-source-mode="initialSourceMode"
+      :initial-workspace-id="initialWorkspaceId"
       @close="closeCreate"
       @created="handleCreated"
     />
@@ -89,19 +89,14 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useRoute, useRouter } from 'vue-router'
-import {
-  Loader2,
-  Plus,
-  Share2,
-  Settings2,
-  SlidersHorizontal
-} from '@lucide/vue'
+import { Loader2, Plus, Share2, Settings2, SlidersHorizontal } from '@lucide/vue'
 import BotAvatar from '@/components/BotAvatar.vue'
 import BotCreateDialog from '@/components/bots/BotCreateDialog.vue'
 import ExtensionCardGrid from '@/components/extensions/ExtensionCardGrid.vue'
 import InfoCard from '@/components/shared/InfoCard.vue'
 import { useBotsStore } from '@/stores/bots'
 import { botUsesPlane } from '@/utils/botRuns'
+import { botSettingsHref } from '@/utils/botNavigation'
 import {
   botCapabilityLabel,
   botIsArchived,
@@ -117,6 +112,11 @@ const createOpen = ref(false)
 const initialDraftId = computed(() =>
   typeof route.query.draft_id === 'string' ? route.query.draft_id : ''
 )
+const initialSourceMode = computed(() => {
+  const value = String(route.query.source || '')
+  return ['template', 'agent', 'dedicated'].includes(value) ? value : ''
+})
+const initialWorkspaceId = computed(() => String(route.query.workspace_id || ''))
 
 const sortedInstances = computed(() =>
   [...instances.value].sort((left, right) => {
@@ -198,12 +198,14 @@ const capabilityTags = (instance) => {
 }
 const openBot = (instance) => router.push(`/bots/${instance.instance_id}`)
 const openBotSettings = (instance) =>
-  router.push(`/bots/${instance.instance_id}/settings/profile`)
+  router.push(botSettingsHref(instance.instance_id, instance, 'profile'))
 const openBotLifecycle = (instance) =>
   router.push(
-    instance.visibility === 'workspace'
-      ? `/bots/${instance.instance_id}/settings/workspace?manage=1`
-      : `/bots/${instance.instance_id}/settings/lifecycle`
+    botSettingsHref(
+      instance.instance_id,
+      instance,
+      instance.visibility === 'workspace' ? 'workspace' : 'lifecycle'
+    )
   )
 const shareBot = (instance) =>
   router.push({
@@ -214,7 +216,15 @@ const closeCreate = () => {
   createOpen.value = false
   if (route.query.create) {
     router
-      .replace({ query: { ...route.query, create: undefined, draft_id: undefined } })
+      .replace({
+        query: {
+          ...route.query,
+          create: undefined,
+          draft_id: undefined,
+          source: undefined,
+          workspace_id: undefined
+        }
+      })
       .catch(() => undefined)
   }
 }
@@ -253,7 +263,6 @@ watch(
 .bot-list-panel {
   display: flex;
   flex-direction: column;
-  gap: 14px;
 }
 
 .bot-list-header {
@@ -261,6 +270,7 @@ watch(
   align-items: flex-start;
   justify-content: space-between;
   gap: 16px;
+  padding: 16px var(--page-padding) 0;
 }
 
 .bot-list-header h2 {
@@ -276,7 +286,23 @@ watch(
 
 .bot-list-actions {
   display: flex;
+  align-items: center;
   gap: 8px;
+}
+
+.bot-list-recovery {
+  display: inline-flex;
+  min-height: 34px;
+  align-items: center;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  text-decoration: none;
+}
+
+.bot-list-recovery:hover,
+.bot-list-recovery:focus-visible {
+  color: var(--main-color);
+  text-decoration: underline;
 }
 
 .bot-list-actions .btn {
@@ -337,6 +363,7 @@ watch(
     align-items: stretch;
     flex-direction: column;
     gap: 8px;
+    padding-top: 10px;
   }
 
   .bot-list-header > div:first-child p {
@@ -355,14 +382,8 @@ watch(
     white-space: nowrap;
   }
 
-  .bot-list-item {
-    min-height: 56px;
-  }
-
-  .bot-list-name,
-  .bot-list-meta {
-    white-space: normal;
-    overflow-wrap: anywhere;
+  .bot-list-recovery {
+    min-height: @touch-target;
   }
 
   .bot-card-grid {

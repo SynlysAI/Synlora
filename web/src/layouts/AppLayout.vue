@@ -265,6 +265,11 @@ const handleSelectChat = (threadId) => {
   router.push({ name: 'AgentCompWithThreadId', params: { thread_id: threadId } })
 }
 
+const openTaskCenter = () => {
+  navigationOpen.value = false
+  taskerStore.openDrawer()
+}
+
 const handleSearchThreadFound = (thread) => {
   chatThreadsStore.upsertThread(thread)
 }
@@ -491,60 +496,62 @@ provide('settingsModal', {
         </div>
         <div class="drawer-scroll">
           <div class="nav">
-          <RouterLink
-            v-if="primaryNavItem"
-            :to="primaryNavItem.path"
-            class="nav-item"
-            :class="{ active: isNavItemActive(primaryNavItem) }"
-            :active-class="primaryNavItem.action ? '' : 'active'"
-            @click.stop="navigationOpen = false"
-          >
-            <a-tooltip placement="right" :open="desktopSidebarCollapsed ? undefined : false">
-              <template #title>{{ primaryNavItem.name }}</template>
-              <component
-                class="icon"
-                :is="
-                  isNavItemActive(primaryNavItem) ? primaryNavItem.activeIcon : primaryNavItem.icon
-                "
-                size="18"
-              />
-            </a-tooltip>
-            <span class="nav-text">{{ primaryNavItem.name }}</span>
-          </RouterLink>
+            <RouterLink
+              v-if="primaryNavItem"
+              :to="primaryNavItem.path"
+              class="nav-item"
+              :class="{ active: isNavItemActive(primaryNavItem) }"
+              :active-class="primaryNavItem.action ? '' : 'active'"
+              @click.stop="navigationOpen = false"
+            >
+              <a-tooltip placement="right" :open="desktopSidebarCollapsed ? undefined : false">
+                <template #title>{{ primaryNavItem.name }}</template>
+                <component
+                  class="icon"
+                  :is="
+                    isNavItemActive(primaryNavItem)
+                      ? primaryNavItem.activeIcon
+                      : primaryNavItem.icon
+                  "
+                  size="18"
+                />
+              </a-tooltip>
+              <span class="nav-text">{{ primaryNavItem.name }}</span>
+            </RouterLink>
 
-          <button
-            v-if="desktopSidebarCollapsed"
-            type="button"
-            class="nav-item"
-            :class="{ active: conversationSearchOpen }"
-            aria-label="搜索"
-            @click.stop="openConversationSearch"
-          >
-            <a-tooltip placement="right" title="搜索">
-              <Search class="icon" size="18" />
-            </a-tooltip>
-          </button>
+            <button
+              v-if="desktopSidebarCollapsed"
+              type="button"
+              class="nav-item"
+              :class="{ active: conversationSearchOpen }"
+              aria-label="搜索"
+              @click.stop="openConversationSearch"
+            >
+              <a-tooltip placement="right" title="搜索">
+                <Search class="icon" size="18" />
+              </a-tooltip>
+            </button>
 
-          <RouterLink
-            v-for="(item, index) in secondaryNavItems"
-            :key="index"
-            :to="item.path"
-            v-show="!item.hidden"
-            class="nav-item"
-            :class="{ active: isNavItemActive(item) }"
-            :active-class="item.action ? '' : 'active'"
-            @click.stop="navigationOpen = false"
-          >
-            <a-tooltip placement="right" :open="desktopSidebarCollapsed ? undefined : false">
-              <template #title>{{ item.name }}</template>
-              <component
-                class="icon"
-                :is="isNavItemActive(item) ? item.activeIcon : item.icon"
-                size="18"
-              />
-            </a-tooltip>
-            <span class="nav-text">{{ item.name }}</span>
-          </RouterLink>
+            <RouterLink
+              v-for="(item, index) in secondaryNavItems"
+              :key="index"
+              :to="item.path"
+              v-show="!item.hidden"
+              class="nav-item"
+              :class="{ active: isNavItemActive(item) }"
+              :active-class="item.action ? '' : 'active'"
+              @click.stop="navigationOpen = false"
+            >
+              <a-tooltip placement="right" :open="desktopSidebarCollapsed ? undefined : false">
+                <template #title>{{ item.name }}</template>
+                <component
+                  class="icon"
+                  :is="isNavItemActive(item) ? item.activeIcon : item.icon"
+                  size="18"
+                />
+              </a-tooltip>
+              <span class="nav-text">{{ item.name }}</span>
+            </RouterLink>
           </div>
           <BotSidebarSection v-if="!desktopSidebarCollapsed" />
           <div class="fill">
@@ -582,10 +589,7 @@ provide('settingsModal', {
                     :class="{ active: isDrawerOpen }"
                     type="button"
                     aria-label="任务中心"
-                    @click.stop="
-                      navigationOpen = false;
-                      taskerStore.openDrawer();
-                    "
+                    @click.stop="openTaskCenter"
                   >
                     <a-badge
                       :count="activeTaskCount"

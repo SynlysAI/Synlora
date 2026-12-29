@@ -2,7 +2,7 @@
 
 状态：implemented
 类型：feature
-Owner：`web/src/assets/css/responsive.less`、`web/src/composables/useResponsiveLayout.js`
+Owner：web/src/assets/css/responsive.less
 
 ## 问题
 

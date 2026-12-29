@@ -137,6 +137,13 @@
             </button>
           </div>
           <p v-else class="dialog-state">暂无可直接使用的模板。</p>
+          <RouterLink
+            v-if="route.path !== '/market'"
+            to="/market?type=bot"
+            class="template-library-link"
+          >
+            查看常驻 Bot 市场
+          </RouterLink>
         </template>
 
         <template v-else-if="sourceMode === 'agent'">
@@ -651,7 +658,7 @@
 <script setup>
 import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { Modal } from 'ant-design-vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import {
   ArrowLeft,
   ArrowRight,
@@ -683,11 +690,14 @@ const props = defineProps({
   open: { type: Boolean, default: false },
   initialTemplate: { type: Object, default: null },
   initialVisibility: { type: String, default: 'personal' },
-  initialDraftId: { type: String, default: '' }
+  initialDraftId: { type: String, default: '' },
+  initialSourceMode: { type: String, default: '' },
+  initialWorkspaceId: { type: String, default: '' }
 })
 
 const emit = defineEmits(['close', 'created'])
 const router = useRouter()
+const route = useRoute()
 const botsStore = useBotsStore()
 const userStore = useUserStore()
 
@@ -1101,6 +1111,11 @@ const chooseTemplate = (template) => {
   form.notification = cloneBotNotification(template.bot?.notification_defaults || {})
   if ((template.bot?.capabilities?.roles || []).includes('research.weekly_report')) {
     form.approvalMode = 'default'
+  }
+  if (props.initialWorkspaceId) {
+    form.visibility = 'workspace'
+    form.workspaceId = props.initialWorkspaceId
+    void loadWorkspaceMembers()
   }
   openConfigure()
 }
@@ -1546,6 +1561,9 @@ watch(
     } else if (props.initialTemplate) {
       chooseTemplate(props.initialTemplate)
       form.visibility = props.initialVisibility || 'personal'
+    } else if (props.initialSourceMode) {
+      sourceMode.value = props.initialSourceMode
+      stage.value = 'source'
     }
     if (!optionsLoaded.value) loadOptions()
   },
@@ -1574,7 +1592,9 @@ watch(lookAroundBlocked, (blocked) => {
 })
 </script>
 
-<style scoped>
+<style scoped lang="less">
+@import '@/assets/css/responsive.less';
+
 .create-dialog {
   max-height: min(76vh, 820px);
   overflow-y: auto;
@@ -1836,6 +1856,21 @@ watch(lookAroundBlocked, (blocked) => {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
+}
+
+.template-library-link {
+  display: inline-flex;
+  min-height: 32px;
+  align-items: center;
+  justify-self: start;
+  color: var(--main-color);
+  font-size: 11px;
+  text-decoration: none;
+}
+
+.template-library-link:hover,
+.template-library-link:focus-visible {
+  text-decoration: underline;
 }
 
 .source-card {
@@ -2259,7 +2294,11 @@ watch(lookAroundBlocked, (blocked) => {
   }
 }
 
-@media (max-width: 760px) {
+@media @phone-layout {
+  .template-library-link {
+    min-height: @touch-target;
+  }
+
   .method-grid,
   .source-grid,
   .review-grid,

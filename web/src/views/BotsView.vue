@@ -38,10 +38,7 @@
                 class="purpose-pending"
               >
                 职责由名称回填，可能不够准确。
-                <RouterLink
-                  v-if="instance.can_manage"
-                  :to="`/bots/${instance.instance_id}/settings/profile`"
-                >
+                <RouterLink v-if="instance.can_manage" :to="settingsHref">
                   补充职责
                 </RouterLink>
                 <span v-else>由启用者补充，不影响派发。</span>
@@ -63,15 +60,6 @@
           </div>
           <div class="header-actions">
             <button
-              type="button"
-              class="icon-btn"
-              :aria-label="refreshing ? '正在刷新' : '刷新 Bot'"
-              :disabled="refreshing"
-              @click="refresh()"
-            >
-              <RefreshCw :size="15" :class="{ spinning: refreshing }" />
-            </button>
-            <button
               ref="workspaceToggleRef"
               type="button"
               class="btn workspace-toggle"
@@ -83,36 +71,32 @@
               工作区
               <span v-if="needsYouCount" class="header-count">{{ needsYouCount }}</span>
             </button>
-            <RouterLink :to="overviewHref" class="btn overview-back">总览</RouterLink>
             <button
               type="button"
               class="btn mobile-details-toggle"
               :aria-expanded="mobileDetailsOpen"
               @click="mobileDetailsOpen = !mobileDetailsOpen"
             >
-              <ChevronDown
-                :size="14"
-                aria-hidden="true"
-                :class="{ rotated: mobileDetailsOpen }"
-              />
+              <ChevronDown :size="14" aria-hidden="true" :class="{ rotated: mobileDetailsOpen }" />
               职责与约定
             </button>
             <a-dropdown placement="bottomRight">
-              <button type="button" class="icon-btn mobile-more-actions" aria-label="更多操作">
+              <button type="button" class="icon-btn more-actions" aria-label="更多 Bot 操作">
                 <MoreHorizontal :size="18" aria-hidden="true" />
               </button>
               <template #overlay>
                 <a-menu>
-                  <a-menu-item key="overview" @click="router.push(overviewHref)">Bot 总览</a-menu-item>
-                  <a-menu-item key="manage" @click="router.push('/agent-manage?tab=bots')">
-                    返回智能体
+                  <a-menu-item key="refresh" :disabled="refreshing" @click="refresh()">
+                    <RefreshCw :size="14" :class="{ spinning: refreshing }" aria-hidden="true" />
+                    刷新 Bot
                   </a-menu-item>
-                  <a-menu-item key="chat" @click="router.push('/agent')">回主对话</a-menu-item>
+                  <a-menu-item key="settings" @click="router.push(settingsHref)">
+                    <Settings :size="14" aria-hidden="true" />
+                    Bot 设置
+                  </a-menu-item>
                 </a-menu>
               </template>
             </a-dropdown>
-            <RouterLink to="/agent-manage?tab=bots" class="btn btn-ghost">返回智能体</RouterLink>
-            <RouterLink to="/agent" class="btn btn-ghost">回主对话</RouterLink>
           </div>
         </div>
         <BotWorkAgreement v-show="!isPhone || mobileDetailsOpen" :instance="instance" />
@@ -168,6 +152,7 @@
               <p>处理待办、自动任务和运行记录</p>
             </div>
             <button
+              v-if="!isDesktop"
               type="button"
               class="icon-btn inspector-close"
               aria-label="收起工作区"
@@ -232,20 +217,6 @@
               />
             </div>
           </div>
-
-          <footer class="inspector-foot">
-            <RouterLink
-              :to="`/bots/${instance.instance_id}/settings/profile`"
-              class="settings-link"
-            >
-              <Settings :size="15" aria-hidden="true" />
-              <span>
-                <strong>Bot 设置</strong>
-                <small>{{ accessSummary }}</small>
-              </span>
-              <ChevronRight :size="15" aria-hidden="true" />
-            </RouterLink>
-          </footer>
         </aside>
         <button
           v-if="inspectorOpen"
@@ -314,7 +285,6 @@ import {
   BookOpen,
   CalendarClock,
   ChevronDown,
-  ChevronRight,
   ListChecks,
   Loader2,
   MoreHorizontal,
@@ -339,13 +309,9 @@ import { botApi } from '@/apis/bot_api'
 import { useBotsStore } from '@/stores/bots'
 import { useUserStore } from '@/stores/user'
 import { botUsesPlane } from '@/utils/botRuns'
+import { clearOverviewReturn } from '@/utils/botOverview'
+import { botSettingsHref } from '@/utils/botNavigation'
 import {
-  clearOverviewReturn,
-  overviewTabFromQuery,
-  readOverviewReturn
-} from '@/utils/botOverview'
-import {
-  botApprovalLabel,
   botIsArchived,
   botLastActivityLabel,
   botPurpose,
@@ -405,13 +371,6 @@ const inspectorRef = ref(null)
 const workspaceToggleRef = ref(null)
 let loadVersion = 0
 
-const overviewHref = computed(() => {
-  const tab = route.query.tab
-    ? overviewTabFromQuery(route.query.tab)
-    : readOverviewReturn()?.tab || 'needs'
-  return { path: '/bots', query: { tab } }
-})
-
 const panels = computed(() =>
   allPanels.filter(
     (panel) => panel.id !== 'automations' || instance.value?.automation_state !== 'none'
@@ -455,11 +414,7 @@ const activeItemsCount = computed(() => {
     Number(counts.planned || 0)
   )
 })
-const accessSummary = computed(() => {
-  if (!instance.value) return ''
-  const visibility = visibilityLabel(instance.value)
-  return `${visibility} · ${automationLabel(instance.value)} · ${botApprovalLabel(instance.value)}`
-})
+const settingsHref = computed(() => botSettingsHref(instanceId.value, instance.value, 'profile'))
 
 const reloadInstances = () =>
   botsStore
@@ -842,8 +797,7 @@ onUnmounted(() => {
   gap: 6px;
 }
 
-.header-actions .mobile-details-toggle,
-.header-actions .mobile-more-actions {
+.header-actions .mobile-details-toggle {
   display: none;
 }
 
@@ -1063,44 +1017,6 @@ onUnmounted(() => {
   overscroll-behavior: contain;
 }
 
-.inspector-foot {
-  flex: 0 0 auto;
-  padding: 8px 10px 10px;
-  border-top: 1px solid var(--gray-150);
-}
-
-.settings-link {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  padding: 8px 9px;
-  border-radius: 8px;
-  color: var(--color-text);
-  text-decoration: none;
-}
-
-.settings-link:hover {
-  background: var(--gray-100);
-}
-
-.settings-link > span {
-  display: flex;
-  min-width: 0;
-  flex: 1;
-  flex-direction: column;
-}
-
-.settings-link strong {
-  font-size: 12px;
-  font-weight: 500;
-}
-
-.settings-link small {
-  margin-top: 2px;
-  color: var(--color-text-tertiary);
-  font-size: 10px;
-}
-
 .inspector-backdrop {
   display: none;
 }
@@ -1253,14 +1169,6 @@ onUnmounted(() => {
     font-size: 16px;
   }
 
-  .inspector-foot {
-    padding: 6px 8px 8px;
-  }
-
-  .settings-link {
-    min-height: @touch-target;
-  }
-
   .bot-header {
     min-height: 0;
     padding: 8px 12px;
@@ -1285,11 +1193,6 @@ onUnmounted(() => {
     justify-content: flex-start;
   }
 
-  .header-actions .btn-ghost,
-  .header-actions .overview-back {
-    display: none;
-  }
-
   .header-actions .btn {
     min-height: @touch-target;
     padding-right: 12px;
@@ -1304,10 +1207,6 @@ onUnmounted(() => {
   }
 
   .header-actions .mobile-details-toggle {
-    display: inline-flex;
-  }
-
-  .header-actions .mobile-more-actions {
     display: inline-flex;
   }
 
