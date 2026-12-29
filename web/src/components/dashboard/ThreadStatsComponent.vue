@@ -260,7 +260,8 @@
           :data-source="conversationList"
           :loading="tableLoading"
           :pagination="tablePagination"
-          :scroll="{ x: 980 }"
+          :scroll="conversationTableScroll"
+          table-layout="fixed"
           size="middle"
           row-key="thread_id"
           @change="handleTableChange"
@@ -272,7 +273,9 @@
                   <span class="conv-title" :title="record.title">{{
                     record.title || '未命名会话'
                   }}</span>
-                  <a-tag v-if="record.is_pinned" color="orange" size="small">置顶</a-tag>
+                  <a-tag v-if="record.is_pinned" class="pin-tag" color="orange" size="small">
+                    置顶
+                  </a-tag>
                 </div>
                 <div class="id-row">
                   <span class="thread-id-badge" :title="record.thread_id">
@@ -446,16 +449,20 @@ const userColumns = [
 ]
 
 const conversationColumns = [
-  { title: '会话标题 & ID', key: 'title', width: '28%' },
-  { title: '所属智能体', key: 'agent', width: 190 },
-  { title: '用户', key: 'user', width: 180 },
-  { title: '会话状态', key: 'status', width: '90px', align: 'center' },
-  { title: '来源', key: 'origin', width: '90px', align: 'center' },
-  { title: '消息数', key: 'message_count', width: '90px', align: 'center' },
-  { title: 'Token 消耗', key: 'total_tokens', width: '110px', align: 'right' },
-  { title: '更新时间', key: 'updated_at', width: '160px' },
-  { title: '操作', key: 'actions', width: '90px', align: 'center' }
+  { title: '会话标题 & ID', key: 'title', width: 360 },
+  { title: '所属智能体', key: 'agent', width: 170 },
+  { title: '用户', key: 'user', width: 160 },
+  { title: '会话状态', key: 'status', width: 80, align: 'center' },
+  { title: '来源', key: 'origin', width: 80, align: 'center' },
+  { title: '消息数', key: 'message_count', width: 80, align: 'center' },
+  { title: 'Token 消耗', key: 'total_tokens', width: 100, align: 'right' },
+  { title: '更新时间', key: 'updated_at', width: 170 },
+  { title: '操作', key: 'actions', width: 80, align: 'center' }
 ]
+
+const conversationTableScroll = {
+  x: conversationColumns.reduce((width, column) => width + column.width, 0)
+}
 
 // Chart refs & instances
 const trendChartRef = ref(null)
@@ -1038,21 +1045,29 @@ watch(
 
   .conv-title-cell {
     display: flex;
+    min-width: 0;
     flex-direction: column;
     gap: 2px;
 
     .title-row {
       display: flex;
       align-items: center;
+      min-width: 0;
       gap: 6px;
 
       .conv-title {
+        flex: 1;
+        min-width: 0;
         font-size: 13px;
         font-weight: 500;
         color: var(--gray-900);
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
+      }
+
+      .pin-tag {
+        flex-shrink: 0;
       }
     }
 
