@@ -13,7 +13,7 @@ from langchain_core.messages import ToolMessage
 
 from yuxi.agents.backends.paths import runtime_workdir_path, tool_result_filename
 from yuxi.agents.backends.tool_result_eviction import (
-    TOO_LARGE_TOOL_MSG,
+    LARGE_TOOL_RESULT_MESSAGE,
     build_evicted_content,
     build_evicted_tool_message,
     create_content_preview,
@@ -23,9 +23,12 @@ from yuxi.services.skills.projection import refresh_user_skill_projection_async
 
 from .sandbox import ProvisionerSandboxBackend
 
-# Yuxi 在 DeepAgents 内建排除集之上额外豁免知识库文档工具结果，
-# 避免 read_file/offload 循环：该工具自带分页与引用语义。
-_TOOL_RESULT_EVICTION_EXEMPT_TOOLS = frozenset(TOOLS_EXCLUDED_FROM_EVICTION) | {"open_kb_document"}
+# Yuxi 在 DeepAgents 内建排除集之上额外豁免自带分页语义的工具结果，
+# 避免 read_file/offload 循环与 read_tool_result 的递归淘汰。
+_TOOL_RESULT_EVICTION_EXEMPT_TOOLS = frozenset(TOOLS_EXCLUDED_FROM_EVICTION) | {
+    "open_kb_document",
+    "read_tool_result",
+}
 
 # 文件工具 allowlist：显式排除 destructive delete。Yuxi backend 未实现 delete，
 # 且删除语义需要审批与审计设计，开放前不应让模型看到该工具。
@@ -107,13 +110,23 @@ class YuxiFilesystemMiddleware(FilesystemMiddleware):
 
     @staticmethod
     def _build_evicted_message(message: ToolMessage, file_path: str, content: str) -> ToolMessage:
-        """沿用上游的提示文本与首尾预览，保留原消息的身份字段。"""
-        replacement_text = TOO_LARGE_TOOL_MSG.format(
+        """返回首尾预览、续读引用与原始消息身份字段。"""
+        result_ref = file_path.rsplit("/", 1)[-1]
+        replacement_text = LARGE_TOOL_RESULT_MESSAGE.format(
             tool_call_id=message.tool_call_id,
             file_path=file_path,
+            result_ref=result_ref,
             content_sample=create_content_preview(content),
         )
-        return build_evicted_tool_message(message, build_evicted_content(message, replacement_text))
+        evicted = build_evicted_tool_message(message, build_evicted_content(message, replacement_text))
+        return evicted.model_copy(
+            update={
+                "additional_kwargs": {
+                    **dict(evicted.additional_kwargs),
+                    "tool_result_eviction": {"result_ref": result_ref},
+                }
+            }
+        )
 
 
 @dataclass(frozen=True)

@@ -898,7 +898,22 @@ async def test_stream_agent_run_events_compacts_verbose_false(monkeypatch: pytes
                                     "langfuse_user_id": "user-1",
                                     "langgraph_checkpoint_ns": "model:checkpoint",
                                 },
-                            }
+                            },
+                            {
+                                "request_id": "req-1",
+                                "status": "stream_event",
+                                "event": {
+                                    "method": "tools",
+                                    "namespace": ["subagent-1"],
+                                    "seq": 11,
+                                    "timestamp": "2026-05-27T00:00:01+00:00",
+                                    "data": {
+                                        "event": "tool-started",
+                                        "tool_call_id": "call-sub",
+                                        "tool_name": "ls",
+                                    },
+                                },
+                            },
                         ]
                     },
                     "created_at": "2026-05-27T00:00:01+00:00",
@@ -962,6 +977,15 @@ async def test_stream_agent_run_events_compacts_verbose_false(monkeypatch: pytes
     assert message_chunk["stream_event"]["tool_call_id"] == "call-1"
     assert "thread_id" not in message_chunk["stream_event"]
     assert "namespace" not in message_chunk["stream_event"]
+
+    tool_event_chunk = message_data["payload"]["items"][1]
+    assert tool_event_chunk["status"] == "stream_event"
+    assert tool_event_chunk["event"]["namespace"] == ["subagent-1"]
+    assert tool_event_chunk["event"]["data"] == {
+        "event": "tool-started",
+        "tool_call_id": "call-sub",
+        "tool_name": "ls",
+    }
 
     end_data = _sse_data(chunks[3])
     assert end_data["request_id"] == "req-1"

@@ -34,6 +34,7 @@ from yuxi.repositories.agent_repository import (
     published_bot,
     user_can_access_agent,
     user_can_manage_agent,
+    user_can_share_agent,
 )
 from yuxi.repositories.bot_repository import BotRepository, decode_cursor, encode_cursor
 from yuxi.repositories.department_repository import DepartmentRepository
@@ -197,14 +198,18 @@ def _require_request_id(value: Any) -> str:
 
 
 async def resolve_bot(
-    db: AsyncSession, *, bot_slug: str, user: User | None = None
+    db: AsyncSession,
+    *,
+    bot_slug: str,
+    user: User | None = None,
+    for_update: bool = False,
 ) -> tuple[Agent, dict[str, Any], str]:
     """解析目录里发布的 Bot。
 
     Raises:
         BotError: 目录里没有这个 Bot（``bot_not_found``）。
     """
-    agent = await AgentRepository(db).get_by_slug(str(bot_slug))
+    agent = await AgentRepository(db).get_by_slug(str(bot_slug), for_update=for_update)
     if agent is None or agent.is_subagent:
         raise BotError("bot_not_found", "目录里没有这个 Bot")
     if user is not None and not user_can_access_agent(user, agent):
@@ -213,6 +218,30 @@ async def resolve_bot(
     if published is None or state is None:
         raise BotError("bot_not_found", "目录里没有这个 Bot")
     return agent, published, state
+
+
+def approval_mode_is_locked(published: dict[str, Any] | None) -> bool:
+    """判断目录声明是否有不可放宽的审批规则。"""
+    roles = (published or {}).get("capabilities", {}).get("roles", [])
+    return isinstance(roles, list) and "research.weekly_report" in roles
+
+
+def _initial_display(
+    payload: dict[str, Any],
+    *,
+    default_name: str,
+    default_avatar: dict[str, Any] | None,
+) -> tuple[str, dict[str, Any]]:
+    """校验并返回新建实例时可覆盖的名称与头像。"""
+    raw = payload.get("display")
+    if raw is not None and not isinstance(raw, dict):
+        raise BotError("bot_invalid_request", "display 必须是对象")
+    display = raw if isinstance(raw, dict) else {}
+    name = str(display.get("name") or "").strip() if "name" in display else default_name
+    if not name or len(name) > 100:
+        raise BotError("bot_invalid_request", "display.name 不能为空且不超过 100 字")
+    avatar = validate_avatar(display.get("avatar")) if "avatar" in display else deepcopy(default_avatar or {})
+    return name, avatar
 
 
 # ---------------------------------------------------------------------------
@@ -248,11 +277,32 @@ def _merge_notification_overrides(existing: Any, patch: dict[str, Any]) -> dict[
     return merged
 
 
+def effective_approval_mode(instance: BotInstance) -> str:
+    """返回实例实际生效的审批模式；固定规则优先于实例覆盖。"""
+    snapshot = instance.manifest_snapshot or {}
+    if approval_mode_is_locked(snapshot):
+        return "default"
+    configured = str(instance.approval_mode or snapshot.get("approval") or "")
+    return configured if configured in ("default", "always_trust") else "default"
+
+
+def _approval_mode_source(instance: BotInstance) -> str:
+    """说明有效审批模式来自实例、固定定义还是历史保守默认。"""
+    if approval_mode_is_locked(instance.manifest_snapshot or {}):
+        return "definition_lock"
+    if instance.approval_mode:
+        return "instance"
+    if (instance.manifest_snapshot or {}).get("approval"):
+        return "definition"
+    return "legacy_default"
+
+
 def serialize_instance(
     instance: BotInstance,
     *,
     counts: dict[str, int] | None = None,
     can_manage: bool | None = None,
+    can_share: bool | None = None,
     bot: dict[str, Any] | None = None,
     automation_state: str | None = None,
 ) -> dict[str, Any]:
@@ -289,8 +339,16 @@ def serialize_instance(
         payload["archived_at"] = format_utc_datetime(archived_at)
     if instance.approval_mode:
         payload["approval_mode"] = instance.approval_mode
+    locked = approval_mode_is_locked(snapshot)
+    payload["effective_approval_mode"] = effective_approval_mode(instance)
+    payload["approval_mode_source"] = _approval_mode_source(instance)
+    payload["approval_mode_locked"] = locked
+    if locked:
+        payload["approval_mode_lock_reason"] = "weekly_report_write_requires_approval"
     if can_manage is not None:
         payload["can_manage"] = bool(can_manage)
+    if can_share is not None:
+        payload["can_share"] = bool(can_share)
     if bot is not None:
         payload["bot"] = bot
     if automation_state is not None:
@@ -347,6 +405,23 @@ async def bot_metadata_for_instances(
     return metadata
 
 
+async def _shareable_instance_ids(
+    db: AsyncSession,
+    instances: list[BotInstance],
+    *,
+    user: User,
+) -> set[str]:
+    """按来源 Agent 的管理与发布边界筛选可继续分享的实例。"""
+    slugs = sorted({str(item.bot_slug) for item in instances if item.bot_slug})
+    agents = await AgentRepository(db).list_by_slugs(slugs) if slugs else []
+    by_slug = {agent.slug: agent for agent in agents}
+    return {
+        str(instance.id)
+        for instance in instances
+        if (agent := by_slug.get(str(instance.bot_slug))) is not None and user_can_share_agent(user, agent)
+    }
+
+
 async def serialize_instance_detail(
     db: AsyncSession,
     instance: BotInstance,
@@ -357,10 +432,12 @@ async def serialize_instance_detail(
     """序列化单个实例，补齐目录声明与自动化批准状态。"""
     metadata = await bot_metadata_for_instances(db, [instance])
     bot, state = metadata[str(instance.id)]
+    shareable = await _shareable_instance_ids(db, [instance], user=user)
     payload = serialize_instance(
         instance,
         counts=counts,
         can_manage=can_manage_instance(instance, user),
+        can_share=str(instance.id) in shareable,
         bot=bot,
         automation_state=state,
     )
@@ -447,8 +524,36 @@ async def get_definition_revision(db: AsyncSession, *, user: User, bot_slug: str
     }
 
 
-def serialize_item(item: BotItem) -> dict[str, Any]:
-    """序列化为 ``bot-item.v1``；决策只在待你处理时出现。"""
+def _decision_required_actor_uid(item: BotItem) -> str:
+    """读取待决策事项的发起人 UID；旧事项回落到原始 requester。"""
+    decision = item.decision if isinstance(item.decision, dict) else {}
+    required = str(decision.get("required_actor_uid") or "").strip()
+    if required:
+        return required
+    requester = item.requester if isinstance(item.requester, dict) else {}
+    return str(requester.get("uid") or "").strip()
+
+
+def _decision_for_viewer(decision: dict[str, Any], *, can_answer: bool) -> dict[str, Any]:
+    """移除内部发起人字段，并仅向发起人返回可操作决策正文。"""
+    if can_answer:
+        payload = {key: value for key, value in decision.items() if key != "required_actor_uid"}
+        payload["can_answer"] = True
+        return payload
+    payload = {
+        key: decision[key] for key in ("kind", "run_id", "created_at", "expires_at") if decision.get(key) is not None
+    }
+    payload.update({"can_answer": False, "blocked_reason": "not_requester"})
+    return payload
+
+
+def serialize_item(item: BotItem, *, viewer_uid: str | None = None) -> dict[str, Any]:
+    """序列化为 ``bot-item.v1``；决策正文只返回给发起该次运行的用户。"""
+    decision = None
+    if item.status == "NEEDS_YOU" and isinstance(item.decision, dict):
+        required_actor_uid = _decision_required_actor_uid(item)
+        can_answer = bool(viewer_uid and required_actor_uid and str(viewer_uid) == required_actor_uid)
+        decision = _decision_for_viewer(item.decision, can_answer=can_answer)
     payload: dict[str, Any] = {
         "item_id": str(item.id),
         "instance_id": str(item.instance_id),
@@ -462,7 +567,7 @@ def serialize_item(item: BotItem) -> dict[str, Any]:
         "run": (
             {"run_id": item.run_id, "thread_id": item.thread_id, "status": item.run_status} if item.run_id else None
         ),
-        "decision": item.decision if item.status == "NEEDS_YOU" else None,
+        "decision": decision,
         "answer": item.answer,
         "result": item.result,
         "evidence_refs": list(item.evidence_refs or [])[:50],
@@ -480,14 +585,27 @@ def serialize_item(item: BotItem) -> dict[str, Any]:
     return payload
 
 
-def serialize_event(event: Any) -> dict[str, Any]:
-    """序列化为 ``bot-item-event.v1``。"""
+def serialize_event(event: Any, *, can_view_decision: bool = False) -> dict[str, Any]:
+    """序列化为 ``bot-item-event.v1``；默认不返回决策正文。"""
+    event_payload = deepcopy(event.payload or {})
+    if event.type == "item.needs_you":
+        decision = event_payload.get("decision")
+        if isinstance(decision, dict):
+            if can_view_decision:
+                event_payload["decision"] = {
+                    key: value for key, value in decision.items() if key != "required_actor_uid"
+                }
+            else:
+                event_payload["decision"] = _decision_for_viewer(decision, can_answer=can_view_decision)
+    elif event.type == "item.answered" and can_view_decision is False:
+        event_payload = {key: event_payload[key] for key in ("kind", "run_id") if event_payload.get(key) is not None}
+        event_payload["answered"] = True
     return {
         "seq": int(event.seq),
         "item_id": str(event.item_id),
         "instance_id": str(event.instance_id),
         "type": event.type,
-        "payload": event.payload or {},
+        "payload": event_payload,
         "created_at": format_utc_datetime(event.created_at),
     }
 
@@ -664,7 +782,7 @@ async def require_askable(db: AsyncSession, *, user: User, instance: BotInstance
         BotError: 实例失效、尚未绑定、已暂停、当前用户不可问或 Plane 不可达。
     """
     if getattr(instance, "archived_at", None):
-        raise BotError("bot_instance_archived", "该 Bot 已移除，请从模板库重新启用")
+        raise BotError("bot_instance_archived", "该 Bot 已移除，请到智能体管理的“已移除的 Bot”中重新启用")
     if await BotRepository(db).has_blocking_workspace_operation(str(instance.id)):
         raise BotError("bot_not_askable", "该 Bot 正在下架，已禁止新运行")
     if instance.status == "INVALID":
@@ -794,14 +912,16 @@ async def list_visible_instances(
             if str(decoded["id"]) in ids:
                 start = ids.index(str(decoded["id"])) + 1
     page = visible[start : start + min(max(1, limit), MAX_PAGE_SIZE)]
-    counts = await repo.counts_for_instances([str(item.id) for item in page])
+    counts = await repo.counts_for_instances([str(item.id) for item in page], requester_uid=str(user.uid))
     metadata = await bot_metadata_for_instances(db, page)
+    shareable = await _shareable_instance_ids(db, page, user=user)
     next_cursor = encode_cursor({"id": str(page[-1].id)}) if len(visible) > start + len(page) else None
     return [
         serialize_instance(
             item,
             counts=counts.get(str(item.id)),
             can_manage=can_manage_instance(item, user),
+            can_share=str(item.id) in shareable,
             bot=metadata[str(item.id)][0],
             automation_state=metadata[str(item.id)][1],
         )
@@ -1232,7 +1352,12 @@ async def create_instance(
     require_enabled()
     request_id = _require_request_id(payload.get("request_id"))
     bot_slug = _require_text(payload.get("bot_slug"), "bot_slug", 64)
-    agent, published, automation_state = await resolve_bot(db, bot_slug=bot_slug, user=user)
+    agent, published, automation_state = await resolve_bot(
+        db,
+        bot_slug=bot_slug,
+        user=user,
+        for_update=True,
+    )
     await record_definition_revision(
         db, agent=agent, published=published, source="instance_create", user_uid=str(user.uid)
     )
@@ -1245,6 +1370,12 @@ async def create_instance(
     approval_mode = payload.get("approval_mode")
     if approval_mode is not None and str(approval_mode) not in ("default", "always_trust"):
         raise BotError("bot_invalid_request", "approval_mode 只能是 default 或 always_trust")
+    if approval_mode_is_locked(published):
+        if "approval_mode" in payload and approval_mode not in (None, "default"):
+            raise BotError("bot_invalid_request", "正式提交必须审批，不能设为完全允许")
+        approval_mode = "default"
+    elif approval_mode is None:
+        approval_mode = "always_trust"
     concurrency_limit = int(payload.get("concurrency_limit") or DEFAULT_CONCURRENCY_LIMIT)
     daily_limit = int(
         payload.get("daily_unattended_limit")
@@ -1254,6 +1385,12 @@ async def create_instance(
     if concurrency_limit < 1 or daily_limit < 0:
         raise BotError("bot_invalid_request", "并发上限至少为 1，每日无值守上限不能为负")
     notification = _validate_notification(payload.get("notification"))
+    snapshot_avatar = published.get("avatar") or {}
+    display_name, display_avatar = _initial_display(
+        payload,
+        default_name=str(agent.name or bot_slug),
+        default_avatar=snapshot_avatar,
+    )
 
     intent = {
         "bot_slug": bot_slug,
@@ -1261,6 +1398,10 @@ async def create_instance(
         "team": team,
         "plane_workspace": plane_workspace,
         "approval_mode": approval_mode,
+        "display": {
+            "name": display_name,
+            "avatar": display_avatar,
+        },
         "memory_enabled": bool(payload.get("memory_enabled", (published.get("memory") or {}).get("enabled", False))),
         "look_around_enabled": bool(payload.get("look_around_enabled", False)),
         "memory_upkeep_enabled": bool(payload.get("memory_upkeep_enabled", False)),
@@ -1444,8 +1585,8 @@ async def create_instance(
         instance.concurrency_limit = concurrency_limit
         instance.daily_unattended_limit = daily_limit
         instance.notification_config = notification
-        instance.display_name = str(agent.name or bot_slug)
-        instance.display_avatar = snapshot.get("avatar") or {}
+        instance.display_name = display_name
+        instance.display_avatar = display_avatar or snapshot_avatar
         instance.creation_request_id = request_id
         instance.creation_intent_hash = intent_hash
         instance.revision = int(instance.revision) + 1
@@ -1476,8 +1617,8 @@ async def create_instance(
             concurrency_limit=concurrency_limit,
             daily_unattended_limit=daily_limit,
             notification_config=notification,
-            display_name=str(agent.name or bot_slug),
-            display_avatar=snapshot.get("avatar") or {},
+            display_name=display_name,
+            display_avatar=display_avatar or snapshot_avatar,
             revision=1,
             creation_request_id=request_id,
             creation_intent_hash=intent_hash,
@@ -1638,7 +1779,7 @@ async def update_instance(
     if "revision" in payload and int(payload["revision"]) != int(instance.revision):
         raise BotError("bot_revision_conflict", "实例版本已变化，请刷新后重试")
     if getattr(instance, "archived_at", None):
-        raise BotError("bot_instance_archived", "该 Bot 已移除，请从模板库重新启用")
+        raise BotError("bot_instance_archived", "该 Bot 已移除，请到智能体管理的“已移除的 Bot”中重新启用")
 
     old_visibility = instance.visibility
     old_plane_ws = str(instance.plane_workspace_id or "")
@@ -1713,6 +1854,10 @@ async def update_instance(
         value = payload.get("approval_mode")
         if value is not None and str(value) not in ("default", "always_trust"):
             raise BotError("bot_invalid_request", "approval_mode 只能是 default 或 always_trust")
+        if approval_mode_is_locked(instance.manifest_snapshot) and value not in (None, "default"):
+            raise BotError("bot_invalid_request", "正式提交必须审批，不能设为完全允许")
+        if approval_mode_is_locked(instance.manifest_snapshot):
+            value = "default"
         instance.approval_mode = value
     if "display" in payload:
         display = payload.get("display")
@@ -2570,7 +2715,7 @@ async def list_items(
         if len(rows) == min(max(1, limit), MAX_PAGE_SIZE)
         else None
     )
-    return [serialize_item(item) for item in rows], next_cursor
+    return [serialize_item(item, viewer_uid=str(user.uid)) for item in rows], next_cursor
 
 
 def _validate_overview_cursor(cursor: str | None) -> None:
@@ -2608,6 +2753,7 @@ async def list_overview_items(
     rows = await BotRepository(db).list_overview_items(
         instance_ids=[str(item.id) for item in instances],
         status=normalized_status,
+        actor_uid=str(user.uid),
         limit=page_size + 1,
         cursor=cursor,
     )
@@ -2621,7 +2767,7 @@ async def list_overview_items(
         if cursor_anchor is not None
         else None
     )
-    return [serialize_item(item) for item in visible], next_cursor
+    return [serialize_item(item, viewer_uid=str(user.uid)) for item in visible], next_cursor
 
 
 async def list_chat(
@@ -2639,7 +2785,7 @@ async def list_chat(
         limit=min(max(1, limit), MAX_PAGE_SIZE),
     )
     await _project_items(db, rows)
-    return [serialize_item(item) for item in rows]
+    return [serialize_item(item, viewer_uid=str(user.uid)) for item in rows]
 
 
 async def _project_items(db: AsyncSession, items: list[BotItem]) -> None:
@@ -2789,7 +2935,7 @@ async def _start_run_for_item(
             envelope = merge_task_context(envelope, grant)
             prompt = render_run_prompt(envelope, intent=intent)
             _require_topic_patrol_context(instance, envelope)
-        approval_mode = instance.approval_mode or str((instance.manifest_snapshot or {}).get("approval") or "default")
+        approval_mode = effective_approval_mode(instance)
         run, created = await run_service.start_bot_run(
             db,
             instance=instance,
@@ -3027,6 +3173,14 @@ async def answer_item(
         raise BotError("bot_item_not_found", "事项不存在或不可见")
     await require_askable(db, user=user, instance=instance)
     item = await _lock_item_for_action(db, item=item)
+    required_actor_uid = _decision_required_actor_uid(item)
+    if not item.run_id or not required_actor_uid or str(user.uid) != required_actor_uid:
+        raise BotError("bot_decision_forbidden", "只有发起该次运行的用户可以回答这个决策")
+    from yuxi.repositories.agent_run_repository import AgentRunRepository
+
+    run = await AgentRunRepository(db).get_run(str(item.run_id))
+    if run is None or str(run.uid) != required_actor_uid:
+        raise BotError("bot_decision_forbidden", "决策发起人与运行身份不一致，不能继续")
     normalized_payload = dict(payload or {})
     answer_source_key = f"bot-answer:{item.id}:{request_id}"
     previous = await BotRepository(db).get_event_by_source_key(answer_source_key)
@@ -4171,9 +4325,11 @@ async def list_run_events(
     """运行事件（短期事件流；持久事实以事项事件为准）。"""
     from yuxi.services.run_queue_service import list_run_stream_events
 
-    item, _run = await _item_for_run(db, run_id)
+    item, run = await _item_for_run(db, run_id)
     instance = await BotRepository(db).get_instance(str(item.instance_id))
     if instance is None or not await can_view_instance(db, user=user, instance=instance):
+        raise BotError("bot_run_not_found", "运行不存在或不可见")
+    if str(run.uid) != str(user.uid):
         raise BotError("bot_run_not_found", "运行不存在或不可见")
     try:
         envelopes = await list_run_stream_events(str(run_id), after_seq=after_seq or "0-0", limit=200)
@@ -4200,14 +4356,15 @@ async def list_item_events(
     tail: bool = False,
 ) -> list[dict[str, Any]]:
     """读取事项已落库的事件；运行结束后仍可追溯。"""
-    await get_item_for_user(db, user=user, item_id=item_id)
+    item = await get_item_for_user(db, user=user, item_id=item_id)
+    can_view_decision = str(user.uid) == _decision_required_actor_uid(item)
     rows = await BotRepository(db).list_item_events(
         item_id,
         after_seq=max(0, int(after_seq)),
         limit=min(max(1, int(limit)), 500),
         tail=tail,
     )
-    return [serialize_event(event) for event in rows]
+    return [serialize_event(event, can_view_decision=can_view_decision) for event in rows]
 
 
 async def cancel_run(db: AsyncSession, *, user: User, run_id: str, request_id: str) -> dict[str, Any]:

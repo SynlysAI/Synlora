@@ -169,8 +169,7 @@
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { Building2, Globe, Users, UserPlus } from '@lucide/vue'
 import { useUserStore } from '@/stores/user'
-import { authApi } from '@/apis/auth_api'
-import { departmentApi } from '@/apis/department_api'
+import { marketApi } from '@/apis/market_api'
 
 const userStore = useUserStore()
 const departments = ref([])
@@ -194,15 +193,30 @@ const props = defineProps({
   allowedAccessLevels: {
     type: Array,
     default: () => ['global', 'department', 'user']
+  },
+  scopeKeys: {
+    type: Array,
+    default: () => ['read_scope', 'manage_scope']
+  },
+  globalShareTitle: {
+    type: String,
+    default: '全局共享'
+  },
+  globalShareDescription: {
+    type: String,
+    default: '所有用户都可以访问'
   }
 })
 
 const emit = defineEmits(['update:modelValue'])
 
-const scopeOptions = [
+const allScopeOptions = [
   { key: 'read_scope', title: '读取权限' },
   { key: 'manage_scope', title: '共享管理权限（包含读取权限）' }
 ]
+const scopeOptions = computed(() =>
+  allScopeOptions.filter((scope) => props.scopeKeys.includes(scope.key))
+)
 
 const baseShareModeOptions = [
   { value: 'global', title: '全局共享', description: '所有用户都可以访问', icon: Globe },
@@ -232,9 +246,17 @@ const normalizedAllowedAccessLevels = computed(() => {
   return allowed.length ? allowed : ['global']
 })
 const shareModeOptions = computed(() =>
-  baseShareModeOptions.filter((option) =>
-    normalizedAllowedAccessLevels.value.includes(option.value)
-  )
+  baseShareModeOptions
+    .filter((option) => normalizedAllowedAccessLevels.value.includes(option.value))
+    .map((option) =>
+      option.value === 'global'
+        ? {
+            ...option,
+            title: props.globalShareTitle,
+            description: props.globalShareDescription
+          }
+        : option
+    )
 )
 
 const createScope = (scope) => ({
@@ -400,19 +422,16 @@ const toggleSelection = (scopeKey, accessLevel, value, checked) => {
   }
 }
 
-const loadDepartments = async () => {
+const loadShareOptions = async () => {
   try {
-    const result = await departmentApi.getDepartments()
+    const result = await marketApi.listShareOptions()
     departments.value = result.departments || result || []
+    users.value = (result.users || []).map((user) => ({
+      ...user,
+      username: user.name || user.username
+    }))
   } catch (error) {
-    console.error('加载部门列表失败:', error)
-  }
-}
-const loadUsers = async () => {
-  try {
-    users.value = await authApi.getUserAccessOptions()
-  } catch (error) {
-    console.error('加载用户列表失败:', error)
+    console.error('加载分享范围候选项失败:', error)
   }
 }
 
@@ -454,8 +473,7 @@ const hasManageScopeViolation = computed(() =>
 
 onMounted(() => {
   initConfig()
-  loadDepartments()
-  loadUsers()
+  loadShareOptions()
 })
 
 defineExpose({ scopes, validate })
@@ -527,6 +545,7 @@ defineExpose({ scopes, validate })
 
 .card-title {
   flex: 1;
+  min-width: 0;
   color: var(--gray-800);
   font-size: 13px;
   font-weight: 600;
@@ -534,6 +553,7 @@ defineExpose({ scopes, validate })
   height: 20px;
   display: flex;
   align-items: center;
+  white-space: nowrap;
 }
 
 .card-description {

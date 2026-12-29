@@ -1,14 +1,15 @@
 <template>
   <section class="bot-sidebar-section" aria-label="常驻 Bot">
     <header class="bot-sidebar-header">
+      <RouterLink to="/bots" class="bot-sidebar-title">常驻 Bot</RouterLink>
       <button
         type="button"
         class="bot-sidebar-toggle"
+        :aria-label="expanded ? '收起常驻 Bot' : '展开常驻 Bot'"
         :aria-expanded="expanded"
         aria-controls="bot-sidebar-content"
         @click="expanded = !expanded"
       >
-        <span>常驻 Bot</span>
         <ChevronDown
           :size="13"
           class="bot-sidebar-chevron"
@@ -16,25 +17,6 @@
           aria-hidden="true"
         />
       </button>
-      <span class="bot-sidebar-header-actions">
-        <RouterLink
-          to="/agent?prefill=%E5%B8%AE%E6%88%91%E5%88%9B%E5%BB%BA%E4%B8%80%E4%B8%AA%E5%B8%B8%E9%A9%BB%20Bot%EF%BC%9A"
-          class="bot-sidebar-create"
-          aria-label="新建 Bot"
-          title="新建 Bot"
-        >
-          <Plus :size="13" aria-hidden="true" />
-        </RouterLink>
-        <button
-          type="button"
-          class="bot-sidebar-refresh"
-          aria-label="刷新常驻 Bot"
-          :disabled="isLoading"
-          @click="refresh"
-        >
-          <RefreshCw :size="13" :class="{ spinning: isLoading }" />
-        </button>
-      </span>
     </header>
     <CollapseTransition>
       <div v-if="expanded" id="bot-sidebar-content" class="bot-sidebar-content">
@@ -86,7 +68,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useRoute } from 'vue-router'
-import { ChevronDown, Loader2, Plus, RefreshCw } from '@lucide/vue'
+import { ChevronDown, Loader2 } from '@lucide/vue'
 import BotAvatar from '@/components/BotAvatar.vue'
 import CollapseTransition from '@/components/common/CollapseTransition.vue'
 import { useBotsStore } from '@/stores/bots'
@@ -132,7 +114,9 @@ onMounted(() => {
 })
 </script>
 
-<style scoped>
+<style scoped lang="less">
+@import '@/assets/css/responsive.less';
+
 .bot-sidebar-section {
   margin: 4px 8px 8px;
   padding-top: 8px;
@@ -145,26 +129,47 @@ onMounted(() => {
   justify-content: space-between;
   gap: 8px;
   padding: 0 6px 4px;
-  color: var(--color-text-tertiary);
-  font-size: 11px;
-  font-weight: 500;
+  color: var(--gray-600);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.bot-sidebar-title {
+  display: inline-flex;
+  align-items: center;
+  color: inherit;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.bot-sidebar-title:hover,
+.bot-sidebar-title:focus-visible {
+  color: var(--color-text-secondary);
+}
+
+.bot-sidebar-title:focus-visible {
+  border-radius: 4px;
+  outline: 2px solid var(--main-300);
+  outline-offset: 2px;
 }
 
 .bot-sidebar-toggle {
   display: inline-flex;
-  min-height: 24px;
+  width: 24px;
+  height: 24px;
   align-items: center;
-  gap: 4px;
-  padding: 2px 0;
+  justify-content: center;
+  padding: 0;
   border: 0;
+  border-radius: 6px;
   background: transparent;
   color: inherit;
   cursor: pointer;
-  font: inherit;
 }
 
 .bot-sidebar-toggle:hover {
   color: var(--color-text-secondary);
+  background: var(--gray-100);
 }
 
 .bot-sidebar-toggle:focus-visible {
@@ -187,32 +192,6 @@ onMounted(() => {
 
 .bot-sidebar-chevron.collapsed {
   transform: rotate(-90deg);
-}
-
-.bot-sidebar-create,
-.bot-sidebar-refresh {
-  display: inline-flex;
-  width: 24px;
-  height: 24px;
-  align-items: center;
-  justify-content: center;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: inherit;
-  cursor: pointer;
-}
-
-.bot-sidebar-header-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.bot-sidebar-create:hover,
-.bot-sidebar-refresh:hover {
-  background: var(--gray-100);
-  color: var(--color-text-secondary);
 }
 
 .bot-sidebar-state {
@@ -312,6 +291,22 @@ onMounted(() => {
 @media (prefers-reduced-motion: reduce) {
   .bot-sidebar-chevron {
     transition-duration: 0.01ms !important;
+  }
+}
+
+@media @phone-layout {
+  .bot-sidebar-title {
+    min-height: @touch-target;
+  }
+
+  .bot-sidebar-toggle {
+    min-width: @touch-target;
+    min-height: @touch-target;
+    justify-content: center;
+  }
+
+  .bot-sidebar-item {
+    min-height: 52px;
   }
 }
 </style>

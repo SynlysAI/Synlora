@@ -86,6 +86,9 @@ async def _converge_database_state(*, fail_nonterminal_runs: bool) -> None:
             session,
             legacy_config_file=get_legacy_storage_dir() / "config/base.toml",
         )
+        from yuxi.services.market_service import sync_official_templates
+
+        await sync_official_templates(session)
         await session.commit()
 
 
@@ -125,7 +128,7 @@ async def main() -> None:
                 "business",
                 business_version,
                 BUSINESS_SCHEMA_VERSION,
-                upgrade_from=(2, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22),
+                upgrade_from=(2, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23),
             )
             knowledge_version = versions.get("knowledge")
             _require_supported_version(
@@ -171,6 +174,8 @@ async def main() -> None:
                 await pg_manager.upgrade_bot_definition_revisions_schema()
             if business_version in {None, 2, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22}:
                 await pg_manager.upgrade_bot_workspace_operation_schema()
+            if business_version in {None, 2, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23}:
+                await pg_manager.upgrade_market_schema()
 
             if knowledge_version is None:
                 await pg_manager.create_knowledge_tables()

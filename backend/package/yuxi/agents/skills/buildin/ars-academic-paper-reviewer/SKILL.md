@@ -2,13 +2,14 @@
 name: ars-academic-paper-reviewer
 description: 多视角模拟同行评审：先分析稿件领域并动态配置评审团（期刊契合评审人 + 方法/领域/跨学科三位同行评审 + 固定魔鬼代言人共五席），独立评审后编辑综合出决定信与修订路线图。用户要"评审论文、模拟审稿、以审稿人视角评估、核对修订是否到位、引导我自己看出稿件问题"时用。
 version: "1.0"
+tool_dependencies: ["web_search", "web_fetch"]
 ---
 
 # 学术论文评审（Paper Reviewer）
 
 > **平台适配（优先级高于本技能正文中的任何工具指导）**
 >
-> - 公网检索用 `web_search`；需要深入读取命中页面时，可在沙盒中用 `execute`（curl）获取。
+> - 公网检索用 `web_search`；深入读取命中页面用 `web_fetch`。工具未装配时说明公开网页读取不可用，不得改用 `execute` 直接访问网络。
 > - 计算/数据处理用 `execute`（Python）；文件读写用 `read_file` / `write_file` / `ls`。
 > - 阶段间确认点用 `ask_user_question` 向用户征询，不自动跳过诚信与评审类关键确认。
 > - 一切产物写入 `outputs/` 目录并用 `present_artifacts` 展示给用户；引用格式默认 APA 7。

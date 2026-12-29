@@ -72,6 +72,20 @@ const toolFinishedMessage = (chunk) => {
   }
 }
 
+const toolLifecycle = (chunk) => {
+  const streamEvent = chunk?.event
+  if (!streamEvent || streamEvent.method !== 'tools') return null
+  const data = streamEvent.data
+  if (!data || !['tool-started', 'tool-finished'].includes(data.event)) return null
+  const namespace = Array.isArray(streamEvent.namespace) ? streamEvent.namespace.map(String) : []
+  const callId = String(data.tool_call_id || data.tool_name || 'tool')
+  return {
+    event: data.event,
+    id: [...namespace, callId].join('|'),
+    name: data.tool_name || data.tool_call_id || '工具'
+  }
+}
+
 export function useAgentStreamHandler({
   getThreadState,
   processApprovalInStream,
@@ -132,6 +146,7 @@ export function useAgentStreamHandler({
             threadState.onGoingConv.msgChunks[resolvedRequestId] = [initMessage]
           }
           threadState.replyLoadingVisible = true
+          threadState.activeTools = {}
           threadState.contextCompressing = false
         }
         return false
@@ -162,6 +177,15 @@ export function useAgentStreamHandler({
 
       case 'stream_event':
         {
+          const lifecycle = toolLifecycle(chunk)
+          if (lifecycle) {
+            if (!threadState.activeTools) threadState.activeTools = {}
+            if (lifecycle.event === 'tool-started') {
+              threadState.activeTools[lifecycle.id] = lifecycle.name
+            } else {
+              delete threadState.activeTools[lifecycle.id]
+            }
+          }
           // 工具结果需立即落地（不经平滑层），写入 msgChunks 后由 convertToolResultToMessages
           // 按 tool_call_id 关联到对应 AI 消息的 tool_call，驱动其完成态。
           const toolMessage = toolFinishedMessage(chunk)
@@ -184,6 +208,7 @@ export function useAgentStreamHandler({
           threadState.pendingRequestId = null
           threadState.pendingInterrupt = null
           threadState.contextCompressing = false
+          threadState.activeTools = {}
         }
         return true
 
@@ -191,6 +216,7 @@ export function useAgentStreamHandler({
       case 'human_approval_required':
         streamSmoother?.flushThread(threadId)
         threadState.replyLoadingVisible = false
+        threadState.activeTools = {}
         console.log(`${debugPrefix}[approval_required]`, {
           threadId,
           currentAgentId: unref(currentAgentId)
@@ -239,6 +265,7 @@ export function useAgentStreamHandler({
           threadState.pendingRequestId = null
           threadState.pendingInterrupt = null
           threadState.contextCompressing = false
+          threadState.activeTools = {}
           console.log(`${debugPrefix}[finished]`, {
             threadId,
             currentAgentId: unref(currentAgentId),
@@ -268,6 +295,7 @@ export function useAgentStreamHandler({
         if (threadState) {
           threadState.isStreaming = false
           threadState.replyLoadingVisible = false
+          threadState.activeTools = {}
           threadState.pendingRequestId = null
           threadState.contextCompressing = false
           const pendingInterrupt = extractPendingInterrupt(chunk, threadId)

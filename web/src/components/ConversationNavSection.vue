@@ -303,6 +303,8 @@ const confirmDeleteProject = (project) => {
 </script>
 
 <style lang="less" scoped>
+@import '@/assets/css/responsive.less';
+
 .conversation-nav-section {
   display: flex;
   min-height: 0;
@@ -546,6 +548,18 @@ const confirmDeleteProject = (project) => {
 @keyframes project-status-spin {
   to {
     transform: rotate(360deg);
+  }
+}
+
+@media @phone-layout {
+  .history-label,
+  .load-more-btn {
+    min-height: @touch-target;
+  }
+
+  .project-row,
+  .project-toggle {
+    min-height: @touch-target;
   }
 }
 </style>

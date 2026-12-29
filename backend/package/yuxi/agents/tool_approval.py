@@ -2,6 +2,8 @@ from pathlib import PurePosixPath
 from typing import Literal
 
 from langchain.agents.middleware import HumanInTheLoopMiddleware
+from langchain.agents.middleware.types import AgentMiddleware, ToolCallRequest
+from langchain_core.messages import ToolMessage
 
 ToolApprovalMode = Literal["default", "always_trust"]
 
@@ -53,6 +55,55 @@ def create_tool_approval_middleware(
         if getattr(plane_config, "plane_artifact_delivery_enabled", False):
             interrupt_on["present_artifacts"] = {"allowed_decisions": _ALLOWED_DECISIONS}
     return HumanInTheLoopMiddleware(interrupt_on=interrupt_on)
+
+
+def create_weekly_report_tool_approval_middleware():
+    """周报只审批正式写入工具，不拦截任何通用后端工具。"""
+    from yuxi.services.plane_mcp_client import PLANE_WEEKLY_REPORT_EXECUTE_TOOL
+
+    return HumanInTheLoopMiddleware(
+        {
+            PLANE_WEEKLY_REPORT_EXECUTE_TOOL: {
+                "allowed_decisions": _ALLOWED_DECISIONS,
+            }
+        }
+    )
+
+
+class StrictToolAllowlistMiddleware(AgentMiddleware):
+    """在执行入口拒绝封闭运行面之外的工具调用。"""
+
+    def __init__(self, allowed_tool_names: set[str]):
+        self._allowed_tool_names = frozenset(allowed_tool_names)
+
+    def wrap_tool_call(self, request: ToolCallRequest, handler):
+        """同步执行前校验工具名。"""
+        blocked = self._blocked_message(request)
+        return blocked if blocked is not None else handler(request)
+
+    async def awrap_tool_call(self, request: ToolCallRequest, handler):
+        """异步执行前校验工具名。"""
+        blocked = self._blocked_message(request)
+        return blocked if blocked is not None else await handler(request)
+
+    def _blocked_message(self, request: ToolCallRequest) -> ToolMessage | None:
+        """未列入固定工具面时返回稳定错误，不进入工具实现。"""
+        tool_call = request.tool_call or {}
+        name = str(tool_call.get("name") or "unknown")
+        if name in self._allowed_tool_names:
+            return None
+        return ToolMessage(
+            content=f"工具 {name} 不在当前专用 Bot 的允许范围内，本次调用已拒绝。",
+            name=name,
+            tool_call_id=str(tool_call.get("id") or ""),
+            status="error",
+            additional_kwargs={
+                "tool_allowlist": {
+                    "blocked": True,
+                    "reason": "tool_not_allowed",
+                }
+            },
+        )
 
 
 def _project_write_requires_approval(current_project_path: str):

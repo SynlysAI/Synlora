@@ -13,8 +13,8 @@
       <div v-else-if="!items.length" class="chat-empty">
         <BotAvatar :avatar="instance.display?.avatar" :name="botName" :size="48" />
         <div>
-          <h2>还没有交给它的事。</h2>
-          <p>从一件反复出现、能说清结果的小事开始。建议只会填入任务，不会直接派发。</p>
+          <h2>还没有事项</h2>
+          <p>把任务交给它，运行结果会留在这里。</p>
           <div v-if="entryHints.length" class="hint-list">
             <button
               v-for="hint in entryHints"
@@ -26,7 +26,6 @@
               试试：{{ hint }}
             </button>
           </div>
-          <small>完成标准可以稍后再写，但写清会更便于验收。</small>
         </div>
       </div>
 
@@ -438,7 +437,9 @@ defineExpose({
 })
 </script>
 
-<style scoped>
+<style scoped lang="less">
+@import '@/assets/css/responsive.less';
+
 .chat-panel {
   display: flex;
   min-width: 0;
@@ -497,7 +498,6 @@ defineExpose({
 .chat-empty h2 {
   margin: 2px 0 0;
   color: var(--color-text);
-  font-family: var(--font-editorial);
   font-size: 20px;
   font-weight: 500;
   line-height: 1.4;
@@ -919,7 +919,7 @@ defineExpose({
   }
 }
 
-@media (max-width: 720px) {
+@media @phone-layout {
   .chat-thread {
     padding: 20px 16px 28px;
   }
@@ -929,11 +929,63 @@ defineExpose({
   }
 
   .composer {
-    padding: 10px 12px 12px;
+    padding: 8px 10px 10px;
   }
 
   .composer-hint {
     display: none;
+  }
+
+  .composer-box > textarea,
+  .criterion-field textarea {
+    font-size: 16px;
+  }
+
+  .composer-toolbar {
+    min-height: @touch-target;
+  }
+
+  .criterion-toggle {
+    min-height: @touch-target;
+    padding-right: 6px;
+    padding-left: 6px;
+  }
+
+  .send-btn {
+    width: @touch-target;
+    height: @touch-target;
+  }
+}
+
+@media (orientation: landscape) and (max-width: 1023.98px) and (max-height: 500px) {
+  .composer {
+    padding-top: 4px;
+    padding-bottom: 4px;
+  }
+
+  .composer-box {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: end;
+    column-gap: 6px;
+  }
+
+  .composer-label {
+    display: none;
+  }
+
+  .composer-box > textarea {
+    grid-column: 1;
+    min-height: @touch-target;
+    max-height: 72px;
+  }
+
+  .composer-toolbar {
+    grid-column: 2;
+  }
+
+  .criterion-field {
+    grid-column: 1 / -1;
   }
 }
 

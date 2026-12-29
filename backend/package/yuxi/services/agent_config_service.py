@@ -87,3 +87,6 @@ async def initialize_agent_presets(db: AsyncSession) -> None:
     repository = AgentRepository(db)
     for preset in presets:
         await repository.ensure_preset(preset)
+    from yuxi.services.market_service import sync_official_templates
+
+    await sync_official_templates(db)

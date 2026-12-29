@@ -182,9 +182,9 @@ export const botCapabilityLabel = (instance) => {
 /** 当前生效的审批模式；周报正式提交始终需要审批。 */
 export const botApprovalLabel = (instance) => {
   const roles = instance?.bot?.capabilities?.roles || []
-  if (roles.includes('research.weekly_report')) return '正式提交先审批'
+  if (roles.includes('research.weekly_report')) return '关键审批 · 固定'
   const mode = instance?.approval_mode || instance?.bot?.approval || 'default'
-  return mode === 'always_trust' ? '总是允许' : '危险操作先询问'
+  return mode === 'always_trust' ? '完全允许' : '关键审批'
 }
 
 /** 解释谁能向这个实例交代任务。 */
@@ -200,11 +200,43 @@ export const botScopeLabel = (instance) => {
 
 /** 汇总页头展示的工作约定，每项都直接来自真实实例字段。 */
 export const botWorkAgreement = (instance) => [
-  { label: '谁能问', value: botScopeLabel(instance) },
-  { label: '审批', value: botApprovalLabel(instance) },
-  { label: '能力', value: botCapabilityLabel(instance) },
-  { label: '自动化', value: botAutomationLabel(instance?.automation_state) },
-  { label: '记忆', value: instance?.memory_enabled ? '已开启 · 修订需审阅' : '未开启' }
+  {
+    label: '谁能问',
+    value: botScopeLabel(instance),
+    description:
+      instance?.visibility === 'personal'
+        ? '其他人看不到这个 Bot。'
+        : '范围外的人不会出现在候选列表中。'
+  },
+  {
+    label: '审批',
+    value: botApprovalLabel(instance),
+    description: (instance?.bot?.capabilities?.roles || []).includes('research.weekly_report')
+      ? '正式提交始终需要确认。'
+      : (instance?.approval_mode || instance?.bot?.approval) === 'always_trust'
+        ? '写入和删除不会逐次确认。'
+        : '产生影响的写入和删除会先确认。'
+  },
+  {
+    label: '能力',
+    value: botCapabilityLabel(instance),
+    description: '实际可用范围会在执行时按当前权限收窄。'
+  },
+  {
+    label: '自动化',
+    value: botAutomationLabel(instance?.automation_state),
+    description:
+      instance?.automation_state === 'approved'
+        ? '可按已配置的周期运行。'
+        : '当前只接收人工派发。'
+  },
+  {
+    label: '记忆',
+    value: instance?.memory_enabled ? '已开启 · 修订需审阅' : '未开启',
+    description: instance?.memory_enabled
+      ? '整理出的修改需要确认后才会生效。'
+      : '后续运行不会使用历史记忆。'
+  }
 ]
 
 /** 是否已经从用户的常驻 Bot 列表移除并归档。 */
@@ -321,7 +353,9 @@ export const itemSourceLabel = (source) => SOURCE_LABELS[String(source || '')] |
 /** 显示状态的用户语言；失败起跑优先显示“运行未能启动”。 */
 export const itemStatusLabel = (item) => {
   if (item?.start_failed) return '运行未能启动'
-  if (item?.status === 'NEEDS_YOU') return '待你处理'
+  if (item?.status === 'NEEDS_YOU') {
+    return item.decision?.can_answer === false ? '等待发起人处理' : '待你处理'
+  }
   if (item?.status === 'IN_PROGRESS') return '进行中'
   if (item?.status === 'SUGGESTED') return '建议'
   if (item?.status === 'PLANNED') return '排队中'

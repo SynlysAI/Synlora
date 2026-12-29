@@ -17,6 +17,7 @@ class _ModelOperation:
 
     operation_id: str
     monotonic_started_at: float | None
+    first_text_delta_ms: int | None = None
     content_parts: list[str] = field(default_factory=list)
     content_blocks: list[dict[str, Any]] = field(default_factory=list)
 
@@ -54,6 +55,8 @@ class ModelMessageAuditCollector:
             text = self._text_delta(message)
             if text:
                 operation.content_parts.append(text)
+                if operation.first_text_delta_ms is None and operation.monotonic_started_at is not None:
+                    operation.first_text_delta_ms = max(0, round((monotonic() - operation.monotonic_started_at) * 1000))
             return
 
         if event_name == "content-block-finish":
@@ -126,6 +129,16 @@ class ModelMessageAuditCollector:
         usage = message.get("usage") if isinstance(message.get("usage"), dict) else None
         tool_calls = [block for block in operation.content_blocks if block.get("type") == "tool_call"]
 
+        finish_metadata = {
+            "namespace": namespace,
+            "content": operation.content_blocks,
+            "tool_calls": tool_calls,
+            "finished_sequence": self._sequence(stream_event),
+            "finish_metadata": dict(message.get("metadata") or {}),
+        }
+        if operation.first_text_delta_ms is not None:
+            finish_metadata["first_text_delta_ms"] = operation.first_text_delta_ms
+
         async with pg_manager.get_async_session_context() as db:
             await ModelMessageAuditRepository(db).finish(
                 run_id=self.run_id,
@@ -137,13 +150,7 @@ class ModelMessageAuditCollector:
                 finished_at=finished_at,
                 duration_ms=duration_ms,
                 usage=usage,
-                metadata={
-                    "namespace": namespace,
-                    "content": operation.content_blocks,
-                    "tool_calls": tool_calls,
-                    "finished_sequence": self._sequence(stream_event),
-                    "finish_metadata": dict(message.get("metadata") or {}),
-                },
+                metadata=finish_metadata,
             )
         self._operations.pop(key, None)
 

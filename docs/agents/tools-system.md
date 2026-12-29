@@ -33,9 +33,11 @@ def example_tool(text: str) -> str:
 | `ocr_parse_file` | 把工作区中受支持的 PDF、Office 或图片转换为 Markdown |
 | `present_artifacts` | 展示当前用户可见的文件产物 |
 | `install_skill` | 从允许的沙盒路径或 Git 来源安装个人 Skill；子智能体不可用 |
+| `read_tool_result` | 按游标分页读取已保存的大型工具结果，不进入沙盒执行代码 |
 | `web_search` | 使用已配置的豆包或 Tavily 搜索网页 |
+| `web_fetch` | 在公开网页能力启用时读取受控 HTTP(S) 页面正文 |
 
-文件读写和命令执行由 Agent 的 Sandbox backend 提供。`present_artifacts` 推荐展示当前 Project 的 `outputs/` 文件；`large_tool_results` 和会话摘要等内部文件不会作为交付物展示。
+文件读写和命令执行由 Agent 的 Sandbox backend 提供。`present_artifacts` 推荐展示当前 Project 的 `outputs/` 文件；`large_tool_results` 和会话摘要等内部文件不会作为交付物展示。大型工具结果由 `read_tool_result` 续读，模型不应调用 `execute` 或 Python 解析已经落盘的结果。
 
 图片生成能力由内置 `image-gen` Skill 提供，不再作为独立的 Python 工具注册。具体依赖和文件位置由该 Skill 说明。
 
@@ -81,6 +83,14 @@ DOUBAO_SEARCH_API_KEY=<your-doubao-key>
 工具在 API 和 worker 进程加载时注册，修改环境变量后需要 `docker compose up -d --force-recreate api worker`。验证方式：在智能体详情确认工具列表出现「网页搜索」，用一个需要最新信息的问题发起真实对话，并检查工具调用返回的 URL、标题和摘要。没有该工具时检查 `WEB_SEARCH_PROVIDER` 拼写、对应 Key 是否存在以及容器是否已重建。
 
 实现入口：[网页搜索工具](https://github.com/xerrors/Yuxi/blob/main/backend/package/yuxi/agents/toolkits/buildin/tools.py)。
+
+### 受控网页读取
+
+`web_fetch` 与 `web_search` 使用同一公开网页能力开关：配置有效的网页搜索供应商时一并注册，未启用公开网页能力时两个工具都不装配。它只接受无需登录的公网 HTTP(S) 地址，支持 HTML、纯文本、Markdown、XML 和 JSON，不提供自定义请求头、Cookie、POST 请求或凭据。
+
+读取复用知识库 URL 获取的 SSRF 防护：连接层解析一次域名、拒绝非公网地址和云元数据地址，并使用同一 IP 建连；重定向逐跳校验，端口限制为 80/443。HTML 返回标题和提取后的正文，响应超过两兆或正文过长时拒绝或明确截断。登录页面、PDF 正文和需要提交表单的操作不通过该工具完成。
+
+研究类内置 Skills 已改为使用 `web_fetch` 深入读取命中的公开页面，不再指示 Agent 在沙盒中用 `execute` 和 `curl` 访问网络。错误以稳定类别返回，不把原始地址或堆栈交给模型。
 
 ## 工具组装流程
 

@@ -167,7 +167,7 @@ def _validate_trigger(body: dict[str, Any]) -> dict[str, Any]:
 
 async def _serialize_instance(db: AsyncSession, instance, *, user: User) -> dict[str, Any]:
     """补齐计数、目录声明与自动化状态后序列化实例。"""
-    counts = await BotRepository(db).counts_for_instances([str(instance.id)])
+    counts = await BotRepository(db).counts_for_instances([str(instance.id)], requester_uid=str(user.uid))
     return await bot_service.serialize_instance_detail(db, instance, user=user, counts=counts.get(str(instance.id)))
 
 
@@ -562,6 +562,26 @@ async def list_items(
     return {"items": items, "next_cursor": next_cursor}
 
 
+@bot_compat.get("/bots/{instance_id}/chat")
+async def list_chat(
+    instance_id: str,
+    limit: int = Query(50, ge=1, le=100),
+    user: User | None = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """当前用户与实例的私密主对话。"""
+    bot_service.require_enabled()
+    _require_user(user)
+    return {
+        "items": await bot_service.list_chat(
+            db,
+            user=user,
+            instance_id=instance_id,
+            limit=limit,
+        )
+    }
+
+
 @bot_compat.post("/bots/{instance_id}/dispatch", status_code=201)
 async def dispatch(
     instance_id: str,
@@ -581,7 +601,7 @@ async def dispatch(
         params=payload.get("params"),
         done_means=payload.get("done_means"),
     )
-    return bot_service.serialize_item(item)
+    return bot_service.serialize_item(item, viewer_uid=str(user.uid))
 
 
 @bot_compat.get("/bots/{instance_id}/automations")
@@ -669,7 +689,7 @@ async def run_automation_now(
         automation=automation,
         request_id=str(payload.get("request_id") or ""),
     )
-    return bot_service.serialize_item(item)
+    return bot_service.serialize_item(item, viewer_uid=str(user.uid))
 
 
 @bot_compat.get("/bots/{instance_id}/memory")
@@ -784,7 +804,7 @@ async def list_item_events(
         limit=limit,
     )
     return {
-        "events": [bot_service.serialize_event(event) for event in events],
+        "events": [bot_service.serialize_event(event, can_view_decision=True) for event in events],
         "next_after_seq": int(events[-1].seq) if events else int(after_seq),
     }
 
@@ -800,7 +820,7 @@ async def get_item(
     _require_user(user)
     item = await bot_service.get_item_for_user(db, user=user, item_id=item_id)
     await bot_service.project_item(db, item=item)
-    return bot_service.serialize_item(item)
+    return bot_service.serialize_item(item, viewer_uid=str(user.uid))
 
 
 @bot_compat.get("/bot-items/{item_id}/events")
@@ -843,7 +863,7 @@ async def answer_item(
         request_id=str(payload.get("request_id") or ""),
         payload=payload.get("payload") if isinstance(payload.get("payload"), dict) else {},
     )
-    return bot_service.serialize_item(item)
+    return bot_service.serialize_item(item, viewer_uid=str(user.uid))
 
 
 @bot_compat.post("/bot-items/{item_id}/close")
@@ -864,7 +884,7 @@ async def close_item(
         reason=str(payload.get("reason") or "cancelled"),
         close_note=payload.get("close_note"),
     )
-    return bot_service.serialize_item(item)
+    return bot_service.serialize_item(item, viewer_uid=str(user.uid))
 
 
 @bot_compat.post("/bot-items/{item_id}/accept")
@@ -884,7 +904,7 @@ async def accept_item(
         item=item,
         request_id=str(payload.get("request_id") or ""),
     )
-    return bot_service.serialize_item(item)
+    return bot_service.serialize_item(item, viewer_uid=str(user.uid))
 
 
 @bot_compat.post("/bot-items/{item_id}/rerun")
@@ -904,7 +924,7 @@ async def rerun_item(
         request_id=str(payload.get("request_id") or ""),
         intent=payload.get("intent"),
     )
-    return bot_service.serialize_item(new_item)
+    return bot_service.serialize_item(new_item, viewer_uid=str(user.uid))
 
 
 # ---------------------------------------------------------------------------

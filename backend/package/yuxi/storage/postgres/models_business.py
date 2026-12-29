@@ -398,6 +398,56 @@ class Skill(Base):
         }
 
 
+class MarketListing(Base):
+    """工作区内可发现的作品条目；执行定义属于不可变修订。"""
+
+    __tablename__ = "market_listings"
+    __table_args__ = (
+        UniqueConstraint("source_slug", "asset_type", name="uq_market_listing_source_type"),
+        Index("ix_market_listings_status_updated", "status", "updated_at"),
+        Index("ix_market_listings_author_status", "author_uid", "status"),
+    )
+
+    id = Column(String(64), primary_key=True, comment="作品 UUID")
+    asset_type = Column(String(16), nullable=False)
+    source_slug = Column(String(80), nullable=False)
+    title = Column(String(120), nullable=False)
+    description = Column(Text, nullable=False)
+    example_prompt = Column(Text, nullable=False, default="")
+    author_uid = Column(String(64), nullable=True, index=True)
+    author_name = Column(String(128), nullable=False)
+    read_scope = Column(JSON_VALUE, nullable=False, default=dict)
+    status = Column(String(16), nullable=False, default="active", index=True)
+    current_version = Column(Integer, nullable=False, default=1)
+    official = Column(Boolean, nullable=False, default=False)
+    created_at = Column(DateTime, nullable=False, default=utc_now_naive)
+    updated_at = Column(DateTime, nullable=False, default=utc_now_naive, onupdate=utc_now_naive)
+
+
+class MarketRevision(Base):
+    """市场作品的一份不可变执行快照。"""
+
+    __tablename__ = "market_revisions"
+    __table_args__ = (
+        UniqueConstraint("listing_id", "version", name="uq_market_revision_version"),
+        Index("ix_market_revisions_listing_version", "listing_id", "version"),
+    )
+
+    id = Column(String(64), primary_key=True, comment="修订 UUID")
+    listing_id = Column(
+        String(64),
+        ForeignKey("market_listings.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    version = Column(Integer, nullable=False)
+    snapshot_hash = Column(String(64), nullable=False)
+    snapshot = Column(JSON_VALUE, nullable=False, default=dict)
+    summary = Column(JSON_VALUE, nullable=False, default=dict)
+    published_by = Column(String(64), nullable=True)
+    published_at = Column(DateTime, nullable=False, default=utc_now_naive)
+
+
 class Conversation(Base):
     """Conversation table - 对话表"""
 

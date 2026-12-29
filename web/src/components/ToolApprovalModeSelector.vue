@@ -51,12 +51,12 @@ const emit = defineEmits(['update:modelValue'])
 const options = [
   {
     value: 'default',
-    label: '请求审批',
+    label: '关键审批',
     icon: Hand
   },
   {
     value: 'always_trust',
-    label: '完全信任',
+    label: '完全允许',
     icon: ShieldAlert
   }
 ]

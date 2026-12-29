@@ -342,7 +342,38 @@ def test_filesystem_middleware_evicts_large_non_read_file_tool_result() -> None:
     assert isinstance(result, ToolMessage)
     assert len(result.content) < len(content)
     assert f"{VIRTUAL_PATH_LARGE_TOOL_RESULTS}/query_kb--call-kb.txt" in result.content
+    assert 'read_tool_result(result_ref="query_kb--call-kb.txt")' in result.content
+    assert "Do not use execute" in result.content
+    assert result.additional_kwargs["tool_result_eviction"] == {"result_ref": "query_kb--call-kb.txt"}
     assert result.tool_call_id == "call-kb"
+
+
+def test_filesystem_middleware_does_not_evict_read_tool_result_pages() -> None:
+    """read_tool_result 自带分页，返回页面不能再被淘汰成新的结果文件。"""
+
+    class _Backend:
+        def __init__(self):
+            self.writes: list[tuple[str, str]] = []
+
+        def write(self, path: str, content: str):
+            self.writes.append((path, content))
+            return SimpleNamespace(error=None, path=path)
+
+    backend = _Backend()
+    middleware = create_agent_filesystem_middleware(
+        1,
+        backend=CompositeBackend(default=backend, routes={}, artifacts_root=f"{WORKDIR_PATH}/outputs"),
+    )
+    request = SimpleNamespace(tool_call={"name": "read_tool_result"}, runtime=SimpleNamespace())
+    content = "1: " + ("x" * 5000)
+
+    result = middleware.wrap_tool_call(
+        request,
+        lambda _: ToolMessage(content=content, name="read_tool_result", tool_call_id="call-read"),
+    )
+
+    assert backend.writes == []
+    assert result.content == content
 
 
 @pytest.mark.parametrize(

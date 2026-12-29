@@ -233,6 +233,101 @@ test('只有单个完整工具事件且无正文时仍显示工具，旧 loading
   assert.equal(getConversationDisplayItems({ messages: [message] })[0].toolCalls[0].name, 'ls')
 })
 
+test('真实工具生命周期驱动 activeTools，并在结束态清空', () => {
+  const threadState = {
+    activeTools: {},
+    isStreaming: true,
+    replyLoadingVisible: true,
+    onGoingConv: { msgChunks: {} }
+  }
+  const { handleStreamChunk } = useAgentStreamHandler({
+    getThreadState: () => threadState,
+    processApprovalInStream: () => false,
+    currentAgentId: { value: 'agent-1' },
+    supportsFiles: { value: false }
+  })
+
+  handleStreamChunk(
+    {
+      status: 'stream_event',
+      event: {
+        method: 'tools',
+        data: { event: 'tool-started', tool_call_id: 'call-1', tool_name: 'read_tool_result' }
+      }
+    },
+    'thread-tools'
+  )
+  assert.deepEqual(threadState.activeTools, { 'call-1': 'read_tool_result' })
+
+  handleStreamChunk(
+    {
+      status: 'stream_event',
+      event: {
+        method: 'tools',
+        data: { event: 'tool-finished', tool_call_id: 'call-1', tool_name: 'read_tool_result' }
+      }
+    },
+    'thread-tools'
+  )
+  assert.deepEqual(threadState.activeTools, {})
+
+  threadState.activeTools = { 'call-2': 'web_fetch' }
+  handleStreamChunk({ status: 'finished' }, 'thread-tools')
+  assert.deepEqual(threadState.activeTools, {})
+})
+
+test('不同命名空间的同名工具调用在 activeTools 中互不覆盖', () => {
+  const threadState = {
+    activeTools: {},
+    isStreaming: true,
+    replyLoadingVisible: true,
+    onGoingConv: { msgChunks: {} }
+  }
+  const { handleStreamChunk } = useAgentStreamHandler({
+    getThreadState: () => threadState,
+    processApprovalInStream: () => false,
+    currentAgentId: { value: 'agent-1' },
+    supportsFiles: { value: false }
+  })
+
+  handleStreamChunk(
+    {
+      status: 'stream_event',
+      event: {
+        method: 'tools',
+        namespace: [],
+        data: { event: 'tool-started', tool_call_id: 'call-1', tool_name: 'parent_tool' }
+      }
+    },
+    'thread-tools'
+  )
+  handleStreamChunk(
+    {
+      status: 'stream_event',
+      event: {
+        method: 'tools',
+        namespace: ['subagent-1'],
+        data: { event: 'tool-started', tool_call_id: 'call-1', tool_name: 'child_tool' }
+      }
+    },
+    'thread-tools'
+  )
+  assert.deepEqual(Object.values(threadState.activeTools).sort(), ['child_tool', 'parent_tool'])
+
+  handleStreamChunk(
+    {
+      status: 'stream_event',
+      event: {
+        method: 'tools',
+        namespace: ['subagent-1'],
+        data: { event: 'tool-finished', tool_call_id: 'call-1', tool_name: 'child_tool' }
+      }
+    },
+    'thread-tools'
+  )
+  assert.deepEqual(Object.values(threadState.activeTools), ['parent_tool'])
+})
+
 test('重复工具 ID 的结果不能跨 Run 绑定', () => {
   const [message] = MessageProcessor.convertToolResultToMessages([
     { type: 'ai', run_id: 'new-run', tool_calls: [{ id: 'same-call', name: 'ls', args: {} }] },

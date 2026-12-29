@@ -56,6 +56,8 @@ function emitChange(item) {
 </script>
 
 <style scoped lang="less">
+@import '@/assets/css/responsive.less';
+
 .page-header {
   display: flex;
   align-items: center;
@@ -137,50 +139,70 @@ function emitChange(item) {
   flex-shrink: 0;
 }
 
-@media (max-width: 767.98px), (orientation: landscape) and (max-width: 1023.98px) and (max-height: 500px) {
-  .page-header,
-  .page-header-left,
-  .page-header-right,
-  .page-header-tabs {
-    flex-wrap: wrap;
-    gap: 4px 8px;
-  }
-
+@media @phone-layout {
   .page-header {
+    display: grid;
+    grid-template-areas:
+      'title info'
+      'tabs tabs';
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 2px 8px;
     position: relative;
     z-index: 1;
     height: auto;
     min-height: 44px;
-    padding-top: 4px;
+    padding-top: 6px;
     padding-bottom: 4px;
   }
 
   .page-header-left {
-    flex: 1 1 auto;
+    display: contents;
   }
 
   .page-header-title {
+    grid-area: title;
     white-space: normal;
     overflow-wrap: anywhere;
   }
 
   .page-header-right {
+    grid-area: info;
     min-width: 0;
-    flex-shrink: 1;
+    max-width: 62vw;
+    flex-wrap: wrap;
+    justify-content: flex-end;
   }
 
   .page-header-tabs {
+    grid-area: tabs;
+    display: flex;
+    width: 100%;
     height: auto;
     max-width: 100%;
+    box-sizing: border-box;
     padding-left: 0;
     margin-left: 0;
     border-left: 0;
-    flex-shrink: 1;
+    gap: 4px;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
   }
 
-  .tab-item,
+  .page-header-tabs::-webkit-scrollbar {
+    display: none;
+  }
+
+  .tab-item {
+    flex: 0 0 auto;
+    min-height: @touch-target;
+    padding-right: 12px;
+    padding-left: 12px;
+  }
+
   .page-header-right :deep(.ant-btn) {
-    min-height: 44px;
+    min-height: @touch-target;
   }
 }
 

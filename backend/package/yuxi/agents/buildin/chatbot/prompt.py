@@ -89,6 +89,13 @@ def build_prompt_with_context(context):
         if plane_runtime:
             sections.append(render_plane_runtime_prompt(plane_runtime, delivery_rules=False))
         return "\n\n".join(section for section in sections if section)
+    if bot_runtime and isinstance((plane_runtime or {}).get("weekly_report"), dict):
+        sections = [
+            current_date,
+            (context.system_prompt or "").strip(),
+            render_plane_runtime_prompt(plane_runtime, delivery_rules=False),
+        ]
+        return "\n\n".join(section for section in sections if section)
     workdir_path = str(getattr(context, "workdir_path", "") or "").rstrip("/")
     if not workdir_path:
         raise ValueError("Agent context 缺少当前 Workdir 路径")

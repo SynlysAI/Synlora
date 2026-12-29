@@ -11,7 +11,9 @@
       </div>
       <div class="header-actions">
         <RouterLink to="/bots" class="btn">返回可问列表</RouterLink>
-        <RouterLink to="/bot-templates" class="btn btn-primary">从模板上架</RouterLink>
+        <RouterLink v-if="createHref" :to="createHref" class="btn btn-primary">
+          从模板创建
+        </RouterLink>
       </div>
     </header>
 
@@ -62,8 +64,10 @@
       </div>
       <div v-else-if="!bots.length" class="empty" role="status">
         <h2>这个工作区还没有 Bot</h2>
-        <p>可以从模板库创建独立工作区实例；个人或团队实例不会被改写。</p>
-        <RouterLink to="/bot-templates" class="btn btn-primary">从模板上架</RouterLink>
+        <p>可以从模板创建独立工作区实例；个人或团队实例不会被改写。</p>
+        <RouterLink v-if="createHref" :to="createHref" class="btn btn-primary">
+          从模板创建
+        </RouterLink>
       </div>
       <div v-else class="bot-list">
         <article v-for="bot in bots" :key="bot.instance_id" class="bot-card">
@@ -110,6 +114,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { Loader2, RefreshCw } from '@lucide/vue'
 import BotAvatar from '@/components/BotAvatar.vue'
 import { botApi } from '@/apis/bot_api'
+import { workspaceBotCreateHref } from '@/utils/botNavigation'
 
 const route = useRoute()
 const router = useRouter()
@@ -121,6 +126,7 @@ const view = ref(null)
 const viewLoading = ref(false)
 const viewError = ref('')
 const selectedWorkspaceId = ref('')
+const createHref = computed(() => workspaceBotCreateHref(selectedWorkspaceId.value))
 
 const bots = computed(() => {
   const list = view.value?.bots || []
@@ -233,7 +239,9 @@ onMounted(() => {
 })
 </script>
 
-<style scoped>
+<style scoped lang="less">
+@import '@/assets/css/responsive.less';
+
 .workspace-management {
   display: flex;
   flex-direction: column;
@@ -484,9 +492,14 @@ onMounted(() => {
   text-decoration: underline;
 }
 
-@media (max-width: 720px) {
+@media @phone-layout {
   .management-header {
     flex-direction: column;
+  }
+
+  .header-actions .btn,
+  .empty .btn {
+    min-height: @touch-target;
   }
 
   .toolbar {

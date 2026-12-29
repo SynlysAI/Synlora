@@ -71,25 +71,26 @@ Authorization: Bearer yxkey_<your-secret>
 
 ## 智能体市场接口
 
-市场接口与 Agent 管理 API 用同一套认证，权限按登录用户：
+工作区市场与 Agent 管理 API 使用同一套认证，按当前用户能发现的分享范围授权。旧 `/api/agent/market*` 与 `/api/agent/{slug}/install` 已固定返回 `410 agent_market_retired`：
 
-| 方法   | 路径                                   | 权限                        | 说明                                     |
-| ------ | -------------------------------------- | --------------------------- | ---------------------------------------- |
-| `GET`  | `/api/agent/market`                    | 任何登录用户                | 已上架的智能体，`?category=` `?q=` 可选  |
-| `GET`  | `/api/agent/market/pending`            | 管理员                      | 待审核列表                               |
-| `POST` | `/api/agent/{slug}/market/submit`      | 创建者                      | 申请上架                                 |
-| `POST` | `/api/agent/{slug}/market/approve`     | 管理员                      | 通过并设为全局                           |
-| `POST` | `/api/agent/{slug}/market/reject`      | 管理员                      | 退回，body `{"reason": "..."}` 必填      |
-| `POST` | `/api/agent/{slug}/install`            | 任何登录用户（目标须已上架）| 复制一份到我名下                         |
+| 方法   | 路径                                        | 权限                     | 说明                                   |
+| ------ | ------------------------------------------- | ------------------------ | -------------------------------------- |
+| `GET`  | `/api/market/listings`                      | 任何登录用户             | 可发现作品；`?asset_type=` `?q=` 可选  |
+| `GET`  | `/api/market/listings/{id}`                 | 范围内用户或作者         | 作品详情，不返回提示词与配置正文       |
+| `POST` | `/api/market/listings`                      | 来源作品管理者           | 分享作品或明确更新元数据/定义版本      |
+| `POST` | `/api/market/listings/{id}/unpublish`       | 作者                     | 停止新发现与新使用                     |
+| `POST` | `/api/market/listings/{id}/use`             | 范围内的登录用户         | 创建独立智能体副本或空 Bot 实例        |
 
 ```bash
-curl --fail "$BASE_URL/api/agent/market" \
+curl --fail "$BASE_URL/api/market/listings?asset_type=bot" \
   -H "Authorization: Bearer $API_KEY"
 
-curl --fail -X POST "$BASE_URL/api/agent/my-helper/market/submit" \
-  -H "Authorization: Bearer $API_KEY"
+curl --fail -X POST "$BASE_URL/api/market/listings" \
+  -H "Authorization: Bearer $API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"source_slug":"my-helper","asset_type":"agent","title":"论证提纲助手","description":"把研究记录整理成论证提纲。","read_scope":{"access_level":"user","user_uids":["colleague"]}}'
 
-curl --fail -X POST "$BASE_URL/api/agent/published-helper/install" \
+curl --fail -X POST "$BASE_URL/api/market/listings/$LISTING_ID/use" \
   -H "Authorization: Bearer $API_KEY"
 ```
 

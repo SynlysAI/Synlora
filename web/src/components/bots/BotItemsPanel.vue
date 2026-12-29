@@ -11,8 +11,8 @@
       正在读取事项…
     </div>
     <div v-else-if="!items.length" class="empty empty--compact">
-      <h2>还没有事项。</h2>
-      <p>回到主对话交代第一件事；运行和结果会留在这里。</p>
+      <h2>还没有事项</h2>
+      <p>交给它一件事，运行记录会出现在这里。</p>
     </div>
     <div v-else class="groups">
       <section v-for="group in visibleGroups" :key="group.status" class="group">
@@ -29,7 +29,7 @@
           <span>{{ group.items.length }}</span>
         </button>
         <h2 v-else class="group-title">
-          {{ group.label }}
+          {{ groupLabel(group) }}
           <span>{{ group.items.length }}</span>
         </h2>
 
@@ -219,6 +219,14 @@ const visibleGroups = computed(() =>
     items: items.value.filter((item) => item.status === group.status)
   })).filter((group) => group.items.length)
 )
+
+const groupLabel = (group) => {
+  if (group.status !== 'NEEDS_YOU') return group.label
+  const blocked = group.items.some((item) => item.decision?.can_answer === false)
+  const actionable = group.items.some((item) => item.decision?.can_answer !== false)
+  if (blocked && !actionable) return '等待发起人处理'
+  return blocked ? '待处理' : group.label
+}
 
 const refreshExpanded = async () => {
   const itemId = expandedItemId.value
@@ -472,7 +480,6 @@ defineExpose({ reload: () => loadItems({ quiet: true }) })
 .empty h2 {
   margin: 2px 0 0;
   color: var(--color-text);
-  font-family: var(--font-editorial);
   font-size: 20px;
   font-weight: 500;
   line-height: 1.4;

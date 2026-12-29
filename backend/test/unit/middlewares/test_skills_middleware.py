@@ -246,18 +246,24 @@ async def test_resolve_skill_gated_tools_registers_kb_tools():
     assert _KB_TOOL_NAMES <= {tool.name for tool in runtime_tools}
 
 
-def test_present_artifacts_is_never_gated():
-    """交付入口不能被 Skill 门控隐藏，否则模型会认为工具不存在。"""
+def test_delivery_and_result_reader_are_never_gated():
+    """交付与大结果续读不能被 Skill 门控隐藏，否则模型会回退到命令解析。"""
     context = SimpleNamespace(
         tools=None,
         mcps=None,
         _skill_runtime_snapshot={
             "effective_skills": ["academic-research"],
-            "runtime_skills": {"academic-research": _runtime_skill("academic-research", tools=["present_artifacts"])},
+            "runtime_skills": {
+                "academic-research": _runtime_skill(
+                    "academic-research",
+                    tools=["present_artifacts", "read_tool_result"],
+                )
+            },
         },
     )
     gated = SkillsMiddleware()._resolve_gated_tool_names(context)
     assert "present_artifacts" not in gated
+    assert "read_tool_result" not in gated
 
 
 @pytest.mark.asyncio

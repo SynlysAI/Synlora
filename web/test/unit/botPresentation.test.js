@@ -16,6 +16,7 @@ import {
   buildTechnicalDetails,
   formatBotTimestamp,
   itemMetaLabel,
+  itemStatusLabel,
   sortBotInstances
 } from '../../src/utils/botPresentation.js'
 
@@ -42,16 +43,32 @@ const instance = {
   }
 }
 
+test('非发起人的待决策事项不显示为待我处理', () => {
+  assert.equal(
+    itemStatusLabel({ status: 'NEEDS_YOU', decision: { can_answer: false } }),
+    '等待发起人处理'
+  )
+  assert.equal(
+    itemStatusLabel({ status: 'NEEDS_YOU', decision: { can_answer: true } }),
+    '待你处理'
+  )
+})
+
 test('工作约定只呈现真实字段，周报审批保持锁定', () => {
-  assert.equal(botApprovalLabel(instance), '正式提交先审批')
+  assert.equal(botApprovalLabel(instance), '关键审批 · 固定')
   const agreement = Object.fromEntries(
     botWorkAgreement(instance).map((item) => [item.label, item.value])
   )
   assert.equal(agreement['谁能问'], '指定 2 位成员')
-  assert.equal(agreement['审批'], '正式提交先审批')
+  assert.equal(agreement['审批'], '关键审批 · 固定')
   assert.equal(agreement['能力'], '科研只读')
   assert.equal(agreement['自动化'], '自动化待批准')
   assert.equal(agreement['记忆'], '已开启 · 修订需审阅')
+})
+
+test('审批名称统一为关键审批与完全允许', () => {
+  assert.equal(botApprovalLabel({ approval_mode: 'default' }), '关键审批')
+  assert.equal(botApprovalLabel({ approval_mode: 'always_trust' }), '完全允许')
 })
 
 test('入口建议按当前页面优先、通用建议其次，最后回退首条', () => {

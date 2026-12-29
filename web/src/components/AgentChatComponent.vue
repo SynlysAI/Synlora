@@ -167,6 +167,9 @@
                 <span v-if="replyElapsedLabel" class="generating-elapsed">{{
                   replyElapsedLabel
                 }}</span>
+                <span v-if="showBackgroundContinueHint" class="generating-hint">
+                  可离开页面，任务会在后台继续
+                </span>
               </div>
             </div>
           </div>
@@ -2672,10 +2675,23 @@ const isReplyLoading = computed(() => {
   const threadState = currentThreadState.value
   return Boolean(threadState?.replyLoadingVisible) && currentQueueSnapshot.value.status !== 'paused'
 })
+const activeToolNames = computed(() => {
+  const activeTools = currentThreadState.value?.activeTools || {}
+  return Object.values(activeTools)
+    .map((name) => String(name || '').trim())
+    .filter(Boolean)
+})
 const replyLoadingText = computed(() => {
   const threadState = currentThreadState.value
   if (threadState?.contextCompressing) return '正在压缩上下文...'
   if (hasQueuedRequests.value) return `排队中（${queuedRequestCount.value} 条）...`
+  if (activeToolNames.value.length) {
+    const firstTool = activeToolNames.value[0]
+    const extraCount = activeToolNames.value.length - 1
+    return extraCount > 0
+      ? `正在调用工具：${firstTool} 等 ${extraCount + 1} 项...`
+      : `正在调用工具：${firstTool}...`
+  }
   return '正在生成回复...'
 })
 const replyElapsedSeconds = ref(0)
@@ -2688,6 +2704,9 @@ const replyElapsedLabel = computed(() => {
   const minutes = Math.floor(seconds / 60)
   return `${minutes}分${seconds % 60}s`
 })
+const showBackgroundContinueHint = computed(
+  () => isReplyLoading.value && replyElapsedSeconds.value >= 10
+)
 const updateReplyElapsedSeconds = () => {
   if (!replyStartedAt) return
   replyElapsedSeconds.value = Math.floor((Date.now() - replyStartedAt) / 1000)
@@ -5028,6 +5047,7 @@ watch(currentChatId, (threadId, oldThreadId) => {
 .generating-indicator {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
 
   // 轻微呼吸的文本，替代原先的高亮闪动
@@ -5045,6 +5065,12 @@ watch(currentChatId, (threadId, oldThreadId) => {
     font-variant-numeric: tabular-nums;
     line-height: 1.5;
     white-space: nowrap;
+  }
+
+  .generating-hint {
+    color: var(--gray-400);
+    font-size: 12px;
+    line-height: 1.5;
   }
 }
 

@@ -81,5 +81,6 @@ def test_register_web_search_tool_provider_selection(monkeypatch):
     _register_web_search_tool()
 
     assert _extra_registry["web_search"].display_name == "豆包 网页搜索"
-    assert len(_all_tool_instances) == instances_before + 1
-    assert _all_tool_instances[-1].name == "web_search"
+    assert _extra_registry["web_fetch"].display_name == "读取公开网页"
+    assert len(_all_tool_instances) == instances_before + 2
+    assert {tool.name for tool in _all_tool_instances[-2:]} == {"web_search", "web_fetch"}

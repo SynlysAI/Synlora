@@ -7,6 +7,7 @@ from .poly_agent import (
     poly_silicon_bond,
     poly_tg_predict,
 )
+from .result_reader import read_tool_result
 from .sciverse import (
     sciverse_agentic_search,
     sciverse_content,
@@ -36,6 +37,7 @@ __all__ = [
     "poly_silicon_bond",
     "poly_tg_predict",
     "present_artifacts",
+    "read_tool_result",
     "sciverse_agentic_search",
     "sciverse_content",
     "sciverse_meta_catalog",

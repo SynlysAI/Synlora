@@ -10,6 +10,7 @@ ToolMessage，同时放行 GraphBubbleUp（interrupt 门禁）与取消/进程�
 
 import asyncio
 import inspect
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -295,3 +296,340 @@ async def test_guard_keeps_normal_tool_result_untouched():
 
     tool_messages = [message for message in state["messages"] if message.type == "tool"]
     assert [message.content for message in tool_messages] == ["parsed:/home/gem/user-data/a.pdf"]
+
+
+@pytest.mark.asyncio
+async def test_same_failing_call_is_blocked_before_third_execution():
+    """同一调用同因失败两次后，运行时必须在第三次执行前拦截。"""
+    executions: list[str] = []
+
+    @tool
+    def always_fail(path: str) -> str:
+        """始终以同一原因失败，用于验证熔断。"""
+        executions.append(path)
+        raise ValueError("fixed failure")
+
+    class _RepeatingFailureModel(BaseChatModel):
+        turn: int = 0
+
+        @property
+        def _llm_type(self):
+            return "repeating-failure-model"
+
+        def bind_tools(self, tools, **kwargs):  # noqa: ARG002
+            return self
+
+        def _generate(self, messages, stop=None, run_manager=None, **kwargs):  # noqa: ARG002
+            self.turn += 1
+            if self.turn <= 3:
+                message = AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "always_fail",
+                            "args": {"path": "/home/gem/user-data/a.pdf"},
+                            "id": f"call-{self.turn}",
+                        }
+                    ],
+                )
+            else:
+                message = AIMessage(content="已停止重复失败调用并说明缺口")
+            return ChatResult(generations=[ChatGeneration(message=message)])
+
+    agent = create_agent(
+        model=_RepeatingFailureModel(),
+        tools=[always_fail],
+        middleware=[ToolErrorGuardMiddleware()],
+    )
+    state = await agent.ainvoke(
+        {"messages": [HumanMessage("反复解析这个文件")]},
+        config={"configurable": {"thread_id": "thread-retry-guard"}, "recursion_limit": 8},
+    )
+
+    tool_messages = [message for message in state["messages"] if message.type == "tool"]
+    assert executions == ["/home/gem/user-data/a.pdf", "/home/gem/user-data/a.pdf"]
+    assert len(tool_messages) == 3
+    assert tool_messages[0].status == tool_messages[1].status == "error"
+    assert "停止重试" in tool_messages[2].content
+    assert state["messages"][-1].content == "已停止重复失败调用并说明缺口"
+
+
+@pytest.mark.asyncio
+async def test_failure_guard_does_not_leak_across_runs():
+    """上一 Run 的失败指纹不能阻断新 Run 的同一工具调用。"""
+    first = _tool_call_request(
+        {"name": "query", "args": {"q": "same"}, "id": "call-old"},
+    )
+    first = ToolCallRequest(
+        tool_call=first.tool_call,
+        tool=None,
+        state={"messages": []},
+        runtime=SimpleNamespace(context=SimpleNamespace(run_id="run-old")),
+    )
+
+    async def fail(_request):
+        raise ValueError("boom")
+
+    first_error = await _call_hook("awrap_tool_call", first, fail)
+    second_error = await _call_hook("awrap_tool_call", first, fail)
+    current = ToolCallRequest(
+        tool_call={"name": "query", "args": {"q": "same"}, "id": "call-new"},
+        tool=None,
+        state={"messages": [first_error, second_error]},
+        runtime=SimpleNamespace(context=SimpleNamespace(run_id="run-new")),
+    )
+    called = False
+
+    async def succeed(_request):
+        nonlocal called
+        called = True
+        return ToolMessage(content="ok", tool_call_id="call-new", name="query")
+
+    result = await _call_hook("awrap_tool_call", current, succeed)
+
+    assert called is True
+    assert result.content == "ok"
+
+
+def _guarded_request(run_id: str, call_id: str, args: dict, messages: list) -> ToolCallRequest:
+    """构造带 Run 作用域与消息历史的工具调用请求。"""
+    return ToolCallRequest(
+        tool_call={"name": "query", "args": args, "id": call_id},
+        tool=None,
+        state={"messages": messages},
+        runtime=SimpleNamespace(context=SimpleNamespace(run_id=run_id)),
+    )
+
+
+def _assistant_tool_call(call_id: str, args: dict) -> AIMessage:
+    """构造发起对应工具调用的助手消息，供成功结果匹配指纹。"""
+    return AIMessage(
+        content="",
+        tool_calls=[{"name": "query", "args": args, "id": call_id}],
+    )
+
+
+@pytest.mark.asyncio
+async def test_different_failure_kinds_do_not_trip_guard():
+    """连续两次失败的类别不同，不应触发同因熔断。"""
+    args = {"q": "same"}
+    history: list = [HumanMessage("查询")]
+
+    async def fail_value(_request):
+        raise ValueError("boom")
+
+    async def fail_key(_request):
+        raise KeyError("missing")
+
+    history.extend([_assistant_tool_call("call-1", args)])
+    history.append(
+        await _call_hook(
+            "awrap_tool_call",
+            _guarded_request("run-kinds", "call-1", args, list(history)),
+            fail_value,
+        )
+    )
+    history.extend([_assistant_tool_call("call-2", args)])
+    history.append(
+        await _call_hook(
+            "awrap_tool_call",
+            _guarded_request("run-kinds", "call-2", args, list(history)),
+            fail_key,
+        )
+    )
+
+    called = False
+
+    async def succeed(_request):
+        nonlocal called
+        called = True
+        return ToolMessage(content="ok", tool_call_id="call-3", name="query")
+
+    result = await _call_hook(
+        "awrap_tool_call",
+        _guarded_request("run-kinds", "call-3", args, list(history)),
+        succeed,
+    )
+
+    assert called is True
+    assert result.content == "ok"
+
+
+@pytest.mark.asyncio
+async def test_success_clears_previous_failure_fingerprint():
+    """同 Run 中一次成功调用会清除同签名的历史失败计数。"""
+    args = {"q": "same"}
+    history: list = [HumanMessage("查询")]
+
+    async def fail(_request):
+        raise ValueError("boom")
+
+    history.append(_assistant_tool_call("call-1", args))
+    history.append(
+        await _call_hook(
+            "awrap_tool_call",
+            _guarded_request("run-reset", "call-1", args, list(history)),
+            fail,
+        )
+    )
+
+    async def succeed(_request):
+        return ToolMessage(content="ok", tool_call_id="call-2", name="query")
+
+    history.append(_assistant_tool_call("call-2", args))
+    history.append(
+        await _call_hook(
+            "awrap_tool_call",
+            _guarded_request("run-reset", "call-2", args, list(history)),
+            succeed,
+        )
+    )
+
+    history.append(_assistant_tool_call("call-3", args))
+    history.append(
+        await _call_hook(
+            "awrap_tool_call",
+            _guarded_request("run-reset", "call-3", args, list(history)),
+            fail,
+        )
+    )
+
+    called = False
+
+    async def execute_after_single_failure(_request):
+        nonlocal called
+        called = True
+        return ToolMessage(content="ok-after-single-failure", tool_call_id="call-4", name="query")
+
+    result = await _call_hook(
+        "awrap_tool_call",
+        _guarded_request("run-reset", "call-4", args, list(history)),
+        execute_after_single_failure,
+    )
+
+    assert called is True
+    assert result.content == "ok-after-single-failure"
+
+
+@pytest.mark.asyncio
+async def test_failure_fingerprint_does_not_store_raw_arguments_or_error_text():
+    """熔断元数据只保存哈希与稳定类别，不泄露原始参数或异常文本。"""
+    secret_arg = "/home/gem/user-data/private-token-123"
+
+    async def fail(_request):
+        raise ValueError("boom secret-token-123")
+
+    result = await _call_hook(
+        "awrap_tool_call",
+        _guarded_request("run-secret", "call-secret", {"path": secret_arg}, [HumanMessage("查询")]),
+        fail,
+    )
+
+    metadata = result.additional_kwargs["tool_error_guard"]
+    serialized = json.dumps(metadata, ensure_ascii=False)
+    assert secret_arg not in serialized
+    assert "secret-token-123" not in serialized
+    assert metadata["scope"] == "run:run-secret"
+    assert metadata["failure_kind"] == "ValueError"
+
+
+@pytest.mark.asyncio
+async def test_different_tool_returned_error_messages_do_not_trip_guard():
+    """工具直接返回的 error ToolMessage 按内容类别区分，不把不同错误合并熔断。"""
+    args = {"q": "same"}
+    history: list = [HumanMessage("查询")]
+    messages = ["Error: first failure", "Error: second failure"]
+
+    for index, content in enumerate(messages, start=1):
+        call_id = f"call-{index}"
+
+        async def fail(_request, body=content, call=call_id):
+            return ToolMessage(content=body, tool_call_id=call, name="query", status="error")
+
+        history.append(_assistant_tool_call(call_id, args))
+        history.append(
+            await _call_hook(
+                "awrap_tool_call",
+                _guarded_request("run-tool-error", call_id, args, list(history)),
+                fail,
+            )
+        )
+        metadata = json.dumps(history[-1].additional_kwargs["tool_error_guard"], ensure_ascii=False)
+        assert "first failure" not in metadata
+        assert "second failure" not in metadata
+
+    called = False
+
+    async def succeed(_request):
+        nonlocal called
+        called = True
+        return ToolMessage(content="ok", tool_call_id="call-3", name="query")
+
+    result = await _call_hook(
+        "awrap_tool_call",
+        _guarded_request("run-tool-error", "call-3", args, list(history)),
+        succeed,
+    )
+
+    assert called is True
+    assert result.content == "ok"
+
+
+@pytest.mark.asyncio
+async def test_identical_tool_returned_error_messages_trip_guard():
+    """同一调用返回两次相同 error ToolMessage 后，第三次在请求前拦截。"""
+    args = {"q": "same"}
+    history: list = [HumanMessage("查询")]
+
+    for index in (1, 2):
+        call_id = f"call-{index}"
+
+        async def fail(_request, call=call_id):
+            return ToolMessage(content="Error: fixed failure", tool_call_id=call, name="query", status="error")
+
+        history.append(_assistant_tool_call(call_id, args))
+        history.append(
+            await _call_hook(
+                "awrap_tool_call",
+                _guarded_request("run-tool-error-same", call_id, args, list(history)),
+                fail,
+            )
+        )
+
+    called = False
+
+    async def should_not_run(_request):
+        nonlocal called
+        called = True
+        return ToolMessage(content="unexpected", tool_call_id="call-3", name="query")
+
+    result = await _call_hook(
+        "awrap_tool_call",
+        _guarded_request("run-tool-error-same", "call-3", args, list(history)),
+        should_not_run,
+    )
+
+    assert called is False
+    assert result.status == "error"
+    assert "停止重试" in result.content
+
+
+@pytest.mark.asyncio
+async def test_tool_returned_error_text_is_hashed_before_metadata():
+    """工具返回含敏感字样的错误文本时，指纹元数据不能保存原文。"""
+    secret = "执行失败：sk_live_SECRET123"
+
+    async def fail(_request):
+        return ToolMessage(content=secret, tool_call_id="call-secret-msg", name="query", status="error")
+
+    result = await _call_hook(
+        "awrap_tool_call",
+        _guarded_request("run-tool-secret", "call-secret-msg", {"q": "same"}, [HumanMessage("查询")]),
+        fail,
+    )
+
+    metadata = result.additional_kwargs["tool_error_guard"]
+    serialized = json.dumps(metadata, ensure_ascii=False)
+    assert "sk_live_SECRET123" not in serialized
+    assert "执行失败" not in serialized
+    assert metadata["failure_kind"].startswith("sha:")

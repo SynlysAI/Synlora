@@ -5,16 +5,6 @@
       <Loader2 :size="14" class="spinning" />
       正在试跑并生成草稿卡…
     </div>
-    <div v-else-if="createdInstance" class="draft-created" role="status">
-      <CheckCircle2 :size="16" aria-hidden="true" />
-      <div class="created-copy">
-        <strong>已创建「{{ createdInstance.display?.name || createdInstance.bot_slug }}」</strong>
-        <span>实例已启用，可以开始派发事项。</span>
-      </div>
-      <RouterLink :to="`/bots/${createdInstance.instance_id}`" class="primary-btn">
-        进入 Bot 首页
-      </RouterLink>
-    </div>
     <article v-else class="draft-card">
       <header class="draft-head">
         <BotAvatar :avatar="form.avatar" :name="form.name || 'Bot'" :size="40" />
@@ -25,7 +15,6 @@
             type="text"
             maxlength="100"
             aria-label="Bot 名称"
-            :disabled="creating"
           />
         </div>
         <span v-if="draft.template_slug" class="chip">来自模板 {{ draft.template_slug }}</span>
@@ -37,14 +26,13 @@
           v-model="form.purpose"
           rows="2"
           maxlength="200"
-          :disabled="creating"
         />
       </label>
 
       <div class="field">
         <span>头像与能力</span>
         <div class="row">
-          <button type="button" class="btn" :disabled="creating" @click="avatarOpen = true">
+          <button type="button" class="btn" @click="avatarOpen = true">
             换头像
           </button>
           <span class="muted small">
@@ -60,7 +48,6 @@
             type="button"
             :class="{ 'is-on': form.visibility === 'personal' }"
             :aria-pressed="form.visibility === 'personal'"
-            :disabled="creating"
             @click="form.visibility = 'personal'"
           >
             个人
@@ -69,7 +56,6 @@
             type="button"
             :class="{ 'is-on': form.visibility === 'team' }"
             :aria-pressed="form.visibility === 'team'"
-            :disabled="creating"
             @click="form.visibility = 'team'"
           >
             团队
@@ -86,7 +72,6 @@
               v-model="form.team.department_ids"
               type="checkbox"
               :value="department.id"
-              :disabled="creating"
             />
             <span>{{ department.name }}</span>
           </label>
@@ -96,7 +81,6 @@
           v-model="memberQuery"
           type="search"
           placeholder="搜索成员"
-          :disabled="creating"
           aria-label="搜索团队成员"
         />
         <div v-if="filteredTeamMembers.length" class="member-list">
@@ -105,7 +89,6 @@
               v-model="form.team.user_uids"
               type="checkbox"
               :value="member.uid"
-              :disabled="creating"
             />
             <span>{{ member.name }}</span>
           </label>
@@ -115,7 +98,7 @@
       </div>
 
       <label class="check-row">
-        <input v-model="form.memory_enabled" type="checkbox" :disabled="creating" />
+        <input v-model="form.memory_enabled" type="checkbox" />
         <span>启用实例记忆</span>
       </label>
 
@@ -136,15 +119,14 @@
 
       <p v-if="error" class="draft-error" role="alert">{{ error }}</p>
       <footer class="draft-foot">
-        <span class="muted small">草稿不落库；点击创建才会真正创建 Bot。</span>
+        <span class="muted small">下一步检查全部配置，确认后才会创建 Bot。</span>
         <button
           type="button"
           class="primary-btn"
-          :disabled="creating || !form.name.trim() || !form.purpose.trim()"
-          @click="create"
+          :disabled="!form.name.trim() || !form.purpose.trim()"
+          @click="continueConfiguration"
         >
-          <Loader2 v-if="creating" :size="14" class="spinning" />
-          创建
+          检查全部配置
         </button>
       </footer>
     </article>
@@ -161,7 +143,8 @@
 
 <script setup>
 import { computed, reactive, ref, watch } from 'vue'
-import { CheckCircle2, Loader2, Sparkles } from '@lucide/vue'
+import { useRouter } from 'vue-router'
+import { Loader2, Sparkles } from '@lucide/vue'
 import BotAvatar from '@/components/BotAvatar.vue'
 import BotAvatarPicker from '@/components/bots/BotAvatarPicker.vue'
 import { botApi } from '@/apis/bot_api'
@@ -169,13 +152,11 @@ import { botApi } from '@/apis/bot_api'
 const props = defineProps({
   toolCall: { type: Object, required: true }
 })
+const router = useRouter()
 
 const draft = ref(null)
 const parsingError = ref('')
-const createdInstance = ref(null)
 const error = ref('')
-const creating = ref(false)
-const applyRetry = ref(null)
 const avatarOpen = ref(false)
 const memberQuery = ref('')
 const teamOptions = reactive({ departments: [], users: [] })
@@ -226,7 +207,6 @@ const parseResult = (raw) => {
 
 const applyDraft = (value) => {
   parsingError.value = ''
-  applyRetry.value = null
   if (!value) {
     draft.value = null
     return
@@ -274,49 +254,46 @@ watch(
   }
 )
 
-const create = async () => {
-  if (!draft.value || creating.value) return
+const continueConfiguration = async () => {
+  if (!draft.value) return
   if (form.visibility === 'team' && !form.team.user_uids.length && !form.team.department_ids.length) {
     error.value = '团队可见性至少选择一个部门或成员'
     return
   }
-  creating.value = true
   error.value = ''
   try {
-    const payload = {
-      name: form.name.trim(),
-      purpose: form.purpose.trim(),
-      avatar: { ...form.avatar },
-      visibility: form.visibility,
-      memory_enabled: form.memory_enabled
+    const current = await botApi.getDraft(draft.value.draft_id)
+    if (current?.applied_instance_id) {
+      await router.push(`/bots/${current.applied_instance_id}`)
+      return
     }
-    if (form.visibility === 'team') payload.team = { ...form.team }
-    const fingerprint = JSON.stringify({
-      draft_id: draft.value.draft_id,
-      ...payload,
-      team: form.visibility === 'team' ? form.team : null
-    })
-    if (applyRetry.value?.fingerprint !== fingerprint) {
-      applyRetry.value = {
-        fingerprint,
-        requestId:
-          globalThis.crypto?.randomUUID?.() || `bot-apply-${Date.now()}-${Math.random().toString(16).slice(2)}`
-      }
-    }
-    const response = await botApi.applyDraft(draft.value.draft_id, {
-      ...payload,
-      request_id: applyRetry.value.requestId
-    })
-    createdInstance.value = response?.instance || null
-  } catch (failure) {
-    const detail = failure?.response?.data?.detail
-    error.value =
-      detail?.message ||
-      failure?.message ||
-      (failure?.status === 404 ? '草稿已过期，请让主助手重新生成' : '创建失败，请留在原地重试')
-  } finally {
-    creating.value = false
+  } catch {
+    // 草稿读取失败时仍交给创建弹窗给出稳定错误。
   }
+  const overrides = {
+    name: form.name.trim(),
+    purpose: form.purpose.trim(),
+    avatar: { ...form.avatar },
+    visibility: form.visibility,
+    memory_enabled: form.memory_enabled,
+    team: { ...form.team }
+  }
+  try {
+    sessionStorage.setItem(
+      `bot:draft-overrides:${draft.value.draft_id}`,
+      JSON.stringify(overrides)
+    )
+  } catch {
+    // 存储不可用时仍进入完整配置，以服务端草稿值为准。
+  }
+  await router.push({
+    path: '/agent-manage',
+    query: {
+      tab: 'bots',
+      create: '1',
+      draft_id: draft.value.draft_id
+    }
+  })
 }
 </script>
 
@@ -325,8 +302,7 @@ const create = async () => {
   margin: 6px 0;
 }
 
-.draft-loading,
-.draft-created {
+.draft-loading {
   display: flex;
   align-items: center;
   gap: 9px;
@@ -335,23 +311,6 @@ const create = async () => {
   border-radius: 10px;
   background: var(--main-30);
   font-size: 12px;
-}
-
-.draft-created {
-  border-color: var(--main-200);
-}
-
-.created-copy {
-  display: flex;
-  min-width: 0;
-  flex: 1;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.created-copy span {
-  color: var(--color-text-secondary);
-  font-size: 11px;
 }
 
 .draft-card {

@@ -12,9 +12,10 @@ from types import SimpleNamespace
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
+from yuxi.models.providers.cache import model_cache
 from yuxi.repositories.bot_repository import BotRepository
 from yuxi.services import (
     agent_run_service,
@@ -167,6 +168,115 @@ async def _create_instance(db, env, **changes):
     if isinstance(workspace, dict) and workspace.get("workspace_id"):
         await _link_plane_workspace(db, user, str(workspace["workspace_id"]))
     return await bot_service.create_instance(db, user=user, payload=payload)
+
+
+async def test_new_instance_defaults_to_full_allow_and_accepts_initial_display(env):
+    """普通新建默认完全允许，名称和头像在首次落库时即可生效。"""
+    async with env.factory() as db:
+        instance = await _create_instance(
+            db,
+            env,
+            display={
+                "name": "首次配置完成",
+                "avatar": {"kind": "builtin", "key": "research-rabbit"},
+            },
+        )
+
+    assert instance.approval_mode == "always_trust"
+    assert instance.display_name == "首次配置完成"
+    assert instance.display_avatar == {"kind": "builtin", "key": "research-rabbit"}
+
+
+@pytest.mark.asyncio
+async def test_weekly_grant_is_rejected_for_unattended_run(env):
+    """周报授权不能用于无人值守运行，避免绕过人工派发与审批。"""
+    async with env.factory() as db:
+        with pytest.raises(BotError) as excinfo:
+            await bot_run_service.start_bot_run(
+                db,
+                instance=SimpleNamespace(id="weekly-instance"),
+                item=SimpleNamespace(id="weekly-item"),
+                agent=SimpleNamespace(slug="plane-weekly-report"),
+                run_uid=env.uid,
+                kind="automation",
+                prompt="生成周报",
+                request_id=f"weekly-unattended-{uuid.uuid4().hex[:16]}",
+                grant={"weekly_report": {"token": "one-time"}},
+            )
+    assert excinfo.value.code == "bot_unattended_not_approved"
+
+
+async def test_policy_locked_instance_rejects_full_allow_from_create(env):
+    """正式提交必须审批，调用方不能用新建载荷绕过固定规则。"""
+    weekly_slug = f"weekly-policy-{uuid.uuid4().hex[:8]}"
+    weekly_declaration = {
+        **DECLARATION,
+        "capabilities": {
+            **DECLARATION["capabilities"],
+            "roles": ["research.weekly_report"],
+        },
+    }
+    async with env.factory() as db:
+        db.add(
+            Agent(
+                slug=weekly_slug,
+                backend_id="ChatbotAgent",
+                name="周报策略检查",
+                description="验证固定审批",
+                config_json={"context": {}, "bot": weekly_declaration},
+                share_config={
+                    "version": 2,
+                    "read_scope": {
+                        "access_level": "user",
+                        "department_ids": [],
+                        "user_uids": [env.uid],
+                    },
+                    "manage_scope": None,
+                },
+                is_default=False,
+                is_subagent=False,
+                created_by=env.uid,
+                updated_by=env.uid,
+            )
+        )
+        await db.flush()
+        user = await _user(db, env)
+        instance = await bot_service.create_instance(
+            db,
+            user=user,
+            payload={
+                "request_id": f"weekly-create-{uuid.uuid4().hex[:12]}",
+                "bot_slug": weekly_slug,
+                "visibility": "personal",
+            },
+        )
+        assert instance.approval_mode == "default"
+
+        with pytest.raises(BotError) as update_failure:
+            await bot_service.update_instance(
+                db,
+                user=user,
+                instance=instance,
+                payload={
+                    "request_id": f"weekly-update-{uuid.uuid4().hex[:12]}",
+                    "revision": instance.revision,
+                    "approval_mode": "always_trust",
+                },
+            )
+        assert update_failure.value.code == "bot_invalid_request"
+
+        with pytest.raises(BotError) as failure:
+            await bot_service.create_instance(
+                db,
+                user=user,
+                payload={
+                    "request_id": f"weekly-create-{uuid.uuid4().hex[:12]}",
+                    "bot_slug": weekly_slug,
+                    "visibility": "personal",
+                    "approval_mode": "always_trust",
+                },
+            )
+    assert failure.value.code == "bot_invalid_request"
 
 
 async def _link_plane_workspace(db, user: User, workspace_id: str) -> PlaneAccountLink:
@@ -965,6 +1075,89 @@ async def test_decision_interrupt_answer_and_expiry(env):
         assert queued is not None
         assert queued.payload["status"] == "cancelled"
         assert queued.payload["item_id"] == str(second.id)
+
+
+@pytest.mark.asyncio
+async def test_decision_only_requester_can_answer_even_for_superadmin(env):
+    """团队可问资格不等于审批资格；超管也不能代批他人的运行。"""
+    other_uid = f"bot-admin-{uuid.uuid4().hex[:12]}"
+    try:
+        async with env.factory() as db:
+            other = User(username=other_uid, uid=other_uid, password_hash="test", role="superadmin")
+            db.add(other)
+            await db.commit()
+            instance = await _create_instance(
+                db,
+                env,
+                visibility="team",
+                team={"department_ids": [], "user_uids": [env.uid, other_uid]},
+                concurrency_limit=2,
+            )
+            user = await _user(db, env)
+            item = await bot_service.dispatch(
+                db,
+                user=user,
+                instance=instance,
+                intent="只能由发起人审批",
+                request_id=f"dispatch-{uuid.uuid4().hex[:16]}",
+            )
+            run = await db.scalar(select(AgentRun).where(AgentRun.id == item.run_id))
+            run.status = "interrupted"
+            await db.commit()
+            await bot_run_service.notify_bot_run_interrupt(
+                run_id=str(run.id),
+                chunk={
+                    "status": "human_approval_required",
+                    "approval": {"action_requests": [{"name": "plane_write", "args": {"secret": "private"}}]},
+                },
+            )
+            await db.refresh(item)
+            assert item.decision["required_actor_uid"] == env.uid
+            original_run_id = item.run_id
+
+            with pytest.raises(BotError) as excinfo:
+                await bot_service.answer_item(
+                    db,
+                    user=other,
+                    item=item,
+                    request_id=f"answer-{uuid.uuid4().hex[:16]}",
+                    payload={"approved": True},
+                )
+            assert excinfo.value.code == "bot_decision_forbidden"
+            await db.refresh(item)
+            assert item.status == "NEEDS_YOU"
+            assert item.answer is None
+            assert item.run_id == original_run_id
+            assert "item.answered" not in await _events(db, str(item.id))
+
+            run.uid = other_uid
+            await db.commit()
+            with pytest.raises(BotError) as mismatch:
+                await bot_service.answer_item(
+                    db,
+                    user=user,
+                    item=item,
+                    request_id=f"answer-{uuid.uuid4().hex[:16]}",
+                    payload={"approved": True},
+                )
+            assert mismatch.value.code == "bot_decision_forbidden"
+            run.uid = env.uid
+            await db.commit()
+
+            answered = await bot_service.answer_item(
+                db,
+                user=user,
+                item=item,
+                request_id=f"answer-{uuid.uuid4().hex[:16]}",
+                payload={"approved": True},
+            )
+            assert answered.status == "IN_PROGRESS"
+            assert answered.answer["answered_by"]["uid"] == env.uid
+            assert "item.answered" in await _events(db, str(answered.id))
+    finally:
+        async with env.factory() as db:
+            await db.execute(delete(User).where(User.uid == other_uid))
+            await db.commit()
 
 
 @pytest.mark.asyncio
@@ -2086,6 +2279,7 @@ async def test_conversation_draft_apply_creates_agent_and_instance(env, monkeypa
         )
         assert result["instance"]["visibility"] == "personal"
         assert result["instance"]["status"] == "ACTIVE"
+        assert result["instance"]["approval_mode"] == "always_trust"
         assert result["instance"]["display"]["name"] == "草稿巡检"
         applied = json.loads(redis.store[f"bot:draft:{draft['draft_id']}"])
         assert applied["applied_request_id"] == request_id
@@ -2107,6 +2301,27 @@ async def test_conversation_draft_apply_creates_agent_and_instance(env, monkeypa
                 payload={"request_id": request_id, "name": "改名重放"},
             )
         assert changed.value.code == "bot_request_conflict"
+
+        with pytest.raises(BotError) as context_changed:
+            await bot_draft_service.apply_draft(
+                db,
+                user=user,
+                draft_id=draft["draft_id"],
+                payload={"request_id": request_id, "context": {"tools": []}},
+            )
+        assert context_changed.value.code == "bot_request_conflict"
+
+        with pytest.raises(BotError) as restricted_replay:
+            await bot_draft_service.apply_draft(
+                db,
+                user=user,
+                draft_id=draft["draft_id"],
+                payload={
+                    "request_id": request_id,
+                    "context": {"tool_approval_mode": "always_trust"},
+                },
+            )
+        assert restricted_replay.value.code == "bot_forbidden"
 
         second = await bot_draft_service.create_draft(
             user=user,
@@ -2156,6 +2371,189 @@ async def test_template_draft_strips_reserved_roles_and_sets_expiry(env, monkeyp
         agent = await db.scalar(select(Agent).where(Agent.slug == result["agent"]["slug"]))
         assert agent is not None
         assert agent.config_json["bot"]["capabilities"]["roles"] == []
+
+
+@pytest.mark.asyncio
+async def test_draft_can_clone_existing_agent_without_modifying_source(env, monkeypatch):
+    """从现有对话智能体创建会复制能力并一次保存 Bot 初始化配置。"""
+    redis = _FakeRedis()
+    monkeypatch.setattr(
+        model_cache,
+        "get_model_info",
+        lambda _name: SimpleNamespace(model_type="chat", owner_uid=None),
+    )
+
+    async def fake_redis():
+        return redis
+
+    monkeypatch.setattr(bot_draft_service, "get_redis_client", fake_redis)
+    async with env.factory() as db:
+        user = await _user(db, env)
+        source = Agent(
+            slug=f"chat-source-{uuid.uuid4().hex[:8]}",
+            backend_id="ChatbotAgent",
+            name="普通对话助手",
+            description="可导入的对话能力",
+            config_json={"context": {"model": "source/model", "tools": ["ask_user_question"]}},
+            share_config={
+                "version": 2,
+                "read_scope": {
+                    "access_level": "user",
+                    "department_ids": [],
+                    "user_uids": [env.uid],
+                },
+                "manage_scope": None,
+            },
+            is_default=False,
+            is_subagent=False,
+            created_by=env.uid,
+            updated_by=env.uid,
+        )
+        db.add(source)
+        await db.commit()
+
+        draft = await bot_draft_service.create_draft(
+            user=user,
+            db=db,
+            payload={
+                "name": "导入后的专用 Bot",
+                "purpose": "复用已有对话能力",
+                "source_agent_id": str(source.id),
+                "capabilities": {
+                    "roles": [],
+                    "requires_tools": ["research.read"],
+                    "result_kind": "report",
+                },
+            },
+        )
+        result = await bot_draft_service.apply_draft(
+            db,
+            user=user,
+            draft_id=draft["draft_id"],
+            payload={
+                "request_id": f"draft-source-{uuid.uuid4().hex[:12]}",
+                "approval_mode": "always_trust",
+                "memory_enabled": True,
+                "concurrency_limit": 3,
+                "daily_unattended_limit": 7,
+                "context": {"model": "bot/model"},
+            },
+        )
+
+        imported = await db.scalar(select(Agent).where(Agent.slug == result["agent"]["slug"]))
+        refreshed_source = await db.get(Agent, source.id)
+        assert imported is not None
+        assert refreshed_source is not None
+        assert imported.backend_id == refreshed_source.backend_id
+        assert imported.config_json["context"]["model"] == "bot/model"
+        assert imported.config_json["context"]["tools"] == ["ask_user_question"]
+        assert refreshed_source.config_json["context"]["model"] == "source/model"
+        assert refreshed_source.config_json["context"]["tools"] == ["ask_user_question"]
+        assert result["instance"]["approval_mode"] == "always_trust"
+        assert result["instance"]["memory_enabled"] is True
+        assert result["instance"]["concurrency_limit"] == 3
+        assert result["instance"]["daily_unattended_limit"] == 7
+
+
+@pytest.mark.asyncio
+async def test_draft_rejects_source_that_already_has_bot_policy(env):
+    """已有 Bot 声明的智能体必须走模板，不能绕过固定审批或自动化策略。"""
+    async with env.factory() as db:
+        user = await _user(db, env)
+        source = await db.scalar(select(Agent).where(Agent.slug == env.slug))
+        assert source is not None
+        with pytest.raises(BotError) as failure:
+            await bot_draft_service.create_draft(
+                user=user,
+                db=db,
+                payload={
+                    "name": "不得导入",
+                    "purpose": "验证边界",
+                    "source_agent_id": str(source.id),
+                },
+            )
+    assert failure.value.code == "bot_not_found"
+
+
+@pytest.mark.asyncio
+async def test_draft_rejects_source_with_unpublished_bot_declaration(env):
+    """Bot 声明未发布时也不能当成普通对话智能体导入。"""
+    hidden_declaration = {
+        **DECLARATION,
+        "surfaces": ["automation"],
+        "unattended_approved": False,
+    }
+    async with env.factory() as db:
+        user = await _user(db, env)
+        source = Agent(
+            slug=f"hidden-bot-{uuid.uuid4().hex[:8]}",
+            backend_id="ChatbotAgent",
+            name="未发布 Bot",
+            description="仍属于 Bot 声明",
+            config_json={"context": {}, "bot": hidden_declaration},
+            share_config={
+                "version": 2,
+                "read_scope": {
+                    "access_level": "user",
+                    "department_ids": [],
+                    "user_uids": [env.uid],
+                },
+                "manage_scope": None,
+            },
+            is_default=False,
+            is_subagent=False,
+            created_by=env.uid,
+            updated_by=env.uid,
+        )
+        db.add(source)
+        await db.commit()
+
+        with pytest.raises(BotError) as failure:
+            await bot_draft_service.create_draft(
+                user=user,
+                db=db,
+                payload={
+                    "name": "不得导入",
+                    "purpose": "验证未发布声明边界",
+                    "source_agent_id": str(source.id),
+                },
+            )
+    assert failure.value.code == "bot_not_found"
+
+
+@pytest.mark.asyncio
+async def test_draft_rejects_restricted_context_override(env, monkeypatch):
+    """普通用户不能借草稿确认写入管理员专属运行参数。"""
+    redis = _FakeRedis()
+
+    async def fake_redis():
+        return redis
+
+    monkeypatch.setattr(bot_draft_service, "get_redis_client", fake_redis)
+    async with env.factory() as db:
+        user = await _user(db, env)
+        draft = await bot_draft_service.create_draft(
+            user=user,
+            db=db,
+            payload={
+                "name": "权限边界检查",
+                "purpose": "确认运行参数受角色限制",
+            },
+        )
+        before = await db.scalar(select(func.count()).select_from(Agent))
+        with pytest.raises(BotError) as failure:
+            await bot_draft_service.apply_draft(
+                db,
+                user=user,
+                draft_id=draft["draft_id"],
+                payload={
+                    "request_id": f"draft-restricted-{uuid.uuid4().hex[:12]}",
+                    "context": {"tool_approval_mode": "always_trust"},
+                },
+            )
+        after = await db.scalar(select(func.count()).select_from(Agent))
+    assert failure.value.code == "bot_forbidden"
+    assert after == before
 
 
 @pytest.mark.asyncio

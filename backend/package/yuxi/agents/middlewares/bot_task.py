@@ -18,7 +18,6 @@ from langchain_core.tools import StructuredTool
 from langgraph.prebuilt.tool_node import ToolRuntime
 from sqlalchemy import select
 
-from yuxi.repositories.bot_repository import BotRepository
 from yuxi.services.bot_cache import cache_get, cache_set
 from yuxi.services.bot_config import AUTHORIZE_ASK_CACHE_SECONDS, bots_enabled
 from yuxi.storage.postgres.manager import pg_manager
@@ -236,14 +235,15 @@ class BotTaskMiddleware(AgentMiddleware[Any, ContextT, ResponseT]):
                     try:
                         item, _run = await bot_service.get_item_for_run(db, user=user, run_id=run_id)
                         await bot_service.project_item(db, item=item)
+                        serialized = bot_service.serialize_item(item, viewer_uid=str(user.uid))
                         snapshot = {
                             "status": "ok",
                             "run_id": str(run_id),
                             "item_id": str(item.id),
                             "instance_id": str(item.instance_id),
                             "item_status": item.status,
-                            "summary": item.summary,
-                            "decision": item.decision if item.status == "NEEDS_YOU" else None,
+                            "summary": serialized["summary"],
+                            "decision": serialized["decision"],
                             "closed_reason": item.closed_reason,
                             "item_url": f"/bots/{item.instance_id}/items/{item.id}",
                         }
@@ -270,7 +270,13 @@ class BotTaskMiddleware(AgentMiddleware[Any, ContextT, ResponseT]):
                 try:
                     item, run = await bot_service.get_item_for_run(db, user=user, run_id=run_id)
                     await bot_service.project_item(db, item=item)
-                    events = await BotRepository(db).list_item_events(str(item.id), limit=5)
+                    events = await bot_service.list_item_events(
+                        db,
+                        user=user,
+                        item_id=str(item.id),
+                        limit=5,
+                        tail=True,
+                    )
                 except Exception as exc:
                     return {"status": "error", "code": getattr(exc, "code", "bot_run_not_found"), "message": str(exc)}
                 return {
@@ -279,7 +285,7 @@ class BotTaskMiddleware(AgentMiddleware[Any, ContextT, ResponseT]):
                     "run_status": str(run.status),
                     "item_id": str(item.id),
                     "item_status": item.status,
-                    "recent_events": [{"type": event.type, "payload": event.payload} for event in events],
+                    "recent_events": [{"type": event["type"], "payload": event["payload"]} for event in events],
                 }
 
         async def abot_cancel(

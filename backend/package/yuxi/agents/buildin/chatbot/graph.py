@@ -25,8 +25,13 @@ from yuxi.agents.middlewares.bot_memory import create_bot_memory_middleware
 from yuxi.agents.middlewares.bot_task import create_bot_task_middleware
 from yuxi.agents.middlewares.skills import SkillsMiddleware
 from yuxi.agents.middlewares.subagent_task import create_subagent_task_middleware
-from yuxi.agents.tool_approval import create_tool_approval_middleware, normalize_tool_approval_mode
-from yuxi.agents.toolkits.service import resolve_configured_runtime_tools
+from yuxi.agents.tool_approval import (
+    StrictToolAllowlistMiddleware,
+    create_tool_approval_middleware,
+    create_weekly_report_tool_approval_middleware,
+    normalize_tool_approval_mode,
+)
+from yuxi.agents.toolkits.service import get_tool_instances_by_category, resolve_configured_runtime_tools
 from yuxi.models.chat import load_chat_model, resolve_chat_model_spec
 from yuxi.services.bot_config import UNATTENDED_RUN_KINDS
 from yuxi.services.plane_context_service import is_schedule_surface, system_automation_context
@@ -34,6 +39,36 @@ from yuxi.services.plane_context_service import is_schedule_surface, system_auto
 from .context import ChatBotContext
 from .prompt import TODO_MID_PROMPT, build_prompt_with_context
 from .state import ChatBotState
+
+WEEKLY_REPORT_SUPPORT_TOOL_NAMES = ("ask_user_question",)
+
+
+def _build_weekly_report_middlewares(context, *, allowed_tool_names: set[str]):
+    """周报运行只挂必要治理中间件，不注入文件、技能或通用工具。"""
+    return [
+        ToolErrorGuardMiddleware(),
+        StrictToolAllowlistMiddleware(allowed_tool_names),
+        PatchToolCallsMiddleware(),
+        NetworkRetryMiddleware(max_retries=getattr(context, "model_retry_times", 2)),
+        TokenUsageMiddleware(),
+        create_weekly_report_tool_approval_middleware(),
+    ]
+
+
+async def _build_weekly_report_runtime_tools(context, weekly_report: dict):
+    """组装周报固定工具面；通用后端和用户配置工具不参与。"""
+    from yuxi.services.plane_mcp_client import build_plane_weekly_report_tools
+
+    buildin_tools = {tool.name: tool for tool in get_tool_instances_by_category("buildin")}
+    missing = [name for name in WEEKLY_REPORT_SUPPORT_TOOL_NAMES if name not in buildin_tools]
+    if missing:
+        raise ValueError(f"周报运行缺少受控工具: {', '.join(missing)}")
+    weekly_tools = await build_plane_weekly_report_tools(context.thread_id, weekly_report)
+    tools = [*(buildin_tools[name] for name in WEEKLY_REPORT_SUPPORT_TOOL_NAMES), *weekly_tools]
+    names = [str(tool.name) for tool in tools]
+    if len(names) != len(set(names)):
+        raise ValueError("周报工具面存在重复工具名")
+    return tools
 
 
 async def _build_middlewares(context, backend, *, bot_run: bool = False):
@@ -81,11 +116,11 @@ async def _build_middlewares(context, backend, *, bot_run: bool = False):
     approval_mode = normalize_tool_approval_mode(getattr(context, "tool_approval_mode", "default"))
     plane_runtime = getattr(context, "plane_runtime", None) or {}
     if plane_runtime.get("weekly_report"):
-        approval_mode = "default"
+        raise ValueError("周报运行必须使用封闭装配")
     approval_middleware = create_tool_approval_middleware(
         approval_mode,
         current_project_path=runtime_workdir_path(context.workdir_relative_path),
-        plane_bound=bool(plane_runtime.get("plane_mcp") or plane_runtime.get("weekly_report")),
+        plane_bound=bool(plane_runtime.get("plane_mcp")),
     )
     if approval_middleware:
         middlewares.append(approval_middleware)
@@ -133,19 +168,19 @@ class ChatbotAgent(BaseAgent):
                 if bot_memory:
                     middlewares.append(bot_memory)
         elif bot_runtime:
-            # Bot 派发类运行：可提问、可审批、可交付；不挂 bot_task，避免递归派发。
-            await sync_agent_context_skills(context)
-            backend = create_agent_composite_backend(context)
-            tools = await resolve_configured_runtime_tools(context)
             weekly_report = plane_runtime.get("weekly_report") if isinstance(plane_runtime, dict) else None
             if isinstance(weekly_report, dict):
-                from yuxi.services.plane_mcp_client import build_plane_weekly_report_tools
-
-                weekly_tools = await build_plane_weekly_report_tools(context.thread_id, weekly_report)
-                if {tool.name for tool in weekly_tools} & {tool.name for tool in tools}:
-                    raise ValueError("周报 MCP 工具名与已配置工具冲突")
-                tools = [*tools, *weekly_tools]
-            middlewares = await _build_middlewares(context, backend, bot_run=True)
+                tools = await _build_weekly_report_runtime_tools(context, weekly_report)
+                middlewares = _build_weekly_report_middlewares(
+                    context,
+                    allowed_tool_names={str(tool.name) for tool in tools},
+                )
+            else:
+                # Bot 派发类运行：可提问、可审批、可交付；不挂 bot_task，避免递归派发。
+                await sync_agent_context_skills(context)
+                backend = create_agent_composite_backend(context)
+                tools = await resolve_configured_runtime_tools(context)
+                middlewares = await _build_middlewares(context, backend, bot_run=True)
         else:
             await sync_agent_context_skills(context)
             backend = create_agent_composite_backend(context)

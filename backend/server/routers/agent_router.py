@@ -12,10 +12,13 @@ from yuxi.agents.context import filter_declared_config
 from yuxi.repositories.agent_repository import (
     AgentRepository,
     is_builtin_agent,
+    is_published_template,
     user_can_access_agent,
     user_can_manage_agent,
 )
+from yuxi.repositories.bot_repository import BotRepository
 from yuxi.repositories.conversation_repository import ConversationRepository
+from yuxi.repositories.market_repository import MarketRepository
 from yuxi.services.agent_request_queue_service import (
     cancel_queued_request as cancel_queued_request_svc,
     continue_thread_queue,
@@ -37,6 +40,7 @@ from yuxi.services.agent_run_service import (
     stream_agent_run_events,
 )
 from yuxi.services.input_message_service import build_chat_input_message
+from yuxi.services.market_service import sync_official_template_source
 from yuxi.services.agent_request_service import RunOrigin, AgentRequestInput, submit_agent_request
 from yuxi.storage.postgres.manager import pg_manager
 from yuxi.storage.postgres.models_business import User
@@ -223,6 +227,8 @@ async def create_agent(
             created_by=str(current_user.uid),
             creator=current_user,
         )
+        if is_published_template(item):
+            await sync_official_template_source(db, item.slug)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return {"agent": await _serialize_agent(repo, item, current_user, include_configurable_items=True)}
@@ -234,7 +240,7 @@ def _market_retired() -> JSONResponse:
         status_code=410,
         content={
             "error": "agent_market_retired",
-            "message": "智能体市场已下线；请使用模板库或继续管理已安装的 Bot。",
+            "message": "旧智能体市场已下线；请使用工作区市场或继续管理已安装的 Bot。",
         },
         headers={"Deprecation": "true", "X-Retired-Api": "agent-market"},
     )
@@ -302,7 +308,11 @@ async def install_market_agent(
 async def get_agent(agent_id: str, current_user: User = Depends(get_required_user), db: AsyncSession = Depends(get_db)):
     repo = AgentRepository(db)
     agent_slug = agent_id  # 兼容既有路径参数名；这里实际是 Agent.slug。
-    item = await repo.get_visible_by_slug(slug=agent_slug, user=current_user, kind="any")
+    item = await repo.get_visible_by_slug(
+        slug=agent_slug,
+        user=current_user,
+        kind="any",
+    )
     if not item:
         raise HTTPException(status_code=404, detail="智能体不存在")
     return {"agent": await _serialize_agent(repo, item, current_user, include_configurable_items=True)}
@@ -317,11 +327,17 @@ async def update_agent(
 ):
     repo = AgentRepository(db)
     agent_slug = agent_id  # 兼容既有路径参数名；这里实际是 Agent.slug。
-    item = await repo.get_visible_by_slug(slug=agent_slug, user=current_user, kind="any")
+    item = await repo.get_visible_by_slug(
+        slug=agent_slug,
+        user=current_user,
+        kind="any",
+        for_update=True,
+    )
     if not item:
         raise HTTPException(status_code=404, detail="智能体不存在")
     if not user_can_manage_agent(current_user, item):
         raise HTTPException(status_code=403, detail="不能编辑非自己创建的智能体")
+    was_template = is_published_template(item)
 
     try:
         backend = get_agent_backend(item.backend_id)
@@ -354,6 +370,8 @@ async def update_agent(
             updated_by=str(current_user.uid),
             updater=current_user,
         )
+        if was_template or is_published_template(updated):
+            await sync_official_template_source(db, updated.slug)
     except AgentBackendNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
@@ -367,13 +385,22 @@ async def delete_agent(
 ):
     repo = AgentRepository(db)
     agent_slug = agent_id  # 兼容既有路径参数名；这里实际是 Agent.slug。
-    item = await repo.get_visible_by_slug(slug=agent_slug, user=current_user, kind="any")
+    item = await repo.get_visible_by_slug(
+        slug=agent_slug,
+        user=current_user,
+        kind="any",
+        for_update=True,
+    )
     if not item:
         raise HTTPException(status_code=404, detail="智能体不存在")
     if not user_can_manage_agent(current_user, item):
         raise HTTPException(status_code=403, detail="不能删除非自己创建的智能体")
     if is_builtin_agent(item):
         raise HTTPException(status_code=409, detail="内置智能体不能删除")
+    if await BotRepository(db).has_instances_for_bot_slug(item.slug):
+        raise HTTPException(status_code=409, detail="该智能体仍被常驻 Bot 实例引用，不能删除")
+    if await MarketRepository(db).has_active_official_source(item.slug):
+        raise HTTPException(status_code=409, detail="该智能体仍被官方市场作品引用，不能删除")
     await repo.delete(agent=item)
     return {"success": True}
 

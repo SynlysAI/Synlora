@@ -3,17 +3,13 @@
     <header class="bot-list-header">
       <div>
         <h2>常驻 Bot</h2>
-        <p>长期驻留、可派发与自动化的助手；由对话智能体提供能力。</p>
+        <p>长期执行任务，保留事项、运行与记忆。</p>
       </div>
       <div class="bot-list-actions">
-        <RouterLink to="/bot-templates" class="btn">
-          <Search :size="14" aria-hidden="true" />
-          模板库
+        <RouterLink v-if="!createOpen" to="/bot-templates" class="bot-list-recovery">
+          已移除的 Bot
         </RouterLink>
-        <RouterLink
-          to="/agent?prefill=%E5%B8%AE%E6%88%91%E5%88%9B%E5%BB%BA%E4%B8%80%E4%B8%AA%E5%B8%B8%E9%A9%BB%20Bot%EF%BC%9A"
-          class="btn btn-primary"
-        >
+        <RouterLink to="/agent-manage?tab=bots&create=1" class="btn btn-primary">
           <Plus :size="14" aria-hidden="true" />
           新建 Bot
         </RouterLink>
@@ -32,47 +28,95 @@
     >
       Bot 不可用 · 重试
     </button>
-    <p v-else-if="!instances.length" class="bot-list-state">
-      还没有常驻 Bot。从模板库启用，或用一句话新建。
-    </p>
-    <ul v-else class="bot-list" aria-label="常驻 Bot 列表">
-      <li v-for="instance in sortedInstances" :key="instance.instance_id">
-        <RouterLink :to="`/bots/${instance.instance_id}`" class="bot-list-item">
-          <BotAvatar :avatar="instance.display?.avatar" :name="botName(instance)" :size="28" />
-          <span class="bot-list-copy">
-            <span class="bot-list-name">{{ botName(instance) }}</span>
-            <span class="bot-list-meta">{{ botMeta(instance) }}</span>
+    <p v-else-if="!instances.length" class="bot-list-state">还没有常驻 Bot。从一个常用职责开始。</p>
+    <ExtensionCardGrid v-else :min-width="300" class="bot-card-grid" aria-label="常驻 Bot 列表">
+      <InfoCard
+        v-for="instance in sortedInstances"
+        :key="instance.instance_id"
+        :title="botName(instance)"
+        :subtitle="visibilityLabel(instance)"
+        :description="botCardDescription(instance)"
+        :status="cardStatus(instance)"
+        class="bot-card"
+        role="group"
+        tabindex="0"
+        :aria-label="`打开 ${botName(instance)}`"
+        @click="openBot(instance)"
+        @keydown.enter.self.prevent="openBot(instance)"
+        @keydown.space.self.prevent="openBot(instance)"
+      >
+        <template #icon>
+          <BotAvatar :avatar="instance.display?.avatar" :name="botName(instance)" :size="40" />
+        </template>
+
+        <template #card-more-action-corner>
+          <a-menu>
+            <a-menu-item key="settings" @click="openBotSettings(instance)">
+              <Settings2 :size="14" aria-hidden="true" />
+              Bot 设置
+            </a-menu-item>
+            <a-menu-item v-if="instance.can_share === true" key="share" @click="shareBot(instance)">
+              <Share2 :size="14" aria-hidden="true" />
+              分享到市场
+            </a-menu-item>
+            <a-menu-item key="lifecycle" @click="openBotLifecycle(instance)">
+              <SlidersHorizontal :size="14" aria-hidden="true" />
+              {{ instance.visibility === 'workspace' ? '工作区管理' : '实例管理' }}
+            </a-menu-item>
+          </a-menu>
+        </template>
+
+        <template #tags>
+          <span v-for="tag in capabilityTags(instance)" :key="tag" class="card-tag tag-gray">
+            {{ tag }}
           </span>
-          <span class="bot-list-chips">
-            <span v-if="needsYou(instance)" class="bot-list-badge">
-              {{ needsYou(instance) > 99 ? '99+' : needsYou(instance) }}
-            </span>
-            <span class="bot-list-chip">{{ visibilityLabel(instance) }}</span>
-            <span class="bot-list-chip" :class="`bot-list-chip--${statusTone(instance)}`">
-              {{ botStatusLabel(instance) }}
-            </span>
-          </span>
-        </RouterLink>
-      </li>
-    </ul>
+        </template>
+      </InfoCard>
+    </ExtensionCardGrid>
+
+    <BotCreateDialog
+      :open="createOpen"
+      :initial-draft-id="initialDraftId"
+      :initial-source-mode="initialSourceMode"
+      :initial-workspace-id="initialWorkspaceId"
+      @close="closeCreate"
+      @created="handleCreated"
+    />
   </section>
 </template>
 
 <script setup>
-import { computed, onMounted } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
-import { Loader2, Plus, Search } from '@lucide/vue'
+import { useRoute, useRouter } from 'vue-router'
+import { Loader2, Plus, Share2, Settings2, SlidersHorizontal } from '@lucide/vue'
 import BotAvatar from '@/components/BotAvatar.vue'
+import BotCreateDialog from '@/components/bots/BotCreateDialog.vue'
+import ExtensionCardGrid from '@/components/extensions/ExtensionCardGrid.vue'
+import InfoCard from '@/components/shared/InfoCard.vue'
 import { useBotsStore } from '@/stores/bots'
 import { botUsesPlane } from '@/utils/botRuns'
+import { botSettingsHref } from '@/utils/botNavigation'
 import {
+  botCapabilityLabel,
   botIsArchived,
   botStatusDetail,
   botStatusLabel
 } from '@/utils/botPresentation'
 
+const router = useRouter()
+const route = useRoute()
 const botsStore = useBotsStore()
 const { instances, isLoading, error, planeAccountLinked } = storeToRefs(botsStore)
+const createOpen = ref(false)
+const initialDraftId = computed(() =>
+  typeof route.query.draft_id === 'string' ? route.query.draft_id : ''
+)
+const initialSourceMode = computed(() => {
+  const value = String(route.query.source || '')
+  return ['template', 'agent', 'dedicated'].includes(value) ? value : ''
+})
+const initialWorkspaceId = computed(() => String(route.query.workspace_id || ''))
 
 const sortedInstances = computed(() =>
   [...instances.value].sort((left, right) => {
@@ -95,12 +139,6 @@ const visibilityLabel = (instance) => {
   if (instance.visibility === 'team') return '团队'
   return '个人'
 }
-const statusTone = (instance) => {
-  if (botIsArchived(instance)) return 'muted'
-  if (instance.status === 'ACTIVE') return 'active'
-  if (instance.status === 'INVALID') return 'danger'
-  return 'warning'
-}
 const botMeta = (instance) => {
   if (botIsArchived(instance) || instance.status === 'INVALID' || instance.binding_error) {
     return botStatusDetail(instance)
@@ -115,6 +153,92 @@ const botMeta = (instance) => {
   if (counts.in_progress) return `${counts.in_progress} 进行中`
   return instance.bot?.purpose || '暂无事项'
 }
+const hasAttentionStatus = (instance) =>
+  botIsArchived(instance) ||
+  instance.status === 'INVALID' ||
+  instance.status === 'PENDING_BINDING' ||
+  Boolean(instance.binding_error)
+const botCardDescription = (instance) => {
+  const purpose = String(instance.bot?.purpose || '').trim()
+  if (hasAttentionStatus(instance)) {
+    const detail = botStatusDetail(instance)
+    return purpose ? `${detail} · ${purpose}` : detail
+  }
+  return purpose || botMeta(instance)
+}
+const cardStatus = (instance) => {
+  if (botIsArchived(instance)) {
+    return { label: botStatusLabel(instance), level: 'info', showDot: false }
+  }
+  if (instance.status === 'INVALID') {
+    return { label: botStatusLabel(instance), level: 'error', showDot: false }
+  }
+  if (instance.binding_error) {
+    return { label: botStatusLabel(instance), level: 'warning', showDot: false }
+  }
+  if (needsYou(instance)) {
+    return {
+      label: `${needsYou(instance) > 99 ? '99+' : needsYou(instance)} 待处理`,
+      level: 'warning',
+      showDot: false
+    }
+  }
+  return {
+    label: botStatusLabel(instance),
+    level: instance.status === 'ACTIVE' ? 'success' : 'warning',
+    showDot: false
+  }
+}
+const capabilityTags = (instance) => {
+  const labels = botCapabilityLabel(instance)
+    .split('·')
+    .map((item) => item.trim())
+    .filter(Boolean)
+  return labels.slice(0, 2)
+}
+const openBot = (instance) => router.push(`/bots/${instance.instance_id}`)
+const openBotSettings = (instance) =>
+  router.push(botSettingsHref(instance.instance_id, instance, 'profile'))
+const openBotLifecycle = (instance) =>
+  router.push(
+    botSettingsHref(
+      instance.instance_id,
+      instance,
+      instance.visibility === 'workspace' ? 'workspace' : 'lifecycle'
+    )
+  )
+const shareBot = (instance) =>
+  router.push({
+    path: '/market',
+    query: { share: '1', source: instance.bot_slug, preset_type: 'bot' }
+  })
+const closeCreate = () => {
+  createOpen.value = false
+  if (route.query.create) {
+    router
+      .replace({
+        query: {
+          ...route.query,
+          create: undefined,
+          draft_id: undefined,
+          source: undefined,
+          workspace_id: undefined
+        }
+      })
+      .catch(() => undefined)
+  }
+}
+const handleCreated = async (instance) => {
+  createOpen.value = false
+  await botsStore.loadInstances({ force: true }).catch(() => undefined)
+  if (instance?.instance_id) {
+    await router.push(
+      instance.visibility === 'workspace'
+        ? `/bots/${instance.instance_id}/settings/workspace?manage=1`
+        : `/bots/${instance.instance_id}`
+    )
+  }
+}
 
 const refresh = () => {
   botsStore.loadInstances({ force: true }).catch(() => undefined)
@@ -123,13 +247,22 @@ const refresh = () => {
 onMounted(() => {
   botsStore.loadInstances().catch(() => undefined)
 })
+
+watch(
+  () => route.query.create,
+  (value) => {
+    createOpen.value = value === '1'
+  },
+  { immediate: true }
+)
 </script>
 
-<style scoped>
+<style scoped lang="less">
+@import '@/assets/css/responsive.less';
+
 .bot-list-panel {
   display: flex;
   flex-direction: column;
-  gap: 14px;
 }
 
 .bot-list-header {
@@ -137,6 +270,7 @@ onMounted(() => {
   align-items: flex-start;
   justify-content: space-between;
   gap: 16px;
+  padding: 16px var(--page-padding) 0;
 }
 
 .bot-list-header h2 {
@@ -152,104 +286,137 @@ onMounted(() => {
 
 .bot-list-actions {
   display: flex;
+  align-items: center;
   gap: 8px;
 }
 
-.bot-list-state {
-  margin: 0;
-  padding: 24px;
-  border: 1px dashed var(--gray-200);
-  border-radius: 8px;
-  color: var(--color-text-tertiary);
-  font-size: 12px;
-  text-align: center;
-  background: transparent;
-}
-
-.bot-list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.bot-list-item {
-  display: flex;
+.bot-list-recovery {
+  display: inline-flex;
+  min-height: 34px;
   align-items: center;
-  gap: 10px;
-  padding: 9px 12px;
-  border: 1px solid var(--gray-150);
-  border-radius: 8px;
-  color: inherit;
-  background: var(--gray-0);
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  text-decoration: none;
 }
 
-.bot-list-item:hover {
+.bot-list-recovery:hover,
+.bot-list-recovery:focus-visible {
+  color: var(--main-color);
+  text-decoration: underline;
+}
+
+.bot-list-actions .btn {
+  display: inline-flex;
+  min-height: 34px;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border: 1px solid var(--gray-200);
+  border-radius: 7px;
+  color: var(--gray-1000);
+  background: var(--gray-0);
+  font-size: 12px;
+  text-decoration: none;
+}
+
+.bot-list-actions .btn:hover {
   border-color: var(--gray-300);
   background: var(--gray-25);
 }
 
-.bot-list-copy {
-  display: flex;
-  min-width: 0;
-  flex: 1;
-  flex-direction: column;
+.bot-list-actions .btn-primary {
+  border-color: var(--main-color);
+  color: var(--gray-0);
+  background: var(--main-color);
 }
 
-.bot-list-name {
-  overflow: hidden;
-  font-size: 13px;
-  font-weight: 500;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.bot-list-actions .btn-primary:hover {
+  border-color: var(--main-600);
+  background: var(--main-600);
 }
 
-.bot-list-meta {
-  overflow: hidden;
+.bot-list-state {
+  margin: 16px var(--page-padding) 0;
+  padding: 48px 24px;
   color: var(--color-text-tertiary);
-  font-size: 11px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.bot-list-chips {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.bot-list-badge {
-  min-width: 18px;
-  padding: 1px 5px;
-  border-radius: 999px;
-  background: var(--color-primary-500);
-  color: #fff;
-  font-size: 10px;
+  font-size: 13px;
   text-align: center;
+  background: transparent;
 }
 
-.bot-list-chip {
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: var(--gray-100);
-  color: var(--color-text-secondary);
-  font-size: 10px;
+.bot-card {
+  min-height: 190px;
 }
 
-.bot-list-chip--active {
-  background: var(--color-primary-50);
-  color: var(--color-primary-700);
+.bot-card:focus-visible {
+  outline: 2px solid var(--main-300);
+  outline-offset: 2px;
 }
 
-.bot-list-chip--warning {
-  background: var(--color-warning-50);
-  color: var(--color-warning-700);
+.bot-card :deep(.info-card-tags) {
+  justify-content: flex-start;
+  margin-top: auto;
 }
 
-.bot-list-chip--danger {
-  background: var(--color-error-50);
-  color: var(--color-error-700);
+@media @phone-layout {
+  .bot-list-header {
+    align-items: stretch;
+    flex-direction: column;
+    gap: 8px;
+    padding-top: 10px;
+  }
+
+  .bot-list-header > div:first-child p {
+    display: none;
+  }
+
+  .bot-list-actions {
+    width: 100%;
+    gap: 8px;
+  }
+
+  .bot-list-actions .btn {
+    flex: 1;
+    min-height: @touch-target;
+    justify-content: center;
+    white-space: nowrap;
+  }
+
+  .bot-list-recovery {
+    min-height: @touch-target;
+  }
+
+  .bot-card-grid {
+    grid-template-columns: minmax(0, 1fr) !important;
+    gap: 10px;
+    padding: 10px 12px 16px;
+  }
+
+  .bot-card {
+    min-height: 0;
+  }
+
+  .bot-card :deep(.info-card-header) {
+    align-items: flex-start;
+  }
+
+  .bot-card :deep(.info-card-name) {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .bot-card :deep(.info-card-desc) {
+    line-height: 1.55;
+  }
+
+  .bot-card :deep(.info-card-tags) {
+    margin-top: 0;
+  }
+
+  .bot-card :deep(.card-more-action-trigger) {
+    width: @touch-target;
+    min-width: @touch-target;
+    height: @touch-target;
+  }
 }
 </style>

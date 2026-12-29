@@ -15,6 +15,7 @@ ERROR_STATUS: dict[str, int] = {
     "bot_not_askable": 403,
     "bot_item_not_found": 404,
     "bot_item_already_closed": 409,
+    "bot_decision_forbidden": 403,
     "bot_decision_expired": 409,
     "bot_decision_already_answered": 409,
     "bot_run_busy": 429,

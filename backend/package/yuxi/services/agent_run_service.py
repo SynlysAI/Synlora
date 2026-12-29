@@ -236,6 +236,9 @@ def _compact_semantic_stream_event(stream_event: dict) -> dict:
 
 def _compact_tool_stream_event(event: dict) -> dict:
     compact = {key: event[key] for key in ("method",) if event.get(key)}
+    namespace = event.get("namespace")
+    if isinstance(namespace, list) and namespace:
+        compact["namespace"] = [str(item) for item in namespace]
     data = event.get("data")
     if isinstance(data, dict):
         compact_data = {

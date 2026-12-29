@@ -134,6 +134,21 @@ async def resolve_configured_runtime_tools(context, *, unattended: bool = False)
             selected_tool_names.add("present_artifacts")
             selected_tool_sources["present_artifacts"] = "local"
 
+        # 大结果续读是文件/工具输出契约的一部分，不依赖每个智能体单独勾选。
+        result_reader = buildin_tools.get("read_tool_result")
+        if result_reader is not None and "read_tool_result" not in selected_tool_names:
+            selected_tools.append(result_reader)
+            selected_tool_names.add("read_tool_result")
+            selected_tool_sources["read_tool_result"] = "local"
+
+        # 公开网页读取与搜索同源启停：仅配置 web_search 的智能体也能读取搜索结果正文。
+        if "web_search" in selected_tool_names and "web_fetch" not in selected_tool_names:
+            web_fetch = buildin_tools.get("web_fetch")
+            if web_fetch is not None:
+                selected_tools.append(web_fetch)
+                selected_tool_names.add("web_fetch")
+                selected_tool_sources["web_fetch"] = "local"
+
         # 去重后的 MCP server 列表(保持配置顺序)
         selected_mcp_servers: set[str] = set()
         server_names: list[str] = []

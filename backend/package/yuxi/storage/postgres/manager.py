@@ -23,7 +23,7 @@ from yuxi.utils import logger
 from yuxi.utils.singleton import SingletonMeta
 
 AGENT_RUN_TERMINAL_STATUS_SQL = ", ".join(f"'{status}'" for status in AGENT_RUN_TERMINAL_STATUSES)
-BUSINESS_SCHEMA_VERSION = 23
+BUSINESS_SCHEMA_VERSION = 24
 KNOWLEDGE_SCHEMA_VERSION = 2
 SCHEMA_VERSION_TABLE = "yuxi_schema_migrations"
 # 常驻 Bot 账本表：迁移时按模型定义创建，避免手写 DDL 与模型漂移。
@@ -44,6 +44,7 @@ BOT_M5_TABLES = (
     "bot_alert_states",
 )
 BOT_DEFINITION_TABLES = ("bot_definition_revisions",)
+MARKET_TABLES = ("market_listings", "market_revisions")
 AGENT_RUN_LEASE_SCHEMA_STATEMENTS = (
     "ALTER TABLE IF EXISTS agent_runs ADD COLUMN IF NOT EXISTS worker_id VARCHAR(128)",
     "ALTER TABLE IF EXISTS agent_runs ADD COLUMN IF NOT EXISTS heartbeat_at TIMESTAMP WITHOUT TIME ZONE",
@@ -900,6 +901,30 @@ class PostgresManager(metaclass=SingletonMeta):
                     VALUES ('business', 23, CURRENT_TIMESTAMP)
                     ON CONFLICT (domain) DO UPDATE
                     SET version = 23, applied_at = EXCLUDED.applied_at
+                """)
+            )
+
+    async def upgrade_market_schema(self) -> None:
+        """创建市场作品与不可变修订表，并原子记录 business v24。"""
+        self._check_initialized()
+        async with self.async_engine.begin() as conn:
+            version = await conn.scalar(
+                text(f"SELECT version FROM {SCHEMA_VERSION_TABLE} WHERE domain = 'business' FOR UPDATE")
+            )
+            if version == 24:
+                return
+            if version not in (None, 23):
+                raise RuntimeError(f"Unsupported business schema version: {version}")
+            tables = [BusinessBase.metadata.tables[name] for name in MARKET_TABLES]
+            await conn.run_sync(
+                lambda sync_conn: BusinessBase.metadata.create_all(sync_conn, tables=tables, checkfirst=True)
+            )
+            await conn.execute(
+                text(f"""
+                    INSERT INTO {SCHEMA_VERSION_TABLE} (domain, version, applied_at)
+                    VALUES ('business', 24, CURRENT_TIMESTAMP)
+                    ON CONFLICT (domain) DO UPDATE
+                    SET version = 24, applied_at = EXCLUDED.applied_at
                 """)
             )
 

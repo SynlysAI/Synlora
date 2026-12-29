@@ -435,9 +435,14 @@ def test_serialize_instance_matches_contract_shape():
 
 def test_serialize_item_hides_decision_unless_needs_you():
     decision = {"kind": "question", "questions": []}
-    waiting = bot_service.serialize_item(_item(status="NEEDS_YOU", decision=decision))
-    assert waiting["decision"] == decision
+    waiting = bot_service.serialize_item(_item(status="NEEDS_YOU", decision=decision), viewer_uid="u1")
+    assert waiting["decision"] == {**decision, "can_answer": True}
     assert "closed_at" not in waiting
+
+    hidden = bot_service.serialize_item(_item(status="NEEDS_YOU", decision=decision), viewer_uid="u2")
+    assert hidden["decision"]["can_answer"] is False
+    assert hidden["decision"]["blocked_reason"] == "not_requester"
+    assert "questions" not in hidden["decision"]
 
     answered = bot_service.serialize_item(_item(status="IN_PROGRESS", decision=decision))
     assert answered["decision"] is None
@@ -445,6 +450,57 @@ def test_serialize_item_hides_decision_unless_needs_you():
     closed = bot_service.serialize_item(_item(status="CLOSED", closed_reason="completed", closed_at=utc_now_naive()))
     assert closed["closed_reason"] == "completed"
     assert closed["closed_at"] is not None
+
+
+def test_serialize_instance_reports_effective_approval_policy():
+    normal = bot_service.serialize_instance(_instance(approval_mode="always_trust"))
+    assert normal["effective_approval_mode"] == "always_trust"
+    assert normal["approval_mode_source"] == "instance"
+    assert normal["approval_mode_locked"] is False
+
+    weekly = bot_service.serialize_instance(
+        _instance(
+            approval_mode="always_trust",
+            manifest_snapshot={
+                "capabilities": {"roles": ["research.weekly_report"]},
+                "approval": "default",
+            },
+        )
+    )
+    assert weekly["effective_approval_mode"] == "default"
+    assert weekly["approval_mode_source"] == "definition_lock"
+    assert weekly["approval_mode_locked"] is True
+    assert weekly["approval_mode_lock_reason"] == "weekly_report_write_requires_approval"
+
+
+def test_serialize_event_keeps_trusted_mirror_and_redacts_user_view():
+    event = SimpleNamespace(
+        seq=7,
+        item_id="item-1",
+        instance_id="instance-1",
+        type="item.needs_you",
+        payload={
+            "decision": {
+                "kind": "question",
+                "run_id": "run-1",
+                "required_actor_uid": "u1",
+                "created_at": "2026-12-29T00:00:00Z",
+                "expires_at": "2026-12-30T00:00:00Z",
+                "questions": [{"question_id": "q1", "question": "私有问题"}],
+            },
+            "evidence_refs": [],
+        },
+        created_at=utc_now_naive(),
+    )
+
+    trusted = bot_service.serialize_event(event, can_view_decision=True)
+    assert "required_actor_uid" not in trusted["payload"]["decision"]
+    assert trusted["payload"]["decision"]["questions"][0]["question"] == "私有问题"
+
+    hidden = bot_service.serialize_event(event)
+    assert hidden["payload"]["decision"]["can_answer"] is False
+    assert hidden["payload"]["decision"]["blocked_reason"] == "not_requester"
+    assert "questions" not in hidden["payload"]["decision"]
 
 
 def test_serialize_item_includes_done_means_and_close_note():
@@ -698,10 +754,12 @@ def test_build_decision_combines_parallel_approval_requests():
             },
         },
         run_id="run-1",
+        required_actor_uid="u1",
     )
 
     assert decision is not None
     assert decision["kind"] == "approval"
+    assert decision["required_actor_uid"] == "u1"
     assert decision["action_request_count"] == 2
     assert decision["tool"]["name"] == "execute ×2"
     assert "result-a.json" in decision["tool"]["args_preview"]

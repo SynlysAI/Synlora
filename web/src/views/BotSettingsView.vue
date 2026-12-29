@@ -4,7 +4,7 @@
       <Loader2 :size="16" class="spinning" />
       正在读取 Bot…
     </div>
-    <div v-else-if="loadError && !instance" class="page-state page-state--error" role="alert">
+    <div v-else-if="loadError" class="page-state page-state--error" role="alert">
       <span>{{ loadError }}</span>
       <button type="button" class="btn" @click="refresh">重试</button>
     </div>
@@ -102,6 +102,7 @@ import BotWorkspaceBindingPanel from '@/components/bots/BotWorkspaceBindingPanel
 import { botApi } from '@/apis/bot_api'
 import { useBotsStore } from '@/stores/bots'
 import { botIsArchived } from '@/utils/botPresentation'
+import { loadBotSettingsInstance } from '@/utils/botNavigation'
 
 const modules = [
   {
@@ -195,10 +196,17 @@ const refresh = async () => {
     instance.value = null
     return
   }
+  instance.value = null
   loading.value = true
   loadError.value = ''
   try {
-    instance.value = await botApi.getInstance(instanceId.value, { manage: manageContext.value })
+    instance.value = await loadBotSettingsInstance({
+      instanceId: instanceId.value,
+      manageContext: manageContext.value,
+      getInstance: (id, params) => botApi.getInstance(id, params),
+      removeManageContext: () =>
+        router.replace({ query: { ...route.query, manage: undefined } })
+    })
   } catch (failure) {
     loadError.value =
       failure?.response?.data?.detail?.message || failure?.message || '无法读取 Bot 设置'

@@ -2,13 +2,14 @@
 name: ars-academic-paper
 description: 学术论文写作全流程：配置访谈、文献整合、结构选型（IMRaD 等 6 种）、论证链构建、分节起草、引用合规与双语摘要、模拟评审与修订、格式转换。用户要"写论文、论文大纲、写摘要、修改论文、解析审稿意见、做修订路线图、查引用、转格式、生成 AI 使用声明"时用。
 version: "1.0"
+tool_dependencies: ["web_search", "web_fetch"]
 ---
 
 # 学术论文写作（Academic Paper）
 
 > **平台适配（优先级高于本技能正文中的任何工具指导）**
 >
-> - 公网检索用 `web_search`；需要深入读取命中页面时，可在沙盒中用 `execute`（curl）获取。
+> - 公网检索用 `web_search`；深入读取命中页面用 `web_fetch`。工具未装配时说明公开网页读取不可用，不得改用 `execute` 直接访问网络。
 > - 计算/数据处理用 `execute`（Python）；文件读写用 `read_file` / `write_file` / `ls`。
 > - 阶段间确认点用 `ask_user_question` 向用户征询，不自动跳过诚信与评审类关键确认。
 > - 一切产物写入 `outputs/` 目录并用 `present_artifacts` 展示给用户；引用格式默认 APA 7。

@@ -150,6 +150,8 @@ async def start_bot_run(
     weekly_report = (grant or {}).get("weekly_report")
     if weekly_report is not None and not isinstance(weekly_report, dict):
         raise BotError("plane_mcp_error", "周报授权格式无效")
+    if isinstance(weekly_report, dict) and kind in UNATTENDED_RUN_KINDS:
+        raise BotError("bot_unattended_not_approved", "周报 Bot 只支持人工派发")
     weekly_token = str(weekly_report.get("token") or "") if isinstance(weekly_report, dict) else ""
     if isinstance(weekly_report, dict) and not weekly_token:
         raise BotError("plane_mcp_error", "周报 MCP 凭证缺失")
@@ -319,9 +321,13 @@ async def cancel_bot_run(db: AsyncSession, *, item: BotItem, run_uid: str) -> bo
 
 
 def build_decision_from_interrupt(
-    chunk: dict[str, Any], *, run_id: str, expires_at: datetime | None = None
+    chunk: dict[str, Any],
+    *,
+    run_id: str,
+    required_actor_uid: str,
+    expires_at: datetime | None = None,
 ) -> dict[str, Any] | None:
-    """把运行中断块转换为协议里的决策对象。"""
+    """把运行中断块转换为绑定发起人的协议决策对象。"""
     now = utc_now_naive()
     default_expiry = now + timedelta(hours=DECISION_TTL_HOURS)
     status = str(chunk.get("status") or "")
@@ -362,6 +368,7 @@ def build_decision_from_interrupt(
         return {
             "kind": "approval",
             "run_id": run_id,
+            "required_actor_uid": required_actor_uid,
             "created_at": format_utc_datetime(now),
             "expires_at": format_utc_datetime(
                 min(default_expiry, expires_at.replace(tzinfo=None)) if expires_at is not None else default_expiry
@@ -400,6 +407,7 @@ def build_decision_from_interrupt(
             return {
                 "kind": "question",
                 "run_id": run_id,
+                "required_actor_uid": required_actor_uid,
                 "created_at": format_utc_datetime(now),
                 "expires_at": format_utc_datetime(
                     min(default_expiry, expires_at.replace(tzinfo=None)) if expires_at is not None else default_expiry
@@ -484,6 +492,7 @@ async def project_bot_run(db: AsyncSession, *, item: BotItem) -> None:
             return
         decision = await _decision_from_stream(
             run_id=str(run.id),
+            run_uid=str(run.uid),
             expires_at=_weekly_report_grant_expiry(run),
         )
         if decision is None:
@@ -601,7 +610,9 @@ async def project_progress(db: AsyncSession, *, item: BotItem) -> None:
     await db.commit()
 
 
-async def _decision_from_stream(*, run_id: str, expires_at: datetime | None = None) -> dict[str, Any] | None:
+async def _decision_from_stream(
+    *, run_id: str, run_uid: str, expires_at: datetime | None = None
+) -> dict[str, Any] | None:
     """从运行事件流里恢复中断负载（钩子失败或投影延迟时的兜底）。"""
     try:
         envelopes = await list_run_stream_events(run_id, after_seq="0-0", limit=200)
@@ -612,7 +623,12 @@ async def _decision_from_stream(*, run_id: str, expires_at: datetime | None = No
             continue
         inner = (row.get("payload") or {}).get("payload") or {}
         chunk = inner.get("chunk") if isinstance(inner.get("chunk"), dict) else {}
-        decision = build_decision_from_interrupt(chunk, run_id=run_id, expires_at=expires_at)
+        decision = build_decision_from_interrupt(
+            chunk,
+            run_id=run_id,
+            required_actor_uid=run_uid,
+            expires_at=expires_at,
+        )
         if decision is not None:
             return decision
     return None
@@ -649,10 +665,13 @@ async def notify_bot_run_interrupt(*, run_id: str, chunk: dict[str, Any]) -> Non
             if item is None or item.status == "CLOSED":
                 return
             run = await AgentRunRepository(db).get_run(str(run_id))
+            if run is None:
+                return
             decision = build_decision_from_interrupt(
                 chunk,
                 run_id=str(run_id),
-                expires_at=_weekly_report_grant_expiry(run) if run is not None else None,
+                required_actor_uid=str(run.uid),
+                expires_at=_weekly_report_grant_expiry(run),
             )
             service = _bot_service()
             await service.mark_item_needs_you(

@@ -55,6 +55,33 @@ const agentForm = reactive({
   icon: ''
 })
 
+const agentCreationTemplates = [
+  {
+    key: 'general',
+    name: '通用助手',
+    description: '回答问题并整理日常资料',
+    icon: Bot
+  },
+  {
+    key: 'research',
+    name: '研究助手',
+    description: '检索资料并形成有依据的结论',
+    icon: Microscope
+  },
+  {
+    key: 'data',
+    name: '数据分析',
+    description: '检查数据并解释变化',
+    icon: Settings2
+  },
+  {
+    key: 'content',
+    name: '内容整理',
+    description: '提炼信息并组织清晰内容',
+    icon: Wrench
+  }
+]
+
 // 基本配置的原始基线，用于在标题栏显示「有修改」状态。slug / backend_id
 // 仅在创建模式可编辑，因此新建时不参与比对。
 const originalAgentForm = ref({ name: '', description: '', icon: '' })
@@ -270,6 +297,13 @@ const openCreate = () => {
   focusAgentNameInput()
 }
 
+const applyAgentTemplate = (template) => {
+  agentForm.name = template.name
+  agentForm.description = template.description
+  agentForm.backend_id = DEFAULT_AGENT_BACKEND_ID
+  focusAgentNameInput()
+}
+
 const openEdit = async (agent) => {
   const agentId = typeof agent === 'string' ? agent : agent?.id
   if (!agentId) return
@@ -459,6 +493,27 @@ defineExpose({
 
       <div class="agent-modal-main">
         <section v-show="agentModalActiveTab === 'basic'" class="agent-modal-section">
+          <div v-if="!editingAgentId" class="agent-template-picker">
+            <div class="agent-template-heading">
+              <strong>从常用职责开始</strong>
+              <span>选择后仍可修改全部配置。</span>
+            </div>
+            <div class="agent-template-grid">
+              <button
+                v-for="template in agentCreationTemplates"
+                :key="template.key"
+                type="button"
+                class="agent-template-card"
+                @click="applyAgentTemplate(template)"
+              >
+                <component :is="template.icon" :size="18" aria-hidden="true" />
+                <span>
+                  <strong>{{ template.name }}</strong>
+                  <small>{{ template.description }}</small>
+                </span>
+              </button>
+            </div>
+          </div>
           <div class="agent-profile-header">
             <div class="agent-icon-preview" aria-label="智能体图标、名称与后端">
               <div class="agent-profile-main">
@@ -1088,6 +1143,79 @@ defineExpose({
   to {
     transform: rotate(360deg);
   }
+}
+
+.agent-template-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 18px;
+  padding: 14px;
+  border: 1px solid var(--gray-150);
+  border-radius: 8px;
+  background: var(--gray-25);
+}
+
+.agent-template-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.agent-template-heading strong {
+  font-size: 13px;
+}
+
+.agent-template-heading span {
+  color: var(--color-text-tertiary);
+  font-size: 11px;
+}
+
+.agent-template-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.agent-template-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 10px;
+  border: 1px solid var(--gray-150);
+  border-radius: 7px;
+  color: var(--color-text-secondary);
+  background: var(--gray-0);
+  cursor: pointer;
+  text-align: left;
+}
+
+.agent-template-card:hover {
+  border-color: var(--main-color);
+}
+
+.agent-template-card > svg {
+  flex: 0 0 auto;
+  color: var(--main-700);
+}
+
+.agent-template-card > span {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.agent-template-card strong {
+  color: var(--gray-1000);
+  font-size: 12px;
+}
+
+.agent-template-card small {
+  color: var(--color-text-tertiary);
+  font-size: 10px;
+  line-height: 1.45;
 }
 
 @media (max-width: 768px) {
