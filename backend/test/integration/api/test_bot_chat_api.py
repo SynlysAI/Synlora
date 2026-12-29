@@ -78,6 +78,20 @@ async def test_chat_endpoint_only_returns_current_users_dispatch_turns(integrati
     assert response.status_code == 200, response.text
     assert [item["item_id"] for item in response.json()["items"]] == [str(own.id)]
 
+    compat_response = await integration.client.get(
+        f"/api/v1/bots/{instance_id}/chat",
+        headers=integration.member,
+    )
+    assert compat_response.status_code == 200, compat_response.text
+    assert [item["item_id"] for item in compat_response.json()["items"]] == [str(own.id)]
+
+    denied = await integration.client.get(
+        f"/api/v1/bots/{instance_id}/chat",
+        headers=integration.admin,
+    )
+    assert denied.status_code == 404
+    assert denied.json()["code"] == "bot_instance_not_found"
+
 
 @pytest.mark.asyncio
 async def test_memory_api_keeps_upkeep_revision_pending_until_confirmed(integration):

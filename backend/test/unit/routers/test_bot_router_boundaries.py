@@ -309,3 +309,24 @@ def test_compat_user_attaches_plane_workspace_admin_claim(monkeypatch):
     )
     router._apply_plane_admin_claim(unsigned, "Bearer token")
     assert not hasattr(unsigned, "plane_admin_workspace_id")
+
+
+@pytest.mark.asyncio
+async def test_compat_chat_reads_only_the_current_users_private_turns(monkeypatch):
+    """Plane 兼容面沿用当前用户过滤，不新增跨用户会话投影。"""
+    router = importlib.import_module("server.routers.bot_compat_router")
+    user = SimpleNamespace(uid="plane:member-1")
+    captured = {}
+
+    async def list_chat(db, *, user, instance_id, limit):
+        captured.update({"db": db, "user": user, "instance_id": instance_id, "limit": limit})
+        return [{"item_id": "item-1"}]
+
+    monkeypatch.setattr(bot_service, "require_enabled", lambda: None)
+    monkeypatch.setattr(bot_service, "list_chat", list_chat)
+    db = object()
+
+    response = await router.list_chat("bot-1", limit=20, user=user, db=db)
+
+    assert response == {"items": [{"item_id": "item-1"}]}
+    assert captured == {"db": db, "user": user, "instance_id": "bot-1", "limit": 20}
