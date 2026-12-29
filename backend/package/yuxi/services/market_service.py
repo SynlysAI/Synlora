@@ -13,8 +13,8 @@ from typing import Any
 from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from yuxi.agents.buildin import get_agent_backend
 from yuxi.agents.bot_manifest import BotDeclarationError
+from yuxi.agents.buildin import get_agent_backend
 from yuxi.agents.manifest import AgentManifestError
 from yuxi.models.providers.cache import model_cache
 from yuxi.permissions.resource_permission import normalize_permission_config, scope_matches

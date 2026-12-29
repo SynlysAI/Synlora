@@ -13,7 +13,6 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from yuxi.agents.buildin import get_agent_backend
 from yuxi.agents.bot_manifest import (
     BOT_CATEGORIES,
     BOT_EVENT_KEYS,
@@ -24,6 +23,7 @@ from yuxi.agents.bot_manifest import (
     BotDeclarationError,
     parse_bot_declaration,
 )
+from yuxi.agents.buildin import get_agent_backend
 from yuxi.repositories.agent_repository import (
     AgentRepository,
     published_bot,
