@@ -389,8 +389,8 @@ def test_synlora_tools_never_leak_into_default_buildin_category():
 
 
 @pytest.mark.asyncio
-async def test_runtime_tools_always_register_present_artifacts(monkeypatch):
-    """交付工具不能依赖智能体手动勾选，否则模型会认为它不存在。"""
+async def test_runtime_tools_always_register_present_artifacts_and_result_reader(monkeypatch):
+    """交付与大结果续读不能依赖智能体手动勾选，否则模型会回退到命令解析。"""
     from types import SimpleNamespace
 
     from yuxi.agents.toolkits.service import resolve_configured_runtime_tools
@@ -398,7 +398,34 @@ async def test_runtime_tools_always_register_present_artifacts(monkeypatch):
     monkeypatch.setattr("yuxi.agents.skills.runtime.resolve_skill_gated_tools", lambda _context: [])
     context = SimpleNamespace(tools=["ocr_parse_file"], mcps=[], plane_runtime=None, thread_id="thread-1")
     tools = await resolve_configured_runtime_tools(context)
-    assert "present_artifacts" in {tool.name for tool in tools}
+    assert {"present_artifacts", "read_tool_result"} <= {tool.name for tool in tools}
+
+
+@pytest.mark.asyncio
+async def test_web_search_selection_also_registers_web_fetch(monkeypatch):
+    """仅勾选 web_search 的智能体也要获得受控的公开网页读取工具。"""
+    from types import SimpleNamespace
+
+    from yuxi.agents.toolkits import service as toolkit_service
+
+    fake_tools = [
+        SimpleNamespace(name="web_search"),
+        SimpleNamespace(name="web_fetch"),
+        SimpleNamespace(name="read_tool_result"),
+        SimpleNamespace(name="present_artifacts"),
+    ]
+    monkeypatch.setattr(toolkit_service, "get_tool_instances_by_category", lambda _category: fake_tools)
+    monkeypatch.setattr("yuxi.agents.skills.runtime.resolve_skill_gated_tools", lambda _context: [])
+    context = SimpleNamespace(tools=["web_search"], mcps=[], plane_runtime=None, thread_id="thread-1")
+
+    tools = await toolkit_service.resolve_configured_runtime_tools(context)
+
+    assert [tool.name for tool in tools] == [
+        "web_search",
+        "present_artifacts",
+        "read_tool_result",
+        "web_fetch",
+    ]
 
 
 @pytest.mark.asyncio

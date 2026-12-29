@@ -1,5 +1,6 @@
 """SSRF 防护（DNS rebinding）相关测试。"""
 
+import asyncio
 import ipaddress
 import socket
 
@@ -13,6 +14,7 @@ from yuxi.knowledge.utils.url_fetcher import (
     is_blocked_address,
     resolve_hostname_addresses,
 )
+from yuxi.knowledge.utils.url_validator import validate_public_url
 
 
 class RecordingBackend(httpcore.AsyncNetworkBackend):
@@ -213,3 +215,86 @@ async def test_transport_wires_ssrf_backend_into_pool(monkeypatch):
 
     assert recording.calls, "SSRFGuardTransport 未接入 SSRFGuardBackend"
     assert recording.calls[0][0] == "93.184.216.34"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://user:pass@example.com/page",
+        "https://example.com:8443/page",
+        "ftp://example.com/page",
+        "https://example.com/\npage",
+        "https://example.com\\@127.0.0.1/",
+    ],
+)
+def test_public_url_rejects_credentials_ports_scheme_and_controls(url):
+    is_valid, _error = validate_public_url(url)
+    assert is_valid is False
+
+
+async def test_fetch_url_document_success_returns_metadata_and_allows_json(monkeypatch):
+    monkeypatch.setattr(
+        url_fetcher,
+        "SSRFGuardTransport",
+        lambda: httpx.MockTransport(
+            lambda _request: httpx.Response(
+                200,
+                headers={"Content-Type": "application/json; charset=utf-8"},
+                content=b'{"ok": true}',
+            )
+        ),
+    )
+
+    document = await url_fetcher.fetch_url_document(
+        "https://example.com/data.json",
+        require_whitelist=False,
+        allowed_content_types=("application/json",),
+        max_size=1024,
+    )
+
+    assert document.content == b'{"ok": true}'
+    assert document.final_url == "https://example.com/data.json"
+    assert document.status_code == 200
+    assert document.content_type == "application/json"
+
+
+async def test_fetch_url_document_rejects_response_over_max_size(monkeypatch):
+    monkeypatch.setattr(
+        url_fetcher,
+        "SSRFGuardTransport",
+        lambda: httpx.MockTransport(
+            lambda _request: httpx.Response(
+                200,
+                headers={"Content-Type": "text/html"},
+                content=b"x" * 128,
+            )
+        ),
+    )
+
+    with pytest.raises(ValueError, match="Content size exceeds limit"):
+        await url_fetcher.fetch_url_document(
+            "https://example.com/big",
+            require_whitelist=False,
+            allowed_content_types=("text/html",),
+            max_size=32,
+        )
+
+
+async def test_fetch_url_document_applies_total_timeout(monkeypatch):
+    async def slow_response(_request):
+        await asyncio.sleep(1)
+        return httpx.Response(200, headers={"Content-Type": "text/html"}, content=b"late")
+
+    monkeypatch.setattr(
+        url_fetcher,
+        "SSRFGuardTransport",
+        lambda: httpx.MockTransport(slow_response),
+    )
+
+    with pytest.raises(ValueError, match="timed out"):
+        await url_fetcher.fetch_url_document(
+            "https://example.com/slow",
+            require_whitelist=False,
+            allowed_content_types=("text/html",),
+            timeout_seconds=0.05,
+        )

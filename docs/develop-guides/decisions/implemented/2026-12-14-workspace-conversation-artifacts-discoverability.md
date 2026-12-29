@@ -31,8 +31,9 @@ Owner：backend/package/yuxi/services/workspace_service.py
 | `web/src/components/workspace/WorkspaceSidebar.vue`、`views/WorkspaceView.vue`、`components/workspace/WorkspaceFileList.vue` | 个人空间新增「对话产物」入口指向 `/projects`；面包屑把 `projects`/`saved_artifacts`/`agents` 显示为对应中文名；`/saved_artifacts` 与 `/projects` 提供解释性空状态；文件列表主行显示 `title`、次行显示 `description · 更新于 <相对时间>`，tooltip 给出真实目录名；Agents 说明弹窗改为"Agent 上下文目录，不是智能体定义"并说明增加文件的方式 |
 | `web/src/components/AgentPanel.vue` | 对话目录树用 `title` 显示目录、tooltip 展示真实名称与说明；树顶部说明当前目录是对话工作目录及其在个人空间中的位置 |
 
-不改变：存储布局、每会话独立 Workdir、`saved_artifacts/` 的手动保存语义、`agents/` 的注入规则、
-summary 中间件按内容去重的 `<tool>-<digest>.txt` 命名；历史 `chatcmpl-tool-*` 文件不迁移。
+不改变：存储布局、每会话独立 Workdir、`saved_artifacts/` 的手动保存语义、`agents/` 的注入规则；历史 `chatcmpl-tool-*` 文件不迁移。
+后续更新：工具结果 JSON 判定不再受 1 MiB 限制，summary 归档统一使用 `<工具名>--<tool_call_id>.<json|txt>`，
+见 [Agent 工具执行结果与失败收口](2026-12-29-agent-tool-execution-contracts.md)。
 已知例外：上下文溢出后的尾部裁剪（deepagents `_clip_overflow_tail`）仍在内部按 `tool_call_id`
 落盘，本决定不为它复制整段上游逻辑，界面文案已注明历史/兜底文件可能仍是原始调用 ID。
 

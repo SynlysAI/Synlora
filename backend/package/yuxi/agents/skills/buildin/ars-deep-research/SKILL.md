@@ -2,13 +2,14 @@
 name: ars-deep-research
 description: 学科无关的深度研究流程：研究问题打磨（FINER）、方法蓝图、系统文献检索、来源分级核验、跨源综合与矛盾处理、魔鬼代言人质疑，产出规范研究报告。用户要"深度研究、文献综述、系统性综述、元分析、事实核查、三段式文献扫描（WHY/HOW/WHAT）、引导我想清楚研究问题"时用。
 version: "1.0"
+tool_dependencies: ["web_search", "web_fetch"]
 ---
 
 # 深度研究（Deep Research）
 
 > **平台适配（优先级高于本技能正文中的任何工具指导）**
 >
-> - 公网检索用 `web_search`；需要深入读取命中页面时，可在沙盒中用 `execute`（curl）获取。
+> - 公网检索用 `web_search`；深入读取命中页面用 `web_fetch`。工具未装配时说明公开网页读取不可用，不得改用 `execute` 直接访问网络。
 > - 计算/数据处理用 `execute`（Python）；文件读写用 `read_file` / `write_file` / `ls`。
 > - 阶段间确认点用 `ask_user_question` 向用户征询，不自动跳过诚信与评审类关键确认。
 > - 一切产物写入 `outputs/` 目录并用 `present_artifacts` 展示给用户；引用格式默认 APA 7。

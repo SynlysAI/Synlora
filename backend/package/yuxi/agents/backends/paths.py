@@ -13,7 +13,6 @@ from yuxi.workspace.paths import normalize_workdir_path
 
 _DEFAULT_VIRTUAL_PATH_PREFIX = "/home/gem/user-data"
 _TOOL_RESULT_UNSAFE_CHARS_RE = re.compile(r"[^A-Za-z0-9_.-]+")
-_TOOL_RESULT_JSON_SNIFF_LIMIT = 1024 * 1024
 # 工具名与调用 ID 各自截断，保证 `<工具名>--<调用ID>.<后缀>` 不超过常见 255 字节文件名上限。
 _TOOL_RESULT_NAME_PART_LIMIT = 96
 
@@ -117,7 +116,8 @@ def tool_result_filename(tool_name: str | None, tool_call_id: str | None, conten
 
 def _tool_result_extension(content: str) -> str:
     """按内容判定后缀：可解析的 JSON 取 `.json`，其余取 `.txt`。"""
-    if len(content) > _TOOL_RESULT_JSON_SNIFF_LIMIT or content.lstrip()[:1] not in {"[", "{"}:
+    stripped = content.lstrip()
+    if not stripped or stripped[0] not in '{"[-0123456789tfn':
         return "txt"
     try:
         json.loads(content)

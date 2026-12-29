@@ -2,13 +2,14 @@
 name: ars-academic-pipeline
 description: 学术研究端到端流水线编排：研究 → 写作 → 诚信检查 → 评审 → 修订 → 复核 → 终检 → 定稿，阶段间强制用户确认，双向评审加两道诚信闸门。用户要"从选题到论文的完整流程、研究到发表一条龙、端到端论文工作流"时用。
 version: "1.0"
+tool_dependencies: ["web_search", "web_fetch"]
 ---
 
 # 学术研究流水线（Pipeline）
 
 > **平台适配（优先级高于本技能正文中的任何工具指导）**
 >
-> - 公网检索用 `web_search`；需要深入读取命中页面时，可在沙盒中用 `execute`（curl）获取。
+> - 公网检索用 `web_search`；深入读取命中页面用 `web_fetch`。工具未装配时说明公开网页读取不可用，不得改用 `execute` 直接访问网络。
 > - 计算/数据处理用 `execute`（Python）；文件读写用 `read_file` / `write_file` / `ls`。
 > - 阶段间确认点用 `ask_user_question` 向用户征询，不自动跳过诚信与评审类关键确认。
 > - 一切产物写入 `outputs/` 目录并用 `present_artifacts` 展示给用户；引用格式默认 APA 7。

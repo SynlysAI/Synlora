@@ -35,7 +35,7 @@ async def test_collector_projects_real_v3_message_lifecycle(monkeypatch):
             calls.append(("finish", kwargs))
             return SimpleNamespace(id=1)
 
-    monotonic_values = iter([100.0, 100.321])
+    monotonic_values = iter([100.0, 100.123, 100.321])
     monkeypatch.setattr(model_message_audit_service.pg_manager, "get_async_session_context", session_context)
     monkeypatch.setattr(model_message_audit_service, "ModelMessageAuditRepository", FakeRepository)
     monkeypatch.setattr(model_message_audit_service, "monotonic", lambda: next(monotonic_values))
@@ -115,6 +115,7 @@ async def test_collector_projects_real_v3_message_lifecycle(monkeypatch):
                 "tool_calls": [],
                 "finished_sequence": 8,
                 "finish_metadata": {"model_name": "deterministic-chat"},
+                "first_text_delta_ms": 123,
             },
         },
     )
@@ -158,7 +159,7 @@ async def test_duplicate_start_preserves_collected_content_and_monotonic_clock(m
             finishes.append(kwargs)
             return SimpleNamespace(id=1)
 
-    monotonic_values = iter([100.0, 100.1, 100.4])
+    monotonic_values = iter([100.0, 100.05, 100.1, 100.4])
     monkeypatch.setattr(model_message_audit_service.pg_manager, "get_async_session_context", session_context)
     monkeypatch.setattr(model_message_audit_service, "ModelMessageAuditRepository", FakeRepository)
     monkeypatch.setattr(model_message_audit_service, "monotonic", lambda: next(monotonic_values))
@@ -191,6 +192,7 @@ async def test_duplicate_start_preserves_collected_content_and_monotonic_clock(m
 
     assert finishes[0]["content"] == "before after"
     assert finishes[0]["duration_ms"] == 400
+    assert finishes[0]["metadata"]["first_text_delta_ms"] == 50
 
 
 @pytest.mark.asyncio

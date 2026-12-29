@@ -16,6 +16,16 @@ if TYPE_CHECKING:
     from langchain_core.messages.content import ContentBlock
 
 
+LARGE_TOOL_RESULT_MESSAGE = (
+    "Tool result too large, the result of this tool call {tool_call_id} was saved at: {file_path}\n\n"
+    'Use `read_tool_result(result_ref="{result_ref}")` to read it in bounded pages. Do not use execute,\n'
+    "Python, or the original tool to parse this saved result. For JSON, read_tool_result returns records\n"
+    "or object entries and exposes child_path when a value needs narrower inspection.\n\n"
+    "Here is a preview of the head and tail:\n\n"
+    "{content_sample}\n"
+)
+
+
 def extract_text_from_message(message: BaseMessage) -> str:
     """拼接消息中的全部文本块，忽略图片等非文本块。"""
     return "\n".join(block["text"] for block in message.content_blocks if block["type"] == "text")
@@ -58,6 +68,7 @@ def build_evicted_tool_message(message: ToolMessage, evicted_content: str | list
 
 
 __all__ = [
+    "LARGE_TOOL_RESULT_MESSAGE",
     "TOO_LARGE_TOOL_MSG",
     "build_evicted_content",
     "build_evicted_tool_message",

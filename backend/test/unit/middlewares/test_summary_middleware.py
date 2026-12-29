@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 import json
 from types import SimpleNamespace
 
@@ -11,7 +10,7 @@ from langchain.agents.middleware.types import ExtendedModelResponse, ModelReques
 from langchain_core.exceptions import ContextOverflowError
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage, get_buffer_string
 from yuxi.agents import context_limits as limits_module
-from yuxi.agents.backends.paths import workdir_runtime_paths
+from yuxi.agents.backends.paths import tool_result_filename, workdir_runtime_paths
 from yuxi.agents.context_limits import resolve_context_limits
 from yuxi.agents.middlewares.summary import (
     YuxiSummarizationMiddleware,
@@ -94,8 +93,7 @@ def test_resolve_context_limits_uses_profile_context(
     )
 
     assert (
-        resolve_context_limits("provider:model", 0, {"max_input_tokens": 128000}).summary_trigger_tokens
-        == 100 * 1024
+        resolve_context_limits("provider:model", 0, {"max_input_tokens": 128000}).summary_trigger_tokens == 100 * 1024
     )
 
 
@@ -175,9 +173,8 @@ def _scoped_backend(memory: _MemoryBackend | None = None) -> CompositeBackend:
     )
 
 
-def _expected_tool_result_path(content: str, tool_name: str = "query_kb") -> str:
-    digest = hashlib.sha256(content.encode("utf-8")).hexdigest()[:16]
-    return f"{VIRTUAL_PATH_LARGE_TOOL_RESULTS}/{tool_name}-{digest}.txt"
+def _expected_tool_result_path(content: str, tool_name: str = "query_kb", tool_call_id: str = "call-1") -> str:
+    return f"{VIRTUAL_PATH_LARGE_TOOL_RESULTS}/{tool_result_filename(tool_name, tool_call_id, content)}"
 
 
 def _compact_messages(messages: list, backend, token_limit: int | None = 300) -> list:
@@ -418,6 +415,9 @@ def test_compact_messages_writes_large_tool_result_and_limits_preview(
     assert isinstance(sanitized[2], ToolMessage)
     assert "[Tool result saved]" in formatted
     assert f"Full output path: {_expected_tool_result_path(tool_content)}" in formatted
+    result_ref = _expected_tool_result_path(tool_content).rsplit("/", 1)[-1]
+    assert f'Read with: read_tool_result(result_ref="{result_ref}")' in formatted
+    assert sanitized[2].additional_kwargs["tool_result_eviction"] == {"result_ref": result_ref}
     assert "Truncated" in formatted
     assert ("Output preview:" in formatted) is expect_preview
     if expect_preview:
@@ -431,6 +431,33 @@ def test_compact_messages_writes_large_tool_result_and_limits_preview(
         assert len(sanitized[2].content) < len(tool_content)
     else:
         assert tool_content not in formatted
+
+
+@pytest.mark.unit
+def test_compact_messages_keeps_json_extension_for_structured_tool_result() -> None:
+    backend = _MemoryBackend()
+    content = json.dumps({"items": [{"id": index} for index in range(3)]}, ensure_ascii=False)
+    message = ToolMessage(content=content, tool_call_id="call-json", name="plane_list_tasks")
+
+    sanitized = _compact_messages([message], backend, token_limit=1)
+    path = _expected_tool_result_path(content, "plane_list_tasks", "call-json")
+
+    assert path.endswith(".json")
+    assert backend.writes == [(path, content)]
+    result_ref = path.rsplit("/", 1)[-1]
+    assert f'read_tool_result(result_ref="{result_ref}")' in str(sanitized[0].content)
+
+
+@pytest.mark.unit
+def test_compact_messages_does_not_rearchive_read_tool_result_pages() -> None:
+    backend = _MemoryBackend()
+    content = json.dumps({"content": "x" * 5000})
+    message = ToolMessage(content=content, tool_call_id="call-read-page", name="read_tool_result")
+
+    sanitized = _compact_messages([message], backend, token_limit=1)
+
+    assert backend.writes == []
+    assert sanitized[0].content == content
 
 
 @pytest.mark.unit
@@ -551,7 +578,7 @@ def test_web_search_preview_preserves_citations_and_reports_omitted_results() ->
         "publish_time": "2026-09-01",
         "score": 1.0,
     }
-    assert backend.files[_expected_tool_result_path(content, "web_search")] == content
+    assert backend.files[_expected_tool_result_path(content, "web_search", "call-web")] == content
 
 
 @pytest.mark.unit

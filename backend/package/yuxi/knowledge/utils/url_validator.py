@@ -71,6 +71,32 @@ def validate_url(url: str) -> tuple[bool, str]:
     return False, f"Domain '{hostname}' is not in the whitelist"
 
 
+def validate_public_url(url: str) -> tuple[bool, str]:
+    """校验可直接访问的公网 URL 结构，不承担 DNS 与私网地址检查。"""
+    if not url or len(url) > 4096:
+        return False, "URL must be between 1 and 4096 characters"
+
+    try:
+        parsed = urlparse(url)
+        port = parsed.port
+    except ValueError as e:
+        return False, f"Invalid URL format: {e}"
+
+    if parsed.scheme not in ("http", "https"):
+        return False, "URL must use HTTP or HTTPS protocol"
+    if not parsed.hostname:
+        return False, "Invalid URL: no hostname found"
+    if parsed.username is not None or parsed.password is not None:
+        return False, "URL credentials are not allowed"
+    if port not in (None, 80, 443):
+        return False, "Only HTTP ports 80 and 443 are allowed"
+    if any(character.isspace() or ord(character) < 32 for character in url):
+        return False, "URL contains whitespace or control characters"
+    if "\\" in url:
+        return False, "URL backslashes are not allowed"
+    return True, ""
+
+
 def is_url_parsing_enabled() -> bool:
     """Check if URL parsing is enabled (whitelist is configured)."""
     whitelist = _get_whitelist()

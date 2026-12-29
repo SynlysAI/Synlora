@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 from collections.abc import Awaitable, Callable, Iterable
 from contextvars import ContextVar
 from typing import Any
@@ -24,6 +23,7 @@ from langchain_core.messages.utils import count_tokens_approximately
 from langgraph.config import get_stream_writer
 from langgraph.constants import TAG_NOSTREAM
 
+from yuxi.agents.backends.paths import tool_result_filename
 from yuxi.agents.context import (
     DEFAULT_SUMMARY_KEEP_MESSAGES,
     DEFAULT_SUMMARY_TOOL_RESULT_TOKEN_LIMIT,
@@ -38,6 +38,7 @@ _DEFAULT_SUMMARY_TOOL_RESULT_LIMIT_TOKENS = 300
 _DEFAULT_TOOL_ARG_MAX_LENGTH = 2000
 _TRUNCATED_TOOL_ARG_TEXT = "...(argument truncated for context view)"
 _TOOL_RESULT_SAVED_MARKER = "yuxi_tool_result_saved"
+_PAGED_TOOL_RESULT_NAMES = frozenset({"read_tool_result"})
 _STRUCTURED_SEARCH_TOOL_NAMES = {"query_kb", "web_search"}
 _SEARCH_CONTENT_KEYS = ("content", "text", "snippet", "summary")
 _SUMMARY_COMPRESSION_STATE: ContextVar[dict[str, bool] | None] = ContextVar(
@@ -312,6 +313,7 @@ class YuxiSummarizationMiddleware(SummarizationMiddleware):
             elif (
                 isinstance(message, ToolMessage)
                 and getattr(message, "additional_kwargs", {}).get(_TOOL_RESULT_SAVED_MARKER) is not True
+                and (message.name not in _PAGED_TOOL_RESULT_NAMES)
                 and _should_offload_tool_message(message, self.tool_result_offload_token_limit)
             ):
                 updated = _replace_tool_message_content(
@@ -568,10 +570,9 @@ def _extract_text_content(content: Any) -> str:
     return "" if content is None else str(content)
 
 
-def _tool_result_path(tool_name: str | None, content: str, prefix: str) -> str:
-    safe_name = re.sub(r"[^A-Za-z0-9_.-]+", "-", (tool_name or "").strip()).strip(".-") or "tool-result"
-    digest = hashlib.sha256(content.encode("utf-8")).hexdigest()[:16]
-    return f"{prefix}/{safe_name}-{digest}.txt"
+def _tool_result_path(tool_name: str | None, content: str, prefix: str, tool_call_id: str | None = None) -> str:
+    """复用统一结果文件名，按内容决定 `.json` 或 `.txt` 后缀。"""
+    return f"{prefix}/{tool_result_filename(tool_name, tool_call_id, content)}"
 
 
 def _write_tool_result(backend, path: str, content: str) -> str:
@@ -603,7 +604,7 @@ def _replace_tool_message_content(
     tool_name = message.name if isinstance(message.name, str) and message.name else None
     path = _write_tool_result(
         backend,
-        _tool_result_path(tool_name, content, large_tool_results_prefix),
+        _tool_result_path(tool_name, content, large_tool_results_prefix, message.tool_call_id),
         content,
     )
     preview, omitted_chars = _build_tool_result_preview(
@@ -613,20 +614,26 @@ def _replace_tool_message_content(
         raw_content=message.content,
     )
     approx_tokens = max((len(content) + _APPROX_CHARS_PER_TOKEN - 1) // _APPROX_CHARS_PER_TOKEN, 1)
+    result_ref = path.rsplit("/", 1)[-1]
     lines = [
         "[Tool result saved]",
         f"Tool: {tool_name or 'unknown'}",
         f"Approx tokens: {approx_tokens}",
         f"SHA-256: {hashlib.sha256(content.encode('utf-8')).hexdigest()}",
         f"Full output path: {path}",
+        f'Read with: read_tool_result(result_ref="{result_ref}")',
     ]
     if preview:
         lines.extend(["", "Output preview:", preview])
     if omitted_chars:
-        lines.append(f"[Truncated {omitted_chars} chars. Read the full output from the saved file.]")
+        lines.append(
+            f"[Truncated {omitted_chars} chars. Use read_tool_result with the result_ref above; "
+            "do not use execute or Python to parse the saved file.]"
+        )
 
     additional_kwargs = dict(getattr(message, "additional_kwargs", {}) or {})
     additional_kwargs[_TOOL_RESULT_SAVED_MARKER] = True
+    additional_kwargs["tool_result_eviction"] = {"result_ref": result_ref}
     return message.model_copy(update={"content": "\n".join(lines), "additional_kwargs": additional_kwargs})
 
 

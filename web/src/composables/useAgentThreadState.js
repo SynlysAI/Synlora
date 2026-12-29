@@ -23,6 +23,7 @@ export function useAgentThreadState({
     if (!threadState) return
     threadState.replyLoadingVisible = false
     threadState.pendingRequestId = null
+    threadState.activeTools = {}
   }
 
   const getThreadState = (threadId) => {
@@ -36,6 +37,7 @@ export function useAgentThreadState({
         runLastSeq: '0-0',
         lastRetryableJobTry: null,
         replyLoadingVisible: false,
+        activeTools: {},
         pendingRequestId: null,
         pendingInterrupt: null,
         agentStateRequestVersion: 0,

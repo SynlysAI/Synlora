@@ -31,10 +31,10 @@ flowchart TD
 确定性压缩为本次模型请求创建较小的消息视图：
 
 - `write_file` 和 `edit_file` 的过长参数截断为短提示，单次参数上限是 2,000 个字符；
-- 超过 `summary_tool_result_token_limit` 的工具结果完整写入 `outputs/large_tool_results/`，请求中只保留文件路径、内容哈希和近似 token 上限内的预览；
+- 超过 `summary_tool_result_token_limit` 的工具结果完整写入 `outputs/large_tool_results/`，请求中只保留文件路径、续读引用和近似 token 上限内的预览；Agent 使用 `read_tool_result` 分页读取，不再调用沙盒脚本解析；
 - `query_kb` 和 `web_search` 解析 JSON，并在预算内按原顺序保留结果数量、文档或网页标识、来源、标题、URL、分数和受限正文预览；
 - 其他工具结果保留 head、middle 和 tail；
-- 文件名使用工具名和内容哈希，同一内容可以稳定定位。
+- 淘汰与摘要归档都使用 `<工具名>--<tool_call_id>.<json|txt>`，同一调用结果可以稳定定位；JSON 按实际内容判定后缀，不受大小限制。
 
 token 数使用近似计算，只用于压力判断和预览长度，不是计费口径。完整结果无法写入 Workdir 时，系统拒绝用裁剪内容替换原 ToolMessage。
 

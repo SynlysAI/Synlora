@@ -1,5 +1,6 @@
 # buildin 工具包
 from .install_skill import install_skill
+from .result_reader import read_tool_result
 from .poly_agent import (
     poly_electrolyte_predict,
     poly_raman_analyze,
@@ -36,6 +37,7 @@ __all__ = [
     "poly_silicon_bond",
     "poly_tg_predict",
     "present_artifacts",
+    "read_tool_result",
     "sciverse_agentic_search",
     "sciverse_content",
     "sciverse_meta_catalog",

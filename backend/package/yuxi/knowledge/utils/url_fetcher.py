@@ -2,13 +2,14 @@ import asyncio
 import ipaddress
 import socket
 import typing
+from dataclasses import dataclass
 from urllib.parse import urljoin
 
 import httpcore
 import httpx
 from httpcore._backends.base import SOCKET_OPTION, AsyncNetworkStream
 
-from yuxi.knowledge.utils.url_validator import is_url_parsing_enabled, validate_url
+from yuxi.knowledge.utils.url_validator import is_url_parsing_enabled, validate_public_url, validate_url
 from yuxi.utils import logger
 
 # 最大允许下载大小 (例如 10MB)
@@ -29,6 +30,16 @@ EXTRA_BLOCKED_ADDRESSES = frozenset(
 )
 
 ResolvedAddresses = list[ipaddress.IPv4Address | ipaddress.IPv6Address]
+
+
+@dataclass(frozen=True, slots=True)
+class FetchedUrlDocument:
+    """一次受限公网读取的最终结果。"""
+
+    content: bytes
+    final_url: str
+    status_code: int
+    content_type: str
 
 
 async def resolve_hostname_addresses(hostname: str) -> ResolvedAddresses:
@@ -127,91 +138,103 @@ class SSRFGuardTransport(httpx.AsyncHTTPTransport):
         self._pool._network_backend = backend or SSRFGuardBackend()
 
 
-async def fetch_url_content(url: str, max_size: int = MAX_DOWNLOAD_SIZE) -> tuple[bytes, str]:
-    """
-    Fetch URL content with security checks (size limit, content type, private IP blocking).
-
-    Args:
-        url: The URL to fetch.
-        max_size: Maximum allowed size in bytes.
-
-    Returns:
-        tuple: (content_bytes, final_url)
-
-    Raises:
-        ValueError: If validation fails or download error occurs.
-    """
-    if not is_url_parsing_enabled():
+async def fetch_url_document(
+    url: str,
+    *,
+    max_size: int = MAX_DOWNLOAD_SIZE,
+    allowed_content_types: tuple[str, ...] = tuple(ALLOWED_CONTENT_TYPES),
+    timeout_seconds: float = 30.0,
+    max_redirects: int = 5,
+    require_whitelist: bool = True,
+) -> FetchedUrlDocument:
+    """读取受限公网内容；默认沿用知识库 URL 白名单，关闭白名单时只允许公网地址。"""
+    if require_whitelist and not is_url_parsing_enabled():
         raise ValueError("URL parsing feature is disabled")
 
-    # Initial validation
-    is_valid, error_msg = validate_url(url)
+    validator = validate_url if require_whitelist else validate_public_url
+    is_valid, error_msg = validator(url)
     if not is_valid:
         raise ValueError(f"Invalid URL: {error_msg}")
 
     current_url = url
     redirect_count = 0
-    max_redirects = 5
 
-    # We handle redirects manually to check each target URL against the
-    # whitelist; private-IP blocking is enforced per connection by
-    # SSRFGuardBackend, so every hop (including redirect targets and IP
-    # literals) is resolved once, validated, and connected to the same IP.
+    # 手动跟随重定向以逐跳校验目标；DNS 只解析并校验一次，连接使用同一结果。
     try:
-        async with httpx.AsyncClient(timeout=30.0, follow_redirects=False, transport=SSRFGuardTransport()) as client:
-            while True:
-                logger.info(f"Fetching URL: {current_url}")
+        # 总预算覆盖重定向与整个响应体下载，不能只依赖单次读操作超时。
+        async with asyncio.timeout(timeout_seconds):
+            async with httpx.AsyncClient(
+                timeout=timeout_seconds,
+                follow_redirects=False,
+                trust_env=False,
+                transport=SSRFGuardTransport(),
+            ) as client:
+                while True:
+                    headers = {
+                        "User-Agent": (
+                            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                            "AppleWebKit/537.36 (KHTML, like Gecko) "
+                            "Chrome/91.0.4472.124 "
+                            "Safari/537.36"
+                        )
+                    }
 
-                # Request headers
-                headers = {
-                    "User-Agent": (
-                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                        "AppleWebKit/537.36 (KHTML, like Gecko) "
-                        "Chrome/91.0.4472.124 "
-                        "Safari/537.36"
-                    )
-                }
+                    async with client.stream("GET", current_url, headers=headers) as response:
+                        if response.status_code in (301, 302, 303, 307, 308):
+                            if redirect_count >= max_redirects:
+                                raise ValueError("Too many redirects")
 
-                # Stream the response to check headers before downloading body
-                async with client.stream("GET", current_url, headers=headers) as response:
-                    # Handle Redirects
-                    if response.status_code in (301, 302, 303, 307, 308):
-                        if redirect_count >= max_redirects:
-                            raise ValueError("Too many redirects")
+                            redirect_count += 1
+                            location = response.headers.get("Location")
+                            if not location:
+                                raise ValueError("Redirect response missing Location header")
 
-                        redirect_count += 1
-                        location = response.headers.get("Location")
-                        if not location:
-                            raise ValueError("Redirect response missing Location header")
+                            current_url = urljoin(current_url, location)
 
-                        current_url = urljoin(current_url, location)
+                            is_valid, error_msg = validator(current_url)
+                            if not is_valid:
+                                raise ValueError(f"Redirected to invalid URL: {error_msg}")
 
-                        # Validate the new URL
-                        is_valid, error_msg = validate_url(current_url)
-                        if not is_valid:
-                            raise ValueError(f"Redirected to invalid URL: {error_msg}")
+                            continue  # Start new request
 
-                        continue  # Start new request
+                        response.raise_for_status()
 
-                    response.raise_for_status()
+                        content_type = response.headers.get("Content-Type", "").lower()
+                        media_type = content_type.split(";", 1)[0].strip()
+                        if not _content_type_allowed(media_type, allowed_content_types):
+                            allowed = ", ".join(allowed_content_types)
+                            raise ValueError(f"Unsupported Content-Type: {media_type or 'unknown'}. Allowed: {allowed}")
 
-                    # Check Content-Type
-                    content_type = response.headers.get("Content-Type", "").lower()
-                    if not any(allowed in content_type for allowed in ALLOWED_CONTENT_TYPES):
-                        raise ValueError(f"Unsupported Content-Type: {content_type}. Only HTML is supported.")
+                        content = bytearray()
+                        async for chunk in response.aiter_bytes():
+                            content.extend(chunk)
+                            if len(content) > max_size:
+                                raise ValueError(f"Content size exceeds limit of {max_size} bytes")
 
-                    # Download content with size limit
-                    content = bytearray()
-                    async for chunk in response.aiter_bytes():
-                        content.extend(chunk)
-                        if len(content) > max_size:
-                            raise ValueError(f"Content size exceeds limit of {max_size} bytes")
+                        return FetchedUrlDocument(
+                            content=bytes(content),
+                            final_url=current_url,
+                            status_code=response.status_code,
+                            content_type=media_type,
+                        )
 
-                    return bytes(content), current_url
-
+    except (TimeoutError, httpx.TimeoutException) as e:
+        logger.warning(f"Public URL fetch timed out: {type(e).__name__}")
+        raise ValueError("Fetch timed out") from e
     except httpx.HTTPError as e:
-        logger.error(f"HTTP error fetching {url}: {e}")
+        logger.warning(f"HTTP error fetching public URL: {type(e).__name__}")
         raise ValueError(f"Failed to fetch URL: {e}")
     except Exception as e:
-        logger.error(f"Error fetching {url}: {e}")
         raise ValueError(f"Error fetching URL: {str(e)}")
+
+
+async def fetch_url_content(url: str, max_size: int = MAX_DOWNLOAD_SIZE) -> tuple[bytes, str]:
+    """沿用既有白名单契约，返回下载内容和最终 URL。"""
+    document = await fetch_url_document(url, max_size=max_size)
+    return document.content, document.final_url
+
+
+def _content_type_allowed(media_type: str, allowed_content_types: tuple[str, ...]) -> bool:
+    """判断响应媒体类型是否在显式 allowlist 内。"""
+    allowed = {item.lower() for item in allowed_content_types}
+    return media_type in allowed or (media_type.endswith("+json") and "application/json" in allowed)
