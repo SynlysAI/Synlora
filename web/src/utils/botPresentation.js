@@ -353,7 +353,9 @@ export const itemSourceLabel = (source) => SOURCE_LABELS[String(source || '')] |
 /** 显示状态的用户语言；失败起跑优先显示“运行未能启动”。 */
 export const itemStatusLabel = (item) => {
   if (item?.start_failed) return '运行未能启动'
-  if (item?.status === 'NEEDS_YOU') return '待你处理'
+  if (item?.status === 'NEEDS_YOU') {
+    return item.decision?.can_answer === false ? '等待发起人处理' : '待你处理'
+  }
   if (item?.status === 'IN_PROGRESS') return '进行中'
   if (item?.status === 'SUGGESTED') return '建议'
   if (item?.status === 'PLANNED') return '排队中'

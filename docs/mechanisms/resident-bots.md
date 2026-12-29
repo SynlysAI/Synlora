@@ -21,7 +21,7 @@
 
 `GET /api/bots/overview/items` 与 `GET /api/v1/bots/overview/items` 只读聚合当前用户此刻可问的 `ACTIVE` 实例事项：只接受 `NEEDS_YOU` / `IN_PROGRESS`，默认 20 条、最大 100 条，响应为 `{ items: bot-item.v1[], next_cursor }`，按 `updated_at DESC, item_id DESC` 稳定分页。个人与团队实例沿用 Synlora 作用域；工作区实例在服务层按工作区分批调用 Plane `authorize-ask`，最终以 Plane 返回的可问名单为准，`plane_unavailable` 原样失败而不返回空列表。`/bots` 实例列表同样合并工作区权限请求，避免逐实例调用；列表读取只投影 `IN_PROGRESS` 事项，稳定的历史状态不再重复查询。
 
-总览不返回记忆正文、已关闭历史、建议、计划或已删除数据。`/bots` 未选择实例时渲染同构总览；事项行通过 `?panel=items&item={item_id}` 进入所属实例，由事项面板补齐缺失首屏数据并聚焦；总览用 `sessionStorage` 记录返回页签、滚动位置与触发项。Plane Dock 的总览由 BFF 在有效工作区绑定与决策收件人校验之后再向前端返回，并额外提供「Bot 总览」「待处理 N」入口。
+总览只返回当前用户负责的事项：待决策按固化的运行发起人判断，进行中按当前 `AgentRun.uid` 判断；普通实例计数中的 `needs_you` 同样只统计当前用户，Plane 工作区管理员的管理汇总仍显示其管理范围内的全部实例计数。团队成员看到其他用户发起的事项时，只保留状态和期限，不返回问题或审批参数。总览不返回记忆正文、已关闭历史、建议、计划或已删除数据。`/bots` 未选择实例时渲染同构总览；事项行通过 `?panel=items&item={item_id}` 进入所属实例，由事项面板补齐缺失首屏数据并聚焦；总览用 `sessionStorage` 记录返回页签、滚动位置与触发项。Plane Dock 的总览由 BFF 在有效工作区绑定与决策收件人校验之后再向前端返回，并额外提供「Bot 总览」「待处理 N」入口。
 
 ## 记忆审阅与自动化边界
 
@@ -37,7 +37,11 @@
 
 运行复用 AgentRun 的状态、lease 与输出事实，以 `run_type=bot` 隔离会话和 Workdir。终态写结果信封、关闭事项并调用 `settle`；授权失败、Plane 不可达、实例失效或并发额度不足均记录稳定错误码，不创建半成品运行。回答、接受建议与关闭先锁定并刷新事项行；同一人工动作重放按调用方、载荷与事项事件幂等，跨调用方或换载荷返回 `bot_request_conflict`。
 
-`plane-weekly-report` 只发布 `dispatch`，`action` 默认 `save_draft`，显式 `submit` 才正式提交。Plane 按动作签发一小时独立周报 grant，并在服务端把 `tools/list` 与 `execute` 都收窄到四个固定工具；令牌只进入当前线程的 Redis TTL 键，`origin_metadata` 只保留 URL、grant ID、动作、工具名与期限。运行只装配 `get_weekly_report_context`、`prepare_weekly_report_operation`、`execute_weekly_report_operation` 与 `get_weekly_report_operation`。`execute_weekly_report_operation` 必须通过工具审批，决策期限与一小时 grant 对齐；`settle` 和 Plane 过期兜底同时撤销通用连接与周报 grant，清空密文并写 revoke 审计。
+每个待决策事项在中断时把运行发起人 UID 与决策一起固化。回答前服务重新确认当前用户、事项记录的发起人和当前 `AgentRun.uid` 三者一致；团队可问资格、实例 owner、Plane 工作区管理员或平台管理员都不能代替运行发起人批准或回答，越权返回 `bot_decision_forbidden`。管理员仍可通过管理权限取消事项，决策过期由后台关闭，均不会默认批准。
+
+运行事件流包含模型工具参数与中断块，只允许当前 `AgentRun.uid` 本人读取；其他可见成员访问原生或 Plane 兼容运行事件接口均返回 `bot_run_not_found`，服务在读取短期事件流前拒绝。事项事件视图继续向有实例可见性的成员提供状态与审计，但决策正文按发起人裁剪。
+
+`plane-weekly-report` 只发布 `dispatch`，`action` 默认 `save_draft`，显式 `submit` 才正式提交。Plane 按动作签发一小时独立周报 grant，并在服务端把 `tools/list` 与 `execute` 都收窄到四个固定工具；令牌只进入当前线程的 Redis TTL 键，`origin_metadata` 只保留 URL、grant ID、动作、工具名与期限。模型可见工具限于本次周报 grant 允许的四个 MCP 工具与 `ask_user_question`；运行使用封闭装配和执行入口白名单，不创建通用沙盒后端，不注入 `execute`、文件、技能、普通 MCP、记忆或子智能体，也不拼接通用文件系统与 Bot 派发提示。`execute_weekly_report_operation` 必须通过工具审批，决策期限与一小时 grant 对齐；审批表只包含该写入工具。`settle` 和 Plane 过期兜底同时撤销通用连接与周报 grant，清空密文并写 revoke 审计。
 
 正文只能来自用户工作说明与本次授权可见材料；材料不足时提问。报告仍使用 Plane 的 revision、不可变提案、正式快照、幂等与审计，不在 Synlora 新建周报正文存储。事项结果只保存 `plane-agent-result.v1` 的摘要与 `report.markdown`，正式事实以 Plane 报告页面为准。
 
@@ -105,6 +109,7 @@ Plane 在同一事务内写入命令结果与审计，按 `(workspace, request_i
 
 - 导入的创建者未绑定、绑定歧义或用户停用时返回 `needs_attention`；Bot 缺失、未批准、作用域冲突或参数不合法也保留源计划并等重试或人工处理。
 - 对 Plane 的绑定、结算和订阅同步失败进入 `bot_outbox_calls` 重试；绑定失败保留等待状态并记录稳定原因，不会把未完成调用伪装成成功或失效撤销。
+- 决策缺少发起人记录或与当前运行身份不一致时按 `bot_decision_forbidden` 失败关闭；旧事项仍可从原始 requester 恢复发起人，但不能根据当前登录角色猜测。
 - 运维清理失效实例使用 `backend/scripts/archive_invalid_bot_instances.py`，默认 dry-run，仅接受 `INVALID` ID，显式 `--apply` 才调用标准归档用例。
 - 调度用事务锁和唯一幂等键保证同一自动化、事项或事件只消费一次；并发与每日无值守额度不足时记录跳过，不排队。
 - `SYNLORA_BOTS_ENABLED=false` 停止下发、接收触发和 Bot 端点，但保留账本、映射与数据，供独立回滚。

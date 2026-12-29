@@ -277,6 +277,26 @@ def _merge_notification_overrides(existing: Any, patch: dict[str, Any]) -> dict[
     return merged
 
 
+def effective_approval_mode(instance: BotInstance) -> str:
+    """返回实例实际生效的审批模式；固定规则优先于实例覆盖。"""
+    snapshot = instance.manifest_snapshot or {}
+    if approval_mode_is_locked(snapshot):
+        return "default"
+    configured = str(instance.approval_mode or snapshot.get("approval") or "")
+    return configured if configured in ("default", "always_trust") else "default"
+
+
+def _approval_mode_source(instance: BotInstance) -> str:
+    """说明有效审批模式来自实例、固定定义还是历史保守默认。"""
+    if approval_mode_is_locked(instance.manifest_snapshot or {}):
+        return "definition_lock"
+    if instance.approval_mode:
+        return "instance"
+    if (instance.manifest_snapshot or {}).get("approval"):
+        return "definition"
+    return "legacy_default"
+
+
 def serialize_instance(
     instance: BotInstance,
     *,
@@ -319,6 +339,12 @@ def serialize_instance(
         payload["archived_at"] = format_utc_datetime(archived_at)
     if instance.approval_mode:
         payload["approval_mode"] = instance.approval_mode
+    locked = approval_mode_is_locked(snapshot)
+    payload["effective_approval_mode"] = effective_approval_mode(instance)
+    payload["approval_mode_source"] = _approval_mode_source(instance)
+    payload["approval_mode_locked"] = locked
+    if locked:
+        payload["approval_mode_lock_reason"] = "weekly_report_write_requires_approval"
     if can_manage is not None:
         payload["can_manage"] = bool(can_manage)
     if can_share is not None:
@@ -498,8 +524,36 @@ async def get_definition_revision(db: AsyncSession, *, user: User, bot_slug: str
     }
 
 
-def serialize_item(item: BotItem) -> dict[str, Any]:
-    """序列化为 ``bot-item.v1``；决策只在待你处理时出现。"""
+def _decision_required_actor_uid(item: BotItem) -> str:
+    """读取待决策事项的发起人 UID；旧事项回落到原始 requester。"""
+    decision = item.decision if isinstance(item.decision, dict) else {}
+    required = str(decision.get("required_actor_uid") or "").strip()
+    if required:
+        return required
+    requester = item.requester if isinstance(item.requester, dict) else {}
+    return str(requester.get("uid") or "").strip()
+
+
+def _decision_for_viewer(decision: dict[str, Any], *, can_answer: bool) -> dict[str, Any]:
+    """移除内部发起人字段，并仅向发起人返回可操作决策正文。"""
+    if can_answer:
+        payload = {key: value for key, value in decision.items() if key != "required_actor_uid"}
+        payload["can_answer"] = True
+        return payload
+    payload = {
+        key: decision[key] for key in ("kind", "run_id", "created_at", "expires_at") if decision.get(key) is not None
+    }
+    payload.update({"can_answer": False, "blocked_reason": "not_requester"})
+    return payload
+
+
+def serialize_item(item: BotItem, *, viewer_uid: str | None = None) -> dict[str, Any]:
+    """序列化为 ``bot-item.v1``；决策正文只返回给发起该次运行的用户。"""
+    decision = None
+    if item.status == "NEEDS_YOU" and isinstance(item.decision, dict):
+        required_actor_uid = _decision_required_actor_uid(item)
+        can_answer = bool(viewer_uid and required_actor_uid and str(viewer_uid) == required_actor_uid)
+        decision = _decision_for_viewer(item.decision, can_answer=can_answer)
     payload: dict[str, Any] = {
         "item_id": str(item.id),
         "instance_id": str(item.instance_id),
@@ -513,7 +567,7 @@ def serialize_item(item: BotItem) -> dict[str, Any]:
         "run": (
             {"run_id": item.run_id, "thread_id": item.thread_id, "status": item.run_status} if item.run_id else None
         ),
-        "decision": item.decision if item.status == "NEEDS_YOU" else None,
+        "decision": decision,
         "answer": item.answer,
         "result": item.result,
         "evidence_refs": list(item.evidence_refs or [])[:50],
@@ -531,14 +585,27 @@ def serialize_item(item: BotItem) -> dict[str, Any]:
     return payload
 
 
-def serialize_event(event: Any) -> dict[str, Any]:
-    """序列化为 ``bot-item-event.v1``。"""
+def serialize_event(event: Any, *, can_view_decision: bool = False) -> dict[str, Any]:
+    """序列化为 ``bot-item-event.v1``；默认不返回决策正文。"""
+    event_payload = deepcopy(event.payload or {})
+    if event.type == "item.needs_you":
+        decision = event_payload.get("decision")
+        if isinstance(decision, dict):
+            if can_view_decision:
+                event_payload["decision"] = {
+                    key: value for key, value in decision.items() if key != "required_actor_uid"
+                }
+            else:
+                event_payload["decision"] = _decision_for_viewer(decision, can_answer=can_view_decision)
+    elif event.type == "item.answered" and can_view_decision is False:
+        event_payload = {key: event_payload[key] for key in ("kind", "run_id") if event_payload.get(key) is not None}
+        event_payload["answered"] = True
     return {
         "seq": int(event.seq),
         "item_id": str(event.item_id),
         "instance_id": str(event.instance_id),
         "type": event.type,
-        "payload": event.payload or {},
+        "payload": event_payload,
         "created_at": format_utc_datetime(event.created_at),
     }
 
@@ -845,7 +912,7 @@ async def list_visible_instances(
             if str(decoded["id"]) in ids:
                 start = ids.index(str(decoded["id"])) + 1
     page = visible[start : start + min(max(1, limit), MAX_PAGE_SIZE)]
-    counts = await repo.counts_for_instances([str(item.id) for item in page])
+    counts = await repo.counts_for_instances([str(item.id) for item in page], requester_uid=str(user.uid))
     metadata = await bot_metadata_for_instances(db, page)
     shareable = await _shareable_instance_ids(db, page, user=user)
     next_cursor = encode_cursor({"id": str(page[-1].id)}) if len(visible) > start + len(page) else None
@@ -2648,7 +2715,7 @@ async def list_items(
         if len(rows) == min(max(1, limit), MAX_PAGE_SIZE)
         else None
     )
-    return [serialize_item(item) for item in rows], next_cursor
+    return [serialize_item(item, viewer_uid=str(user.uid)) for item in rows], next_cursor
 
 
 def _validate_overview_cursor(cursor: str | None) -> None:
@@ -2686,6 +2753,7 @@ async def list_overview_items(
     rows = await BotRepository(db).list_overview_items(
         instance_ids=[str(item.id) for item in instances],
         status=normalized_status,
+        actor_uid=str(user.uid),
         limit=page_size + 1,
         cursor=cursor,
     )
@@ -2699,7 +2767,7 @@ async def list_overview_items(
         if cursor_anchor is not None
         else None
     )
-    return [serialize_item(item) for item in visible], next_cursor
+    return [serialize_item(item, viewer_uid=str(user.uid)) for item in visible], next_cursor
 
 
 async def list_chat(
@@ -2717,7 +2785,7 @@ async def list_chat(
         limit=min(max(1, limit), MAX_PAGE_SIZE),
     )
     await _project_items(db, rows)
-    return [serialize_item(item) for item in rows]
+    return [serialize_item(item, viewer_uid=str(user.uid)) for item in rows]
 
 
 async def _project_items(db: AsyncSession, items: list[BotItem]) -> None:
@@ -2867,7 +2935,7 @@ async def _start_run_for_item(
             envelope = merge_task_context(envelope, grant)
             prompt = render_run_prompt(envelope, intent=intent)
             _require_topic_patrol_context(instance, envelope)
-        approval_mode = instance.approval_mode or str((instance.manifest_snapshot or {}).get("approval") or "default")
+        approval_mode = effective_approval_mode(instance)
         run, created = await run_service.start_bot_run(
             db,
             instance=instance,
@@ -3105,6 +3173,14 @@ async def answer_item(
         raise BotError("bot_item_not_found", "事项不存在或不可见")
     await require_askable(db, user=user, instance=instance)
     item = await _lock_item_for_action(db, item=item)
+    required_actor_uid = _decision_required_actor_uid(item)
+    if not item.run_id or not required_actor_uid or str(user.uid) != required_actor_uid:
+        raise BotError("bot_decision_forbidden", "只有发起该次运行的用户可以回答这个决策")
+    from yuxi.repositories.agent_run_repository import AgentRunRepository
+
+    run = await AgentRunRepository(db).get_run(str(item.run_id))
+    if run is None or str(run.uid) != required_actor_uid:
+        raise BotError("bot_decision_forbidden", "决策发起人与运行身份不一致，不能继续")
     normalized_payload = dict(payload or {})
     answer_source_key = f"bot-answer:{item.id}:{request_id}"
     previous = await BotRepository(db).get_event_by_source_key(answer_source_key)
@@ -4249,9 +4325,11 @@ async def list_run_events(
     """运行事件（短期事件流；持久事实以事项事件为准）。"""
     from yuxi.services.run_queue_service import list_run_stream_events
 
-    item, _run = await _item_for_run(db, run_id)
+    item, run = await _item_for_run(db, run_id)
     instance = await BotRepository(db).get_instance(str(item.instance_id))
     if instance is None or not await can_view_instance(db, user=user, instance=instance):
+        raise BotError("bot_run_not_found", "运行不存在或不可见")
+    if str(run.uid) != str(user.uid):
         raise BotError("bot_run_not_found", "运行不存在或不可见")
     try:
         envelopes = await list_run_stream_events(str(run_id), after_seq=after_seq or "0-0", limit=200)
@@ -4278,14 +4356,15 @@ async def list_item_events(
     tail: bool = False,
 ) -> list[dict[str, Any]]:
     """读取事项已落库的事件；运行结束后仍可追溯。"""
-    await get_item_for_user(db, user=user, item_id=item_id)
+    item = await get_item_for_user(db, user=user, item_id=item_id)
+    can_view_decision = str(user.uid) == _decision_required_actor_uid(item)
     rows = await BotRepository(db).list_item_events(
         item_id,
         after_seq=max(0, int(after_seq)),
         limit=min(max(1, int(limit)), 500),
         tail=tail,
     )
-    return [serialize_event(event) for event in rows]
+    return [serialize_event(event, can_view_decision=can_view_decision) for event in rows]
 
 
 async def cancel_run(db: AsyncSession, *, user: User, run_id: str, request_id: str) -> dict[str, Any]:

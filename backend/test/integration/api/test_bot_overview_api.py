@@ -15,7 +15,7 @@ from yuxi.repositories.bot_repository import BotRepository
 from yuxi.services import bot_service
 from yuxi.services.bot_errors import BotError
 from yuxi.services.plane_auth_service import issue_plane_delegated_token
-from yuxi.storage.postgres.models_business import BotInstance, PlaneAccountLink, User
+from yuxi.storage.postgres.models_business import AgentRun, BotInstance, PlaneAccountLink, User
 
 pytestmark = pytest.mark.integration
 
@@ -93,6 +93,8 @@ async def _add_item(
     status: str,
     updated_at: datetime,
     requester_uid: str = "manifest-member",
+    required_actor_uid: str | None = None,
+    run_uid: str | None = None,
 ) -> str:
     """写一条事项并设置稳定更新时间，便于验证排序与游标。"""
     async with integration.db() as db:
@@ -108,10 +110,13 @@ async def _add_item(
         )
         item.status = status
         item.updated_at = updated_at
+        if status == "IN_PROGRESS" and run_uid is None:
+            run_uid = requester_uid
         if status == "NEEDS_YOU":
             item.decision = {
                 "kind": "question",
                 "run_id": f"run-{item.id}",
+                **({"required_actor_uid": required_actor_uid} if required_actor_uid else {}),
                 "created_at": updated_at.isoformat(),
                 "expires_at": "2030-01-01T00:00:00Z",
                 "questions": [
@@ -124,6 +129,31 @@ async def _add_item(
                     }
                 ],
             }
+            await bot_service.append_item_event(
+                db,
+                item=item,
+                event_type="item.needs_you",
+                payload={"decision": item.decision, "evidence_refs": []},
+                source_key=f"overview-decision-{item.id}",
+            )
+        if run_uid:
+            run_id = f"overview-run-{item.id}"
+            db.add(
+                AgentRun(
+                    id=run_id,
+                    conversation_thread_id=run_id,
+                    runtime_scope_id=run_id,
+                    agent_slug="plane-topic-patrol",
+                    uid=run_uid,
+                    status="running" if status == "IN_PROGRESS" else "interrupted",
+                    request_id=f"overview-run-request-{uuid.uuid4().hex[:16]}",
+                    run_type="bot",
+                    origin_metadata={"bot": {"item_id": str(item.id)}},
+                    input_payload={},
+                    token_usage={},
+                )
+            )
+            item.run_id = run_id
         await db.commit()
         return str(item.id)
 
@@ -210,6 +240,151 @@ async def test_overview_items_aggregate_askable_instances_with_stable_pagination
     )
     assert bad_cursor.status_code == 422
     assert bad_cursor.json()["code"] == "bot_invalid_request"
+
+
+@pytest.mark.asyncio
+async def test_decision_payload_answer_overview_and_run_events_follow_effective_actor(integration, monkeypatch):
+    member = await _member(integration)
+    async with integration.db() as db:
+        superadmin = await db.scalar(select(User).where(User.uid == "manifest-superadmin"))
+    team = await _add_instance(
+        integration,
+        owner=member,
+        visibility="team",
+        team={"department_ids": [], "user_uids": [member.uid, superadmin.uid]},
+    )
+    item_id = await _add_item(
+        integration,
+        str(team.id),
+        title="发起人的审批",
+        status="NEEDS_YOU",
+        updated_at=datetime(2026, 12, 29, 1, 0, 0),
+        requester_uid=member.uid,
+    )
+
+    hidden = await integration.client.get(f"/api/bots/items/{item_id}", headers=integration.superadmin)
+    assert hidden.status_code == 200, hidden.text
+    hidden_decision = hidden.json()["decision"]
+    assert hidden_decision["can_answer"] is False
+    assert hidden_decision["blocked_reason"] == "not_requester"
+    assert "questions" not in hidden_decision
+    assert "是否继续" not in hidden.text
+
+    hidden_events = await integration.client.get(
+        f"/api/bots/items/{item_id}/events",
+        headers=integration.superadmin,
+    )
+    assert hidden_events.status_code == 200, hidden_events.text
+    assert "是否继续" not in hidden_events.text
+
+    denied = await integration.client.post(
+        f"/api/bots/items/{item_id}/answer",
+        headers=integration.superadmin,
+        json={
+            "request_id": f"answer-{uuid.uuid4().hex[:16]}",
+            "payload": {"answers": {"q1": "yes"}},
+        },
+    )
+    assert denied.status_code == 403
+    assert denied.json()["code"] == "bot_decision_forbidden"
+
+    hidden_v1 = await integration.client.get(
+        f"/api/v1/bot-items/{item_id}",
+        headers=integration.superadmin,
+    )
+    assert hidden_v1.status_code == 200, hidden_v1.text
+    assert hidden_v1.json()["decision"]["can_answer"] is False
+    denied_v1 = await integration.client.post(
+        f"/api/v1/bot-items/{item_id}/answer",
+        headers=integration.superadmin,
+        json={
+            "request_id": f"answer-{uuid.uuid4().hex[:16]}",
+            "payload": {"answers": {"q1": "yes"}},
+        },
+    )
+    assert denied_v1.status_code == 403
+    assert denied_v1.json()["code"] == "bot_decision_forbidden"
+
+    visible = await integration.client.get(f"/api/bots/items/{item_id}", headers=integration.member)
+    assert visible.status_code == 200, visible.text
+    assert visible.json()["decision"]["can_answer"] is True
+    assert visible.json()["decision"]["questions"][0]["question"] == "是否继续？"
+
+    visible_events = await integration.client.get(
+        f"/api/bots/items/{item_id}/events",
+        headers=integration.member,
+    )
+    assert visible_events.status_code == 200, visible_events.text
+    assert "是否继续" in visible_events.text
+
+    actor_item_id = await _add_item(
+        integration,
+        str(team.id),
+        title="超管发起的事项",
+        status="NEEDS_YOU",
+        updated_at=datetime(2026, 12, 29, 2, 0, 0),
+        requester_uid=member.uid,
+        required_actor_uid=superadmin.uid,
+        run_uid=superadmin.uid,
+    )
+    overview = await integration.client.get(
+        "/api/bots/overview/items",
+        headers=integration.member,
+        params={"status": "NEEDS_YOU"},
+    )
+    assert overview.status_code == 200, overview.text
+    assert [item["item_id"] for item in overview.json()["items"]] == [item_id]
+
+    member_instance = await integration.client.get(f"/api/bots/{team.id}", headers=integration.member)
+    assert member_instance.status_code == 200, member_instance.text
+    assert member_instance.json()["counts"]["needs_you"] == 1
+    superadmin_instance = await integration.client.get(f"/api/bots/{team.id}", headers=integration.superadmin)
+    assert superadmin_instance.status_code == 200, superadmin_instance.text
+    assert superadmin_instance.json()["counts"]["needs_you"] == 1
+
+    superadmin_overview = await integration.client.get(
+        "/api/bots/overview/items",
+        headers=integration.superadmin,
+        params={"status": "NEEDS_YOU"},
+    )
+    assert superadmin_overview.status_code == 200, superadmin_overview.text
+    assert [item["item_id"] for item in superadmin_overview.json()["items"]] == [actor_item_id]
+
+    run_id = f"overview-run-{actor_item_id}"
+    stream_reads: list[str] = []
+
+    async def fake_run_stream(target_run_id: str, **_kwargs):
+        stream_reads.append(target_run_id)
+        return [
+            {
+                "seq": "1-0",
+                "event_type": "end",
+                "payload": {
+                    "payload": {
+                        "chunk": {
+                            "approval": {
+                                "action_requests": [
+                                    {"name": "execute_weekly_report_operation", "args": {"secret": "RUN_EVENT_SECRET"}}
+                                ]
+                            }
+                        }
+                    }
+                },
+            }
+        ]
+
+    monkeypatch.setattr("yuxi.services.run_queue_service.list_run_stream_events", fake_run_stream)
+    member_run = await integration.client.get(f"/api/bots/runs/{run_id}/events", headers=integration.member)
+    assert member_run.status_code == 404
+    assert "RUN_EVENT_SECRET" not in member_run.text
+    member_run_v1 = await integration.client.get(f"/api/v1/bot-runs/{run_id}/events", headers=integration.member)
+    assert member_run_v1.status_code == 404
+    assert stream_reads == []
+
+    actor_run = await integration.client.get(f"/api/bots/runs/{run_id}/events", headers=integration.superadmin)
+    assert actor_run.status_code == 200, actor_run.text
+    assert "RUN_EVENT_SECRET" in actor_run.text
+    assert stream_reads == [run_id]
 
 
 @pytest.mark.asyncio

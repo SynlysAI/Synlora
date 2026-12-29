@@ -29,7 +29,7 @@
           <span>{{ group.items.length }}</span>
         </button>
         <h2 v-else class="group-title">
-          {{ group.label }}
+          {{ groupLabel(group) }}
           <span>{{ group.items.length }}</span>
         </h2>
 
@@ -219,6 +219,14 @@ const visibleGroups = computed(() =>
     items: items.value.filter((item) => item.status === group.status)
   })).filter((group) => group.items.length)
 )
+
+const groupLabel = (group) => {
+  if (group.status !== 'NEEDS_YOU') return group.label
+  const blocked = group.items.some((item) => item.decision?.can_answer === false)
+  const actionable = group.items.some((item) => item.decision?.can_answer !== false)
+  if (blocked && !actionable) return '等待发起人处理'
+  return blocked ? '待处理' : group.label
+}
 
 const refreshExpanded = async () => {
   const itemId = expandedItemId.value

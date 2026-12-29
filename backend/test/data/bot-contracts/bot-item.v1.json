@@ -127,24 +127,26 @@
         {
           "type": "object",
           "additionalProperties": false,
-          "required": ["kind", "run_id", "created_at", "expires_at", "questions"],
+          "required": ["kind", "run_id", "created_at", "expires_at", "can_answer", "questions"],
           "properties": {
             "kind": { "const": "question" },
             "run_id": { "type": "string", "maxLength": 128 },
             "created_at": { "type": "string", "format": "date-time" },
             "expires_at": { "type": "string", "format": "date-time" },
+            "can_answer": { "const": true },
             "questions": { "type": "array", "items": { "$ref": "#/$defs/question" }, "minItems": 1, "maxItems": 8 }
           }
         },
         {
           "type": "object",
           "additionalProperties": false,
-          "required": ["kind", "run_id", "created_at", "expires_at", "tool"],
+          "required": ["kind", "run_id", "created_at", "expires_at", "can_answer", "tool"],
           "properties": {
             "kind": { "const": "approval" },
             "run_id": { "type": "string", "maxLength": 128 },
             "created_at": { "type": "string", "format": "date-time" },
             "expires_at": { "type": "string", "format": "date-time" },
+            "can_answer": { "const": true },
             "tool": {
               "type": "object",
               "additionalProperties": false,
@@ -165,12 +167,13 @@
         {
           "type": "object",
           "additionalProperties": false,
-          "required": ["kind", "run_id", "created_at", "expires_at", "proposal"],
+          "required": ["kind", "run_id", "created_at", "expires_at", "can_answer", "proposal"],
           "properties": {
             "kind": { "const": "proposal" },
             "run_id": { "type": "string", "maxLength": 128 },
             "created_at": { "type": "string", "format": "date-time" },
             "expires_at": { "type": "string", "format": "date-time" },
+            "can_answer": { "const": true },
             "proposal": {
               "type": "object",
               "additionalProperties": false,
@@ -182,6 +185,19 @@
                 "href": { "type": "string", "maxLength": 2048 }
               }
             }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "run_id", "created_at", "expires_at", "can_answer", "blocked_reason"],
+          "properties": {
+            "kind": { "enum": ["question", "approval", "proposal"] },
+            "run_id": { "type": "string", "maxLength": 128 },
+            "created_at": { "type": "string", "format": "date-time" },
+            "expires_at": { "type": "string", "format": "date-time" },
+            "can_answer": { "const": false },
+            "blocked_reason": { "const": "not_requester" }
           }
         }
       ]

@@ -170,17 +170,34 @@ class BotRepository:
         )
         return list(result.scalars().all())
 
-    async def counts_for_instances(self, instance_ids: list[str]) -> dict[str, dict[str, int]]:
-        """按实例统计事项状态分布，供列表与缩略图直接渲染。"""
+    async def counts_for_instances(
+        self,
+        instance_ids: list[str],
+        *,
+        requester_uid: str | None = None,
+    ) -> dict[str, dict[str, int]]:
+        """按实例统计事项状态；指定用户时只把本人的待决策计入待你处理。"""
         counts = {
             instance_id: {"needs_you": 0, "in_progress": 0, "suggested": 0, "planned": 0}
             for instance_id in instance_ids
         }
         if not instance_ids:
             return counts
+        conditions = [BotItem.instance_id.in_(instance_ids), BotItem.status != "CLOSED"]
+        if requester_uid:
+            decision_actor = func.coalesce(
+                BotItem.decision["required_actor_uid"].as_string(),
+                BotItem.requester["uid"].as_string(),
+            )
+            conditions.append(
+                or_(
+                    BotItem.status != "NEEDS_YOU",
+                    decision_actor == str(requester_uid),
+                )
+            )
         result = await self.db.execute(
             select(BotItem.instance_id, BotItem.status, func.count(BotItem.id))
-            .where(BotItem.instance_id.in_(instance_ids), BotItem.status != "CLOSED")
+            .where(*conditions)
             .group_by(BotItem.instance_id, BotItem.status)
         )
         mapping = {
@@ -243,16 +260,22 @@ class BotRepository:
         *,
         instance_ids: list[str],
         status: str,
+        actor_uid: str,
         limit: int = 20,
         cursor: str | None = None,
     ) -> list[BotItem]:
-        """跨实例按更新时间倒序读取一页事项；多取一条供调用方判断是否还有下一页。"""
+        """读取当前用户负责的一页跨实例事项；多取一条用于判断下一页。"""
         if not instance_ids:
             return []
-        stmt = select(BotItem).where(
-            BotItem.instance_id.in_(instance_ids),
-            BotItem.status == status,
-        )
+        stmt = select(BotItem).where(BotItem.instance_id.in_(instance_ids), BotItem.status == status)
+        if status == "NEEDS_YOU":
+            decision_actor = func.coalesce(
+                BotItem.decision["required_actor_uid"].as_string(),
+                BotItem.requester["uid"].as_string(),
+            )
+            stmt = stmt.where(decision_actor == str(actor_uid))
+        else:
+            stmt = stmt.join(AgentRun, AgentRun.id == BotItem.run_id).where(AgentRun.uid == str(actor_uid))
         payload = decode_cursor(cursor)
         if payload and payload.get("updated_at") and payload.get("id"):
             try:

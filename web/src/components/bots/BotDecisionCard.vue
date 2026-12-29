@@ -4,6 +4,10 @@
       决策已过期，等待系统关闭后重新发起。
     </p>
 
+    <p v-else-if="!canAnswer" class="decision-blocked" role="status">
+      该决策只允许发起本次运行的用户处理。
+    </p>
+
     <template v-else-if="decisionKind === 'question'">
       <div v-for="question in questions" :key="question.question_id" class="question">
         <div class="question-head">
@@ -98,6 +102,7 @@ const emit = defineEmits(['answer'])
 const drafts = reactive({})
 const skipped = reactive({})
 
+const canAnswer = computed(() => props.item.decision?.can_answer !== false)
 const decisionKind = computed(() => String(props.item.decision?.kind || ''))
 const expired = computed(() => {
   const expiresAt = Date.parse(String(props.item.decision?.expires_at || ''))
@@ -215,6 +220,11 @@ watch(() => props.item.item_id, resetQuestionDrafts, { immediate: true })
   color: var(--color-text);
   font-size: 12px;
   font-weight: 500;
+}
+
+.decision-blocked {
+  color: var(--color-text-secondary);
+  font-size: 12px;
 }
 
 .decision-expired {

@@ -388,6 +388,44 @@ test('已关闭事项深链自动展开分组与运行过程', async () => {
       (node) => node.type === 'input' && node.props.placeholder === '其他（可选）'
     )
     assert.ok(freeTextInput, '无预设选项的问题也应渲染可填写的补充输入框')
+
+    app.unmount()
+    const blockedItem = {
+      ...questionItem,
+      item_id: 'item-blocked',
+      decision: {
+        kind: 'question',
+        expires_at: questionItem.decision.expires_at,
+        can_answer: false,
+        blocked_reason: 'not_requester'
+      }
+    }
+    botApi.listItems = async () => ({ items: [blockedItem] })
+    const blockedHost = makeNode('root')
+    app = renderer.createApp(() =>
+      h(BotItemsPanel, {
+        instance: { instance_id: 'bot-1' },
+        canManage: true
+      })
+    )
+    app.mount(blockedHost)
+    await nextTick()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    await nextTick()
+    assert.match(textContent(blockedHost), /只允许发起本次运行的用户处理/)
+    assert.ok(
+      find(
+        blockedHost,
+        (node) => node.type === 'h2' && textContent(node).includes('等待发起人处理')
+      )
+    )
+    assert.equal(
+      find(
+        blockedHost,
+        (node) => node.type === 'button' && textContent(node).includes('提交回答')
+      ),
+      undefined
+    )
   } finally {
     app?.unmount()
     await server.close()

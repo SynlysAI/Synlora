@@ -9,6 +9,7 @@ from langchain_core.messages import AIMessage
 
 from yuxi.agents import bot_manifest
 from yuxi.agents.buildin.chatbot import graph as chatbot_graph
+from yuxi.agents.buildin.chatbot.prompt import build_prompt_with_context
 from yuxi.agents.presets import get_agent_preset
 from yuxi.agents.tool_approval import create_tool_approval_middleware
 from yuxi.services import bot_run_service
@@ -29,21 +30,45 @@ def test_weekly_report_preset_is_dispatch_only_and_role_is_reserved():
     assert action["enum"] == ["read", "save_draft", "submit"]
 
 
+def test_weekly_report_prompt_omits_generic_filesystem_and_bot_dispatch_rules():
+    context = SimpleNamespace(
+        system_prompt="WEEKLY_REPORT_CUSTOM_PROMPT",
+        bot_runtime={"kind": "dispatch"},
+        plane_runtime={"weekly_report": {"grant_id": "weekly-grant"}},
+        workdir_path="",
+    )
+
+    prompt = build_prompt_with_context(context)
+
+    assert "WEEKLY_REPORT_CUSTOM_PROMPT" in prompt
+    assert "文件系统约束" not in prompt
+    assert "# Bot Run Rules" not in prompt
+
+
+def test_weekly_report_support_tool_exists_in_real_buildin_registry():
+    names = {str(tool.name) for tool in chatbot_graph.get_tool_instances_by_category("buildin")}
+    assert set(chatbot_graph.WEEKLY_REPORT_SUPPORT_TOOL_NAMES) <= names
+
+
 @pytest.mark.asyncio
 async def test_dispatch_graph_adds_only_weekly_report_tools(monkeypatch):
     captured = {}
     weekly_tool = SimpleNamespace(name="get_weekly_report_context")
+    support_tools = [SimpleNamespace(name="ask_user_question")]
 
     async def fake_weekly_tools(thread_id, config):
         assert thread_id == "thread-weekly"
         assert config["grant_id"] == "grant-weekly"
         return [weekly_tool]
 
-    monkeypatch.setattr(chatbot_graph, "sync_agent_context_skills", _async_none)
-    monkeypatch.setattr(chatbot_graph, "create_agent_composite_backend", lambda _context: object())
-    monkeypatch.setattr(chatbot_graph, "resolve_configured_runtime_tools", _empty_tools)
+    async def forbidden_runtime_tools(*_args, **_kwargs):
+        raise AssertionError("周报运行不能装配通用运行时工具")
+
+    monkeypatch.setattr(chatbot_graph, "sync_agent_context_skills", forbidden_runtime_tools)
+    monkeypatch.setattr(chatbot_graph, "create_agent_composite_backend", _forbidden_backend)
+    monkeypatch.setattr(chatbot_graph, "resolve_configured_runtime_tools", forbidden_runtime_tools)
+    monkeypatch.setattr(chatbot_graph, "get_tool_instances_by_category", lambda _category: support_tools)
     monkeypatch.setattr("yuxi.services.plane_mcp_client.build_plane_weekly_report_tools", fake_weekly_tools)
-    monkeypatch.setattr(chatbot_graph, "_build_middlewares", _empty_list)
     monkeypatch.setattr(chatbot_graph, "resolve_chat_model_spec", lambda _model: "test/model")
     monkeypatch.setattr(chatbot_graph, "load_chat_model", lambda **_kwargs: object())
     monkeypatch.setattr(chatbot_graph, "build_prompt_with_context", lambda _context: "prompt")
@@ -65,18 +90,24 @@ async def test_dispatch_graph_adds_only_weekly_report_tools(monkeypatch):
 
     await agent.get_graph(context=context)
 
-    assert [tool.name for tool in captured["tools"]] == ["get_weekly_report_context"]
+    assert [tool.name for tool in captured["tools"]] == [
+        "ask_user_question",
+        "get_weekly_report_context",
+    ]
+    approval = next(middleware for middleware in captured["middleware"] if hasattr(middleware, "interrupt_on"))
+    assert set(approval.interrupt_on) == {"execute_weekly_report_operation"}
 
-    async def conflicting_tools(*_args, **_kwargs):
-        return [SimpleNamespace(name="execute_weekly_report_operation")]
-
-    monkeypatch.setattr(chatbot_graph, "resolve_configured_runtime_tools", conflicting_tools)
-    monkeypatch.setattr(
-        "yuxi.services.plane_mcp_client.build_plane_weekly_report_tools",
-        conflicting_tools,
+    allowlist = next(
+        middleware
+        for middleware in captured["middleware"]
+        if middleware.__class__.__name__ == "StrictToolAllowlistMiddleware"
     )
-    with pytest.raises(ValueError, match="工具名"):
-        await agent.get_graph(context=context)
+    blocked = await allowlist.awrap_tool_call(
+        SimpleNamespace(tool_call={"name": "execute", "id": "call-execute"}),
+        lambda _request: pytest.fail("未授权工具不应进入执行器"),
+    )
+    assert blocked.status == "error"
+    assert blocked.additional_kwargs["tool_allowlist"]["reason"] == "tool_not_allowed"
 
 
 def test_weekly_token_never_enters_persisted_plane_runtime():
@@ -100,24 +131,20 @@ def test_weekly_token_never_enters_persisted_plane_runtime():
     assert "pwr_do_not_persist" not in str(runtime)
 
 
-@pytest.mark.asyncio
-async def test_weekly_report_forces_approval_even_with_always_trust(monkeypatch):
+def test_weekly_report_forces_approval_even_with_always_trust():
     """实例设置不能关闭周报执行审批；真实中间件必须拦截执行工具。"""
-    monkeypatch.setattr(chatbot_graph, "create_agent_filesystem_middleware", lambda *_args, **_kwargs: object())
-    monkeypatch.setattr(chatbot_graph, "create_summary_middleware_from_context", lambda *_args, **_kwargs: object())
-    monkeypatch.setattr(chatbot_graph, "create_bot_memory_middleware", _async_none)
-    monkeypatch.setattr(chatbot_graph, "create_subagent_task_middleware", _async_none)
     context = SimpleNamespace(
         tool_approval_mode="always_trust",
-        workdir_relative_path="projects/weekly",
-        plane_runtime={"weekly_report": {"grant_id": "grant-weekly"}},
+        model_retry_times=2,
     )
 
-    middlewares = await chatbot_graph._build_middlewares(context, object(), bot_run=True)
+    middlewares = chatbot_graph._build_weekly_report_middlewares(
+        context,
+        allowed_tool_names={"execute_weekly_report_operation"},
+    )
 
     approval = next(item for item in middlewares if hasattr(item, "interrupt_on"))
-    assert "execute_weekly_report_operation" in approval.interrupt_on
-    assert "prepare_weekly_report_operation" not in approval.interrupt_on
+    assert set(approval.interrupt_on) == {"execute_weekly_report_operation"}
 
 
 def test_weekly_execute_decision_expires_with_short_lived_grant():
@@ -131,8 +158,16 @@ def test_weekly_execute_decision_expires_with_short_lived_grant():
         "approval": {"action_requests": [{"name": "execute", "args": {}}]},
     }
 
-    weekly = bot_run_service.build_decision_from_interrupt(chunk, run_id="run-weekly")
-    default = bot_run_service.build_decision_from_interrupt(generic, run_id="run-default")
+    weekly = bot_run_service.build_decision_from_interrupt(
+        chunk,
+        run_id="run-weekly",
+        required_actor_uid="user-weekly",
+    )
+    default = bot_run_service.build_decision_from_interrupt(
+        generic,
+        run_id="run-default",
+        required_actor_uid="user-default",
+    )
 
     weekly_expiry = datetime.fromisoformat(weekly["expires_at"].replace("Z", "+00:00"))
     default_expiry = datetime.fromisoformat(default["expires_at"].replace("Z", "+00:00"))
@@ -141,6 +176,7 @@ def test_weekly_execute_decision_expires_with_short_lived_grant():
     short = bot_run_service.build_decision_from_interrupt(
         chunk,
         run_id="run-weekly",
+        required_actor_uid="user-weekly",
         expires_at=datetime.now(UTC) + timedelta(minutes=5),
     )
     short_expiry = datetime.fromisoformat(short["expires_at"].replace("Z", "+00:00"))
@@ -151,12 +187,8 @@ async def _async_none(*_args, **_kwargs):
     return None
 
 
-async def _empty_tools(*_args, **_kwargs):
-    return []
-
-
-async def _empty_list(*_args, **_kwargs):
-    return []
+def _forbidden_backend(_context):
+    raise AssertionError("周报运行不能创建通用沙盒后端")
 
 
 def test_weekly_runtime_uses_allowlist_and_rejects_non_dict():

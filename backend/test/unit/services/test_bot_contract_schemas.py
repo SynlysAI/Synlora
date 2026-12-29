@@ -165,7 +165,8 @@ def test_item_serialization_matches_contract():
                         }
                     ],
                 },
-            )
+            ),
+            viewer_uid="u1",
         ),
     )
 
@@ -187,7 +188,25 @@ def test_item_serialization_matches_contract():
                     },
                     "action_request_count": 2,
                 },
-            )
+            ),
+            viewer_uid="u1",
+        ),
+    )
+    _validate(
+        "bot-item.v1",
+        bot_service.serialize_item(
+            _item(
+                status="NEEDS_YOU",
+                run_status="interrupted",
+                decision={
+                    "kind": "approval",
+                    "run_id": "run-2",
+                    "created_at": "2026-12-25T00:00:00Z",
+                    "expires_at": "2026-12-26T00:00:00Z",
+                    "tool": {"name": "execute", "args_preview": "private"},
+                },
+            ),
+            viewer_uid="u2",
         ),
     )
     _validate(

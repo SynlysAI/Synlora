@@ -187,6 +187,25 @@ async def test_new_instance_defaults_to_full_allow_and_accepts_initial_display(e
     assert instance.display_avatar == {"kind": "builtin", "key": "research-rabbit"}
 
 
+@pytest.mark.asyncio
+async def test_weekly_grant_is_rejected_for_unattended_run(env):
+    """周报授权不能用于无人值守运行，避免绕过人工派发与审批。"""
+    async with env.factory() as db:
+        with pytest.raises(BotError) as excinfo:
+            await bot_run_service.start_bot_run(
+                db,
+                instance=SimpleNamespace(id="weekly-instance"),
+                item=SimpleNamespace(id="weekly-item"),
+                agent=SimpleNamespace(slug="plane-weekly-report"),
+                run_uid=env.uid,
+                kind="automation",
+                prompt="生成周报",
+                request_id=f"weekly-unattended-{uuid.uuid4().hex[:16]}",
+                grant={"weekly_report": {"token": "one-time"}},
+            )
+    assert excinfo.value.code == "bot_unattended_not_approved"
+
+
 async def test_policy_locked_instance_rejects_full_allow_from_create(env):
     """正式提交必须审批，调用方不能用新建载荷绕过固定规则。"""
     weekly_slug = f"weekly-policy-{uuid.uuid4().hex[:8]}"
@@ -1056,6 +1075,89 @@ async def test_decision_interrupt_answer_and_expiry(env):
         assert queued is not None
         assert queued.payload["status"] == "cancelled"
         assert queued.payload["item_id"] == str(second.id)
+
+
+@pytest.mark.asyncio
+async def test_decision_only_requester_can_answer_even_for_superadmin(env):
+    """团队可问资格不等于审批资格；超管也不能代批他人的运行。"""
+    other_uid = f"bot-admin-{uuid.uuid4().hex[:12]}"
+    try:
+        async with env.factory() as db:
+            other = User(username=other_uid, uid=other_uid, password_hash="test", role="superadmin")
+            db.add(other)
+            await db.commit()
+            instance = await _create_instance(
+                db,
+                env,
+                visibility="team",
+                team={"department_ids": [], "user_uids": [env.uid, other_uid]},
+                concurrency_limit=2,
+            )
+            user = await _user(db, env)
+            item = await bot_service.dispatch(
+                db,
+                user=user,
+                instance=instance,
+                intent="只能由发起人审批",
+                request_id=f"dispatch-{uuid.uuid4().hex[:16]}",
+            )
+            run = await db.scalar(select(AgentRun).where(AgentRun.id == item.run_id))
+            run.status = "interrupted"
+            await db.commit()
+            await bot_run_service.notify_bot_run_interrupt(
+                run_id=str(run.id),
+                chunk={
+                    "status": "human_approval_required",
+                    "approval": {"action_requests": [{"name": "plane_write", "args": {"secret": "private"}}]},
+                },
+            )
+            await db.refresh(item)
+            assert item.decision["required_actor_uid"] == env.uid
+            original_run_id = item.run_id
+
+            with pytest.raises(BotError) as excinfo:
+                await bot_service.answer_item(
+                    db,
+                    user=other,
+                    item=item,
+                    request_id=f"answer-{uuid.uuid4().hex[:16]}",
+                    payload={"approved": True},
+                )
+            assert excinfo.value.code == "bot_decision_forbidden"
+            await db.refresh(item)
+            assert item.status == "NEEDS_YOU"
+            assert item.answer is None
+            assert item.run_id == original_run_id
+            assert "item.answered" not in await _events(db, str(item.id))
+
+            run.uid = other_uid
+            await db.commit()
+            with pytest.raises(BotError) as mismatch:
+                await bot_service.answer_item(
+                    db,
+                    user=user,
+                    item=item,
+                    request_id=f"answer-{uuid.uuid4().hex[:16]}",
+                    payload={"approved": True},
+                )
+            assert mismatch.value.code == "bot_decision_forbidden"
+            run.uid = env.uid
+            await db.commit()
+
+            answered = await bot_service.answer_item(
+                db,
+                user=user,
+                item=item,
+                request_id=f"answer-{uuid.uuid4().hex[:16]}",
+                payload={"approved": True},
+            )
+            assert answered.status == "IN_PROGRESS"
+            assert answered.answer["answered_by"]["uid"] == env.uid
+            assert "item.answered" in await _events(db, str(answered.id))
+    finally:
+        async with env.factory() as db:
+            await db.execute(delete(User).where(User.uid == other_uid))
+            await db.commit()
 
 
 @pytest.mark.asyncio

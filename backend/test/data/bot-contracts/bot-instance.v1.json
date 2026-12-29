@@ -101,6 +101,12 @@
       "description": "True when this instance is pinned to a definition revision other than latest_manifest_revision."
     },
     "approval_mode": { "enum": ["default", "always_trust"] },
+    "effective_approval_mode": { "enum": ["default", "always_trust"] },
+    "approval_mode_source": {
+      "enum": ["instance", "definition", "definition_lock", "legacy_default"]
+    },
+    "approval_mode_locked": { "type": "boolean" },
+    "approval_mode_lock_reason": { "type": "string", "maxLength": 64 },
     "memory_enabled": { "type": "boolean" },
     "look_around_enabled": { "type": "boolean" },
     "memory_upkeep_enabled": { "type": "boolean" },

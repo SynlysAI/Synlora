@@ -16,6 +16,7 @@ import {
   buildTechnicalDetails,
   formatBotTimestamp,
   itemMetaLabel,
+  itemStatusLabel,
   sortBotInstances
 } from '../../src/utils/botPresentation.js'
 
@@ -41,6 +42,17 @@ const instance = {
     ]
   }
 }
+
+test('非发起人的待决策事项不显示为待我处理', () => {
+  assert.equal(
+    itemStatusLabel({ status: 'NEEDS_YOU', decision: { can_answer: false } }),
+    '等待发起人处理'
+  )
+  assert.equal(
+    itemStatusLabel({ status: 'NEEDS_YOU', decision: { can_answer: true } }),
+    '待你处理'
+  )
+})
 
 test('工作约定只呈现真实字段，周报审批保持锁定', () => {
   assert.equal(botApprovalLabel(instance), '关键审批 · 固定')
