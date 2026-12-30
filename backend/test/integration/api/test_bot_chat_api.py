@@ -251,3 +251,34 @@ async def test_bot_lifecycle_api_archives_hides_and_reactivates_same_instance(in
     )
     assert compat_archived.status_code == 200, compat_archived.text
     assert compat_archived.json()["status"] == "PAUSED"
+
+
+@pytest.mark.asyncio
+async def test_dispatch_http_rejects_non_object_params(integration):
+    """HTTP 派发收到非对象 params 时返回 422 参数错误，而不是 500 或静默当成空对象。"""
+    created = await integration.client.post(
+        "/api/bots",
+        headers=integration.member,
+        json={
+            "request_id": f"dispatch-api-create-{uuid.uuid4().hex[:12]}",
+            "bot_slug": "plane-topic-patrol",
+            "visibility": "personal",
+            "memory_enabled": True,
+            "concurrency_limit": 2,
+        },
+    )
+    assert created.status_code == 201, created.text
+    instance_id = created.json()["instance_id"]
+
+    response = await integration.client.post(
+        f"/api/bots/{instance_id}/dispatch",
+        headers=integration.member,
+        json={
+            "request_id": f"dispatch-api-bad-{uuid.uuid4().hex[:12]}",
+            "intent": "巡检本课题",
+            "params": ["lookback_days"],
+        },
+    )
+
+    assert response.status_code == 422, response.text
+    assert response.json()["code"] == "bot_automation_invalid"

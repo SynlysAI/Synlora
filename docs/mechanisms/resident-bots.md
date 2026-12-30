@@ -35,9 +35,13 @@
 
 派发、定时、事件和四处看看先解析可见实例并创建事项；需要 Plane 数据的运行在起跑前调用 `authorize-run`，按提问者或启用者身份取得短时 grant。夜间整理不取 grant，也不装配本地工具或 Plane 工具。接受建议、重跑与自动化立即运行遵守实例和用户并发上限；人工派发、重跑与立即运行在容量锁后再次读取幂等事项，重放不会恢复终态或重复起跑。
 
+`plane-agent-task.v1` 的任务键默认取实例声明的第一个角色；声明了 `administrative.query` 的实例（`plane-gfz-patrol`）在人工派发时改用 `administrative.query`，定时、事件与四处看看仍用主角色 `administrative.gfz_patrol`（接受巡检建议沿用主角色，DISPATCH 事项重跑沿用查询角色；存量实例升级定义修订前快照里仍是旧角色）。派发意图写入任务信封的 `context.intent`，并在信封 JSON 后以「用户意图（本次运行）」独立段落附上；派发未显式给出的参数沿用实例自动化参数（启用的 `SCHEDULE` 优先，其次任一 `SCHEDULE`、任一启用的自动化），显式键优先，缺省仍回落到 schema 默认值。
+
 运行复用 AgentRun 的状态、lease 与输出事实，以 `run_type=bot` 隔离会话和 Workdir。终态写结果信封、关闭事项并调用 `settle`；授权失败、Plane 不可达、实例失效或并发额度不足均记录稳定错误码，不创建半成品运行。其中 Plane 实例并发授权超限（`bot_grant_in_flight`，HTTP 409）是瞬时冲突：回滚本次未提交的事项、状态与幂等源键后原样抛出，事项保持可重试，不写 `item.closed`；其余授权失败仍把事项收敛为 `failed` 并提交。已关闭事项不再进入 Plane 统一待办，失败只在 Bot 面板与通知渠道可见（待 Plane 侧发布后生效）。回答、接受建议与关闭先锁定并刷新事项行；同一人工动作重放按调用方、载荷与事项事件幂等，跨调用方或换载荷返回 `bot_request_conflict`。接受建议的 Plane 授权幂等键由 `botgrant:{item.id}` 派生，客户端换新 `request_id` 不会改变它，因此授权段的 `bot_request_conflict` 不能靠换键规避，当前不可达。人工 `run-now`（`run_automation_now`）遇可重试授权失败时不更新自动化 `last_*`（既有行为），调度与触发路径会记 `last_status=bot_grant_in_flight`。无值守 `SCHEDULE` 的可重试要等下一次调度（`next_run_at` 已提前推进并提交，回滚后既无事项也无立即重试）；`EVENT` 触发因去重记录被回滚可重投递重试。
 
 终态信封仍按 `plane-agent-result.v1` 校验 schema 字段；`findings` 类结果可以额外携带 `report.markdown` 作为给请求者阅读的正文，`summary` 保持一两句话并继续用于通知、列表与下一轮历史。读取方可以按场景更严格：Plane 常驻 Bot 事项流接受该组合，Plane 定时计划仍只接受声明分支，正文不进入 Plane 的镜像与通知。
+
+投影终态前对 `findings` 信封做规范化（`normalize_findings_envelope`）：`high/medium/low`、数字字符串与越界数字归一到 0–1，缺失或不可解析按 0.5；对象证据引用降为 `<object_type>:<id>`，去重截断并丢弃未知字段；没有标题或没有证据的 finding 被丢弃。原始 findings 非空却全部无效、混入 `data`、结构不合法、`run_id` 不是 `bot:{item.id}`、`task` 不属于实例声明角色，或 findings 类运行没有输出结果信封（`MEMORY_UPKEEP` 除外）时，事项以 `bot_result_invalid` 失败并结算。
 
 每个待决策事项在中断时把运行发起人 UID 与决策一起固化。回答前服务重新确认当前用户、事项记录的发起人和当前 `AgentRun.uid` 三者一致；团队可问资格、实例 owner、Plane 工作区管理员或平台管理员都不能代替运行发起人批准或回答，越权返回 `bot_decision_forbidden`。管理员仍可通过管理权限取消事项，决策过期由后台关闭，均不会默认批准。
 
@@ -135,5 +139,6 @@ Plane 在同一事务内写入命令结果与审计，按 `(workspace, request_i
 - 生命周期：`backend/package/yuxi/services/bot_service.py` 的 `archive_instance` / `reactivate_instance`、`backend/scripts/archive_invalid_bot_instances.py`、`web/src/components/bots/BotLifecyclePanel.vue`、`web/src/views/BotArchiveView.vue`。
 - 跨 Bot 总览：`backend/package/yuxi/services/bot_service.py` 的 `list_overview_items` / `_askable_instances`、`backend/server/routers/bot_router.py`、`backend/server/routers/bot_compat_router.py`、`web/src/views/BotsView.vue`、`web/src/components/bots/BotOverview.vue`。
 - 观测与告警：`backend/package/yuxi/services/bot_observability_service.py`、`backend/package/yuxi/services/plane_projection_loop.py`。
+- GFZ 巡检与 golden set：`backend/package/yuxi/agents/presets/plane_admin/gfz_patrol.py`、`backend/package/yuxi/services/bot_gfz_golden.py`、`backend/test/data/bot-golden/gfz-patrol`、`backend/scripts/eval_gfz_golden.py`。
 - 周报 Bot：`backend/package/yuxi/agents/presets/plane_automation/weekly_report.py`、`backend/package/yuxi/services/plane_mcp_client.py`、`backend/package/yuxi/agents/tool_approval.py`、`backend/test/unit/agents/test_weekly_report_bot.py`。
 - 验证：`backend/test/unit/agents/test_bot_backfill.py`、`backend/test/integration/services/test_bot_ledger.py`、`backend/test/integration/api/test_bot_chat_api.py`、`backend/test/integration/api/test_bot_overview_api.py`、`backend/test/integration/services/test_bot_m5_migration.py`、`backend/test/integration/services/test_schema_migration_version.py` 与 Plane 仓库 M5 验收记录。

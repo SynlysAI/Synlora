@@ -114,19 +114,20 @@ def test_preset_discovery_includes_shipping_roles():
         assert registered
         assert len(set(registered)) == len(registered)
         assert all(item != prompt for item in registered)
-        assert all("顶层字段恰好是 schema、task、run_id、summary、findings 五个" in item for item in registered)
+        assert all("schema、task、run_id、summary、findings" in item for item in registered)
+        # report 规则之前的老版本用“顶层字段恰好是 … 五个”的写法，也必须登记在案。
+        assert any("顶层字段恰好是 schema、task、run_id、summary、findings 五个" in item for item in registered)
     # 课题巡检的人设改过多版：全部已发布版本都要登记，否则旧环境不会升级。
     assert len(found["plane-topic-patrol"].superseded_system_prompts) >= 2
     assert all(
         not preset.superseded_system_prompts
         for slug, preset in found.items()
-        if slug
-        not in {"plane-alert-judge", "plane-topic-patrol", "plane-experiment-watch", "plane-gfz-patrol"}
+        if slug not in {"plane-alert-judge", "plane-topic-patrol", "plane-experiment-watch", "plane-gfz-patrol"}
     )
     gfz = found["plane-gfz-patrol"]
     assert gfz.bot is not None
     assert gfz.bot.capabilities is not None
-    assert gfz.bot.capabilities.roles == ["administrative.gfz_patrol"]
+    assert gfz.bot.capabilities.roles == ["administrative.gfz_patrol", "administrative.query"]
     assert gfz.bot.capabilities.requires_tools == ["administrative.read"]
     assert gfz.bot.surfaces == ["dispatch", "automation"]
     assert gfz.bot.automation_defaults is not None
@@ -139,7 +140,7 @@ def test_preset_discovery_includes_shipping_roles():
         "max_tasks_per_project",
     }
     assert gfz.manifest is not None
-    assert gfz.manifest.task.roles == ["administrative.gfz_patrol"]
+    assert gfz.manifest.task.roles == ["administrative.gfz_patrol", "administrative.query"]
     assert gfz.manifest.task.requires_tools == ["administrative.read"]
     analyst = found["plane-data-analyst"]
     assert analyst.backend_id == "ChatbotAgent"

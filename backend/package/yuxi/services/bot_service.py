@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from yuxi.agents.bot_manifest import (
     BOT_SCHEMA_ID,
     BUILTIN_ROLE_PREFIXES,
+    DISPATCH_QUERY_ROLE,
     BotDeclarationError,
     declaration_revision,
     parse_bot_declaration,
@@ -3463,10 +3464,10 @@ def build_task_envelope(
 
 
 def render_run_prompt(envelope: dict[str, Any], *, intent: str | None = None) -> str:
-    """把任务信封渲染为运行输入；派发时附带用户意图。"""
+    """把任务信封渲染为运行输入；派发意图另起结构化尾段，不回写进信封 JSON。"""
     text = json.dumps(envelope, ensure_ascii=False)
     if intent:
-        text = f"{text}\n\n用户意图：{intent}"
+        text = f"{text}\n\n用户意图（本次运行）：\n{intent}"
     return text
 
 
@@ -3479,8 +3480,11 @@ def merge_task_context(envelope: dict[str, Any], grant: dict[str, Any] | None) -
     return {**envelope, "context": {**plane_context, **local_context}}
 
 
-def _task_key(instance: BotInstance) -> str:
+def _task_key(instance: BotInstance, *, kind: str = "") -> str:
+    """按运行类型取任务键：人工派发优先查询角色，无值守与其它运行仍用主角色。"""
     roles = ((instance.manifest_snapshot or {}).get("capabilities") or {}).get("roles") or []
+    if kind == "dispatch" and DISPATCH_QUERY_ROLE in roles:
+        return DISPATCH_QUERY_ROLE
     return str(roles[0]) if roles else instance.bot_slug
 
 
@@ -3668,21 +3672,26 @@ async def _dispatch_replay_item(
     instance: BotInstance,
     request_id: str,
     intent: str,
-    params: dict[str, Any],
+    explicit_params: dict[str, Any] | None,
     done_means: str | None,
 ) -> BotItem | None:
-    """查找并校验同一派发请求，防止跨用户或跨载荷返回旧事项。"""
+    """查找并校验同一派发请求，防止跨用户或跨载荷返回旧事项。
+
+    参数只比较调用方显式给出的键：自动化参数属于实例配置，事后调整不应让同一请求变冲突。
+    """
     existing = await BotRepository(db).get_item_by_creation_request(request_id)
     if existing is None:
         return None
     created = await _created_item_payload(db, item=existing)
+    stored_params = dict(created.get("params") or {})
+    explicit = dict(explicit_params or {})
     if (
         str(existing.instance_id) != str(instance.id)
         or existing.source != "DISPATCH"
         or existing.dedup_key is not None
         or str((existing.requester or {}).get("uid") or "") != str(user.uid)
         or (existing.intent or "") != intent
-        or dict(created.get("params") or {}) != params
+        or any(stored_params.get(key) != value for key, value in explicit.items())
         or (existing.done_means or "") != (done_means or "")
     ):
         raise BotError("bot_request_conflict", "request_id 已被不同载荷复用")
@@ -3705,7 +3714,8 @@ async def dispatch(
     request_id = _require_request_id(request_id)
     intent_text = _require_text(intent, "intent", INTENT_LIMIT)
     done_means_text = _require_text(done_means, "done_means", DONE_MEANS_LIMIT, required=False) or None
-    params = validate_params(_params_schema(instance), params)
+    explicit_params = params
+    params = await _dispatch_params(db, instance=instance, params=params)
     await require_askable(db, user=user, instance=instance)
     existing = await _dispatch_replay_item(
         db,
@@ -3713,7 +3723,7 @@ async def dispatch(
         instance=instance,
         request_id=request_id,
         intent=intent_text,
-        params=params,
+        explicit_params=explicit_params,
         done_means=done_means_text,
     )
     if existing is not None:
@@ -3725,7 +3735,7 @@ async def dispatch(
         instance=instance,
         request_id=request_id,
         intent=intent_text,
-        params=params,
+        explicit_params=explicit_params,
         done_means=done_means_text,
     )
     if existing is not None:
@@ -3750,12 +3760,15 @@ async def dispatch(
         params=params,
         done_means=done_means_text,
     )
+    context = {"source": "dispatch", "intent": intent_text}
+    if chat_history:
+        context["chat_history"] = chat_history
     envelope = build_task_envelope(
-        task=_task_key(instance),
+        task=_task_key(instance, kind="dispatch"),
         run_id=f"bot:{item.id}",
         scope=_scope_for(instance),
         params=params,
-        context={"source": "dispatch", **({"chat_history": chat_history} if chat_history else {})},
+        context=context,
     )
     try:
         await _start_run_for_item(
@@ -3773,6 +3786,29 @@ async def dispatch(
     except BotStartFailed as exc:
         return exc.item
     return item
+
+
+async def _dispatch_params(
+    db: AsyncSession,
+    *,
+    instance: BotInstance,
+    params: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """派发参数：显式键优先，缺省键沿用实例自动化参数，再回落到 schema 默认值。"""
+    if params is not None and not isinstance(params, dict):
+        raise BotError("bot_automation_invalid", "参数必须是对象")
+    schema = _params_schema(instance)
+    properties = (schema or {}).get("properties") if isinstance(schema, dict) else None
+    explicit = dict(params or {})
+    inherited: dict[str, Any] = {}
+    if isinstance(properties, dict) and properties and set(properties) - set(explicit):
+        rows = await BotRepository(db).list_automations(str(instance.id))
+        preferred = next((row for row in rows if row.kind == "SCHEDULE" and row.enabled), None)
+        preferred = preferred or next((row for row in rows if row.kind == "SCHEDULE"), None)
+        preferred = preferred or next((row for row in rows if row.enabled), None)
+        if preferred is not None and isinstance(preferred.params, dict):
+            inherited = {key: value for key, value in preferred.params.items() if key in properties}
+    return validate_params(schema, {**inherited, **explicit})
 
 
 async def _chat_history(
@@ -4066,12 +4102,15 @@ async def rerun_item(
         done_means=item.done_means,
         dedup_key=rerun_marker,
     )
+    rerun_context: dict[str, Any] = {"source": "rerun", "rerun_of": str(item.id)}
+    if kind == "dispatch":
+        rerun_context["intent"] = intent_text
     envelope = build_task_envelope(
-        task=_task_key(instance),
+        task=_task_key(instance, kind=kind),
         run_id=f"bot:{new_item.id}",
         scope=_scope_for(instance, target),
         params=params,
-        context={"source": "rerun", "rerun_of": str(item.id)},
+        context=rerun_context,
     )
     try:
         await _start_run_for_item(
@@ -4117,6 +4156,8 @@ async def accept_suggestion(db: AsyncSession, *, user: User, item: BotItem, requ
     await _require_run_admissible(db, user=user, instance=instance)
     await _require_run_capacity(db, instance=instance, run_uid=str(user.uid))
     agent, _published, _state = await resolve_bot(db, bot_slug=instance.bot_slug)
+    # 参数先解析并校验，失败时事项保持 SUGGESTED，不留没有运行的 PLANNED 状态。
+    params = await _dispatch_params(db, instance=instance, params=None)
     await _set_status(
         db,
         item=item,
@@ -4125,11 +4166,12 @@ async def accept_suggestion(db: AsyncSession, *, user: User, item: BotItem, requ
         extra_payload={"request_id": request_id, "requested_by": str(user.uid)},
     )
     envelope = build_task_envelope(
+        # 建议来自巡检本身，沿用实例主角色；与 LOOK_AROUND 事项重跑的任务键保持一致。
         task=_task_key(instance),
         run_id=f"bot:{item.id}",
         scope=_scope_for(instance),
-        params={},
-        context={"source": "suggestion", "suggestion": item.summary or ""},
+        params=params,
+        context={"source": "suggestion", "suggestion": item.summary or "", "intent": item.title},
     )
     try:
         await _start_run_for_item(
@@ -4741,7 +4783,7 @@ async def start_unattended_run(
         if event_payload:
             context["event"] = event_payload
         envelope = build_task_envelope(
-            task=_task_key(instance),
+            task=_task_key(instance, kind=kind),
             run_id=f"bot:{item.id}",
             scope=_scope_for(instance, target),
             params=automation_params,

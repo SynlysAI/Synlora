@@ -1,0 +1,19 @@
+{
+  "schema": "plane-agent-result.v1",
+  "task": "administrative.gfz_patrol",
+  "run_id": "bot:golden-chromatography-overdue",
+  "summary": "巡检工作区 public 的「GFZ项目经费支出」项目：覆盖 231/231 个任务，时间窗 2026-12-23 至 2026-12-30（Asia/Shanghai，grace_days=2），命中 1 条逾期发现。",
+  "findings": [
+    {
+      "title": "「色谱柱采购审批」已逾期 12 天",
+      "category": "overdue_task",
+      "confidence": 0.95,
+      "description": "服务端 plane_patrol_scan 判定「色谱柱采购审批」命中 overdue：状态 group=started，target_date=2026-12-18，早于 as_of 2026-12-30 减 grace_days=2 的 2026-12-28，逾期 12 天。",
+      "subject_ref": "Issue:d0000000-0000-4000-8000-000000000001",
+      "evidence_refs": [
+        "Issue:d0000000-0000-4000-8000-000000000001",
+        "https://plane.example.test/public/projects/b0000000-0000-4000-8000-000000000001/issues/d0000000-0000-4000-8000-000000000001"
+      ]
+    }
+  ]
+}

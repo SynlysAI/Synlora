@@ -48,6 +48,7 @@ def test_build_declaration_strips_reserved_roles_inherited_from_template():
                 "research.topic_patrol",
                 "research.experiment_watch",
                 "administrative.gfz_patrol",
+                "administrative.query",
                 "custom.role",
             ],
             "requires_tools": ["research.read"],

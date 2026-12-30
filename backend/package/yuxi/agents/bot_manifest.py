@@ -84,6 +84,8 @@ BOT_EVENT_KEYS = (
     "work_item.status_changed",
     "reagent.alert_created",
 )
+# 人工派发时使用的只读查询角色：声明它的预置把 dispatch 当查询任务（主角色留给无值守）。
+DISPATCH_QUERY_ROLE = "administrative.query"
 # 内置自动化角色只留给可信预置；自建 Bot 不能占用。
 BUILTIN_ROLE_PREFIXES = (
     "research_alert.",
@@ -92,6 +94,7 @@ BUILTIN_ROLE_PREFIXES = (
     "research.experiment_watch",
     "research.weekly_report",
     "administrative.gfz_patrol",
+    DISPATCH_QUERY_ROLE,
 )
 
 AUTOMATION_STATE_NONE = "none"

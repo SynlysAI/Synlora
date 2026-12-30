@@ -991,6 +991,7 @@ async def test_chat_history_is_private_and_reuses_only_completed_turns(env):
                     "task": "research.topic_patrol",
                     "run_id": f"bot:{first.id}",
                     "summary": "已整理出三条实验进展。",
+                    "findings": [],
                 },
                 ensure_ascii=False,
             ),
@@ -4985,6 +4986,7 @@ async def test_accept_keeps_suggestion_when_grant_in_flight_and_retries(env, mon
         assert await BotRepository(db).get_event_by_source_key(f"bot-accept:{item_id}:{accept_request_id}") is None
 
     async with env.factory() as db:
+
         async def grant_authorize(*args, **kwargs):
             return {
                 "run_grant_id": "grant-retry",
@@ -6921,3 +6923,369 @@ async def test_workspace_state_conflict_unlocks_operation(env, monkeypatch):
             await db.execute(delete(BotWorkspaceOperation).where(BotWorkspaceOperation.workspace_id == workspace_id))
             await db.execute(delete(BotInstance).where(BotInstance.plane_workspace_id == workspace_id))
             await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_dispatch_uses_query_task_and_inherits_schedule_params(env, monkeypatch):
+    """派发到声明 administrative.query 的巡检实例：任务用查询角色，意图结构化回显，参数继承 SCHEDULE 自动化。"""
+    async with env.factory() as db:
+        instance = await _create_instance(db, env, concurrency_limit=2)
+        _attach_test_workspace(instance)
+        snapshot = dict(instance.manifest_snapshot or {})
+        snapshot["capabilities"] = {
+            "roles": ["administrative.gfz_patrol", "administrative.query"],
+            "requires_tools": ["administrative.read"],
+            "result_kind": "findings",
+        }
+        instance.manifest_snapshot = snapshot
+        await db.commit()
+        user = await _user(db, env)
+
+        async def fake_authorize(*args, **kwargs):
+            return {
+                "run_grant_id": "grant-query-task",
+                "expires_at": utc_now_naive() + timedelta(minutes=5),
+                "context": {},
+            }
+
+        monkeypatch.setattr(bot_service.plane_bot_client, "authorize_run", fake_authorize)
+        automation = await bot_service.create_automation(
+            db,
+            user=user,
+            instance=instance,
+            payload={
+                "request_id": f"auto-query-{uuid.uuid4().hex[:12]}",
+                "kind": "SCHEDULE",
+                "schedule": {"every": "daily", "at": "09:00", "timezone": "Asia/Shanghai"},
+                "params": {"lookback_days": 14},
+                "enabled": True,
+            },
+        )
+        scheduled = await bot_service.run_automation_now(
+            db,
+            user=user,
+            instance=instance,
+            automation=automation,
+            request_id=f"now-query-{uuid.uuid4().hex[:12]}",
+        )
+        scheduled_run = await db.scalar(select(AgentRun).where(AgentRun.id == scheduled.run_id))
+        scheduled_message = await db.scalar(select(Message).where(Message.id == scheduled_run.input_message_id))
+        scheduled_envelope = json.loads(scheduled_message.content)
+        assert scheduled_envelope["task"] == "administrative.gfz_patrol"
+        assert scheduled_envelope["params"] == {"lookback_days": 14}
+
+        intent = "查询林知远最近 7 天的审批评论"
+        item = await bot_service.dispatch(
+            db,
+            user=user,
+            instance=instance,
+            intent=intent,
+            request_id=f"dispatch-query-{uuid.uuid4().hex[:12]}",
+        )
+        run = await db.scalar(select(AgentRun).where(AgentRun.id == item.run_id))
+        message = await db.scalar(select(Message).where(Message.id == run.input_message_id))
+        head, _, tail = message.content.partition("\n\n用户意图（本次运行）：\n")
+        envelope = json.loads(head)
+        assert envelope["task"] == "administrative.query"
+        assert envelope["context"]["intent"] == intent
+        assert envelope["params"] == {"lookback_days": 14}
+        assert tail == intent
+
+
+@pytest.mark.asyncio
+async def test_findings_envelope_is_normalized_or_fails_closed(env, monkeypatch):
+    """findings 信封的文字置信度被归一后照常完成；缺信封、无证据或身份不符时按 bot_result_invalid 失败。"""
+    async with env.factory() as db:
+        instance = await _create_instance(db, env, concurrency_limit=4)
+        _attach_test_workspace(instance)
+        user = await _user(db, env)
+
+        async def fake_authorize(*args, **kwargs):
+            return {
+                "run_grant_id": f"grant-{uuid.uuid4().hex[:8]}",
+                "expires_at": utc_now_naive() + timedelta(minutes=5),
+                "context": {"changed_chains": []},
+            }
+
+        monkeypatch.setattr(bot_service.plane_bot_client, "authorize_run", fake_authorize)
+
+        def envelope_for(item: BotItem) -> dict:
+            return {
+                "schema": "plane-agent-result.v1",
+                "task": "research.topic_patrol",
+                "run_id": f"bot:{item.id}",
+                "summary": "巡检了 1 条链。",
+                "findings": [{"title": "阶段停滞", "evidence_refs": ["stage:2"], "confidence": "high"}],
+            }
+
+        async def completed_item(build_content) -> BotItem:
+            item = await bot_service.dispatch(
+                db,
+                user=user,
+                instance=instance,
+                intent="巡检本课题",
+                request_id=f"normalize-{uuid.uuid4().hex[:12]}",
+            )
+            run = await db.scalar(select(AgentRun).where(AgentRun.id == item.run_id))
+            assert run is not None, (item.status, item.summary, getattr(item, "start_error_code", None))
+            content = build_content(item)
+            text = content if isinstance(content, str) else json.dumps(content, ensure_ascii=False)
+            message = Message(
+                conversation_id=run.conversation_id,
+                role="assistant",
+                content=text,
+                message_type="text",
+                run_id=run.id,
+            )
+            db.add(message)
+            await db.flush()
+            run.status = "completed"
+            run.output_message_id = message.id
+            run.finished_at = utc_now_naive()
+            await db.commit()
+            await bot_run_service.project_bot_run(db, item=item)
+            await db.refresh(item)
+            return item
+
+        normalized = await completed_item(envelope_for)
+        # 文字置信度已归一成数字，信封其余内容原样保留。
+        assert normalized.status == "CLOSED" and normalized.closed_reason == "completed"
+        assert normalized.result["envelope"]["findings"][0]["confidence"] == 0.9
+
+        invalid_cases = (
+            (
+                "no_evidence",
+                lambda item: {
+                    **envelope_for(item),
+                    "findings": [{"title": "没有证据", "evidence_refs": [], "confidence": 0.8}],
+                },
+            ),
+            ("plain_text", lambda item: "模型只回了自然语言，没有结果信封"),
+            (
+                "missing_schema",
+                lambda item: {
+                    "task": "research.topic_patrol",
+                    "run_id": f"bot:{item.id}",
+                    "summary": "缺 schema。",
+                    "findings": [],
+                },
+            ),
+            ("wrong_run_id", lambda item: {**envelope_for(item), "run_id": "bot:other"}),
+            ("wrong_task", lambda item: {**envelope_for(item), "task": "research.weekly_report"}),
+        )
+        for label, build_content in invalid_cases:
+            invalid = await completed_item(build_content)
+            assert invalid.status == "CLOSED" and invalid.closed_reason == "failed", label
+            assert "bot_result_invalid" in invalid.summary, label
+            run = await db.scalar(select(AgentRun).where(AgentRun.id == invalid.run_id))
+            grant = (run.origin_metadata or {}).get("bot", {}).get("grant") or {}
+            queued = await db.scalar(
+                select(BotOutboxCall).where(BotOutboxCall.id == f"settle:{grant.get('run_grant_id')}")
+            )
+            assert queued is not None and queued.payload["status"] == "failed", label
+
+
+@pytest.mark.asyncio
+async def test_rerun_and_accept_suggestion_keep_patrol_task_and_params(env, monkeypatch):
+    """重跑按原事项来源取任务键；接受巡检建议沿用主角色并继承实例参数。"""
+    async with env.factory() as db:
+        instance = await _create_instance(db, env, concurrency_limit=4)
+        _attach_test_workspace(instance)
+        snapshot = dict(instance.manifest_snapshot or {})
+        snapshot["capabilities"] = {
+            "roles": ["administrative.gfz_patrol", "administrative.query"],
+            "requires_tools": ["administrative.read"],
+            "result_kind": "findings",
+        }
+        instance.manifest_snapshot = snapshot
+        await db.commit()
+        user = await _user(db, env)
+
+        async def fake_authorize(*args, **kwargs):
+            return {
+                "run_grant_id": f"grant-{uuid.uuid4().hex[:8]}",
+                "expires_at": utc_now_naive() + timedelta(minutes=5),
+                "context": {"changed_chains": []},
+            }
+
+        monkeypatch.setattr(bot_service.plane_bot_client, "authorize_run", fake_authorize)
+        await bot_service.create_automation(
+            db,
+            user=user,
+            instance=instance,
+            payload={
+                "request_id": f"auto-rerun-{uuid.uuid4().hex[:12]}",
+                "kind": "SCHEDULE",
+                "schedule": {"every": "daily", "at": "09:00", "timezone": "Asia/Shanghai"},
+                "params": {"lookback_days": 14},
+                "enabled": True,
+            },
+        )
+
+        async def read_envelope(item: BotItem) -> dict:
+            run = await db.scalar(select(AgentRun).where(AgentRun.id == item.run_id))
+            message = await db.scalar(select(Message).where(Message.id == run.input_message_id))
+            head, _, _tail = message.content.partition("\n\n用户意图（本次运行）：\n")
+            return json.loads(head)
+
+        dispatched = await bot_service.dispatch(
+            db,
+            user=user,
+            instance=instance,
+            intent="查询林知远最近 7 天的审批评论",
+            request_id=f"rerun-source-{uuid.uuid4().hex[:12]}",
+        )
+        dispatched.status = "CLOSED"
+        dispatched.closed_reason = "completed"
+        await db.commit()
+
+        rerun = await bot_service.rerun_item(
+            db, user=user, item=dispatched, request_id=f"rerun-{uuid.uuid4().hex[:12]}"
+        )
+        rerun_envelope = await read_envelope(rerun)
+        assert rerun_envelope["task"] == "administrative.query"
+        assert rerun_envelope["context"]["intent"] == "查询林知远最近 7 天的审批评论"
+
+        suggestion = await bot_service.create_item(
+            db,
+            instance=instance,
+            source="LOOK_AROUND",
+            title="复核设备采购合同续签",
+            intent=None,
+            requester={"kind": "bot", "uid": env.uid, "plane_user_id": None, "label": instance.display_name},
+            request_id=f"suggestion-{uuid.uuid4().hex[:12]}",
+            status="SUGGESTED",
+        )
+        await db.commit()
+        accepted = await bot_service.accept_suggestion(
+            db, user=user, item=suggestion, request_id=f"accept-{uuid.uuid4().hex[:12]}"
+        )
+        accepted_envelope = await read_envelope(accepted)
+        assert accepted_envelope["task"] == "administrative.gfz_patrol"
+        assert accepted_envelope["params"] == {"lookback_days": 14}
+        assert accepted_envelope["context"]["intent"] == "复核设备采购合同续签"
+
+
+@pytest.mark.asyncio
+async def test_accept_suggestion_keeps_suggested_when_params_invalid(env, monkeypatch):
+    """自动化参数已不符合当前 schema 时，接受建议在改状态前失败，事项保持 SUGGESTED。"""
+    async with env.factory() as db:
+        instance = await _create_instance(db, env, concurrency_limit=2)
+        _attach_test_workspace(instance)
+        await db.commit()
+        user = await _user(db, env)
+
+        async def fake_authorize(*args, **kwargs):
+            return {
+                "run_grant_id": f"grant-{uuid.uuid4().hex[:8]}",
+                "expires_at": utc_now_naive() + timedelta(minutes=5),
+                "context": {"changed_chains": []},
+            }
+
+        monkeypatch.setattr(bot_service.plane_bot_client, "authorize_run", fake_authorize)
+        automation = await bot_service.create_automation(
+            db,
+            user=user,
+            instance=instance,
+            payload={
+                "request_id": f"auto-bad-params-{uuid.uuid4().hex[:12]}",
+                "kind": "SCHEDULE",
+                "schedule": {"every": "daily", "at": "09:00", "timezone": "Asia/Shanghai"},
+                "params": {"lookback_days": 7},
+                "enabled": True,
+            },
+        )
+        automation.params = {"lookback_days": "不是整数"}
+        await db.commit()
+        suggestion = await bot_service.create_item(
+            db,
+            instance=instance,
+            source="LOOK_AROUND",
+            title="复核设备采购合同续签",
+            intent=None,
+            requester={"kind": "bot", "uid": env.uid, "plane_user_id": None, "label": instance.display_name},
+            request_id=f"suggestion-bad-{uuid.uuid4().hex[:12]}",
+            status="SUGGESTED",
+        )
+        await db.commit()
+
+        with pytest.raises(BotError) as failure:
+            await bot_service.accept_suggestion(
+                db, user=user, item=suggestion, request_id=f"accept-bad-{uuid.uuid4().hex[:12]}"
+            )
+
+        assert failure.value.code == "bot_automation_invalid"
+        await db.refresh(suggestion)
+        assert suggestion.status == "SUGGESTED"
+
+
+@pytest.mark.asyncio
+async def test_dispatch_replay_survives_automation_param_change(env, monkeypatch):
+    """派发后改了实例自动化参数，同一 request_id 重放仍返回原事项，不因服务端配置变化报冲突。"""
+    async with env.factory() as db:
+        instance = await _create_instance(db, env, concurrency_limit=2)
+        _attach_test_workspace(instance)
+        await db.commit()
+        user = await _user(db, env)
+
+        async def fake_authorize(*args, **kwargs):
+            return {
+                "run_grant_id": f"grant-{uuid.uuid4().hex[:8]}",
+                "expires_at": utc_now_naive() + timedelta(minutes=5),
+                "context": {"changed_chains": []},
+            }
+
+        monkeypatch.setattr(bot_service.plane_bot_client, "authorize_run", fake_authorize)
+        automation = await bot_service.create_automation(
+            db,
+            user=user,
+            instance=instance,
+            payload={
+                "request_id": f"auto-replay-{uuid.uuid4().hex[:12]}",
+                "kind": "SCHEDULE",
+                "schedule": {"every": "daily", "at": "09:00", "timezone": "Asia/Shanghai"},
+                "params": {"lookback_days": 14},
+                "enabled": True,
+            },
+        )
+        request_id = f"replay-{uuid.uuid4().hex[:12]}"
+        first = await bot_service.dispatch(db, user=user, instance=instance, intent="巡检本课题", request_id=request_id)
+        assert first.run_id, (first.status, first.summary)
+        await bot_service.update_automation(
+            db,
+            user=user,
+            instance=instance,
+            automation=automation,
+            payload={
+                "request_id": f"auto-change-{uuid.uuid4().hex[:12]}",
+                "revision": automation.revision,
+                "params": {"lookback_days": 21},
+                "enabled": True,
+            },
+        )
+
+        replay = await bot_service.dispatch(
+            db, user=user, instance=instance, intent="巡检本课题", request_id=request_id
+        )
+
+        assert replay.id == first.id
+
+
+@pytest.mark.asyncio
+async def test_dispatch_rejects_non_object_params(env):
+    """params 不是对象时按参数错误拒绝，不能变成 500 或被当成空对象。"""
+    async with env.factory() as db:
+        instance = await _create_instance(db, env, concurrency_limit=2)
+        user = await _user(db, env)
+
+        for bad_params in (["lookback_days"], "lookback_days", 1):
+            with pytest.raises(BotError) as failure:
+                await bot_service.dispatch(
+                    db,
+                    user=user,
+                    instance=instance,
+                    intent="巡检本课题",
+                    request_id=f"bad-params-{uuid.uuid4().hex[:12]}",
+                    params=bad_params,
+                )
+            assert failure.value.code == "bot_automation_invalid"

@@ -561,8 +561,126 @@ def test_task_envelope_and_prompt():
 
     prompt = bot_service.render_run_prompt(envelope, intent="巡检本课题")
     assert prompt.startswith("{")
-    assert prompt.endswith("用户意图：巡检本课题")
+    assert prompt.endswith("用户意图（本次运行）：\n巡检本课题")
     assert bot_service.render_run_prompt(envelope).count("用户意图") == 0
+
+
+def test_task_key_uses_query_role_only_for_dispatch():
+    """声明 administrative.query 的巡检实例把人工派发当查询任务，自动化仍用主角色。"""
+    instance = _instance(
+        bot_slug="plane-gfz-patrol",
+        manifest_snapshot={"capabilities": {"roles": ["administrative.gfz_patrol", "administrative.query"]}},
+    )
+
+    assert bot_service._task_key(instance, kind="dispatch") == "administrative.query"
+    for kind in ("automation", "event", "look_around"):
+        assert bot_service._task_key(instance, kind=kind) == "administrative.gfz_patrol"
+    assert bot_service._task_key(instance) == "administrative.gfz_patrol"
+    # 没有声明查询角色的 Bot 仍沿用主角色。
+    assert bot_service._task_key(_instance(), kind="dispatch") == "research.topic_patrol"
+    # 存量实例的旧快照只有主角色；升级定义修订写入新快照后才切到查询角色。
+    legacy = _instance(
+        bot_slug="plane-gfz-patrol",
+        manifest_snapshot={"capabilities": {"roles": ["administrative.gfz_patrol"]}},
+    )
+    assert bot_service._task_key(legacy, kind="dispatch") == "administrative.gfz_patrol"
+    legacy.manifest_snapshot = {"capabilities": {"roles": ["administrative.gfz_patrol", "administrative.query"]}}
+    assert bot_service._task_key(legacy, kind="dispatch") == "administrative.query"
+
+
+@pytest.mark.asyncio
+async def test_dispatch_params_inherits_schedule_automation(monkeypatch):
+    """派发缺省参数继承实例自动化参数；显式键优先，缺省键才查自动化并回落 schema 默认值。"""
+    schema = {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "project_query": {"type": "string", "default": "GFZ"},
+            "max_tasks_per_project": {"type": "integer", "minimum": 1, "maximum": 50, "default": 30},
+        },
+    }
+    instance = _instance(
+        manifest_snapshot={
+            "capabilities": {"roles": ["administrative.gfz_patrol"]},
+            "automation_defaults": {"params_schema": schema},
+        }
+    )
+
+    class _Repo:
+        def __init__(self, rows):
+            self.rows = rows
+            self.calls = 0
+
+        async def list_automations(self, instance_id):
+            self.calls += 1
+            return self.rows
+
+    enabled_schedule = SimpleNamespace(
+        kind="SCHEDULE",
+        enabled=True,
+        params={"project_query": "GFZ项目经费支出", "max_tasks_per_project": 50},
+    )
+    disabled_schedule = SimpleNamespace(
+        kind="SCHEDULE",
+        enabled=False,
+        params={"project_query": "旧项目", "max_tasks_per_project": 10},
+    )
+    look_around = SimpleNamespace(kind="LOOK_AROUND", enabled=True, params={"project_query": "四处看看"})
+    repo = _Repo([look_around, disabled_schedule, enabled_schedule])
+    monkeypatch.setattr(bot_service, "BotRepository", lambda db: repo)
+
+    assert await bot_service._dispatch_params(None, instance=instance, params=None) == {
+        "project_query": "GFZ项目经费支出",
+        "max_tasks_per_project": 50,
+    }
+    assert await bot_service._dispatch_params(None, instance=instance, params={"project_query": "另一个项目"}) == {
+        "project_query": "另一个项目",
+        "max_tasks_per_project": 50,
+    }
+    # 显式参数覆盖全部 schema 键时不再读取自动化。
+    assert await bot_service._dispatch_params(
+        None, instance=instance, params={"project_query": "另一个项目", "max_tasks_per_project": 5}
+    ) == {"project_query": "另一个项目", "max_tasks_per_project": 5}
+    assert repo.calls == 2
+
+    # 没有启用的 SCHEDULE 时退到任一 SCHEDULE，再退到任一启用的自动化，最后才是 schema 默认值。
+    monkeypatch.setattr(bot_service, "BotRepository", lambda db: _Repo([look_around, disabled_schedule]))
+    assert await bot_service._dispatch_params(None, instance=instance, params=None) == {
+        "project_query": "旧项目",
+        "max_tasks_per_project": 10,
+    }
+    monkeypatch.setattr(bot_service, "BotRepository", lambda db: _Repo([look_around]))
+    assert await bot_service._dispatch_params(None, instance=instance, params=None) == {
+        "project_query": "四处看看",
+        "max_tasks_per_project": 30,
+    }
+    monkeypatch.setattr(bot_service, "BotRepository", lambda db: _Repo([]))
+    assert await bot_service._dispatch_params(None, instance=instance, params=None) == {
+        "project_query": "GFZ",
+        "max_tasks_per_project": 30,
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad_params", [["lookback_days"], "lookback_days", 1])
+async def test_dispatch_params_rejects_non_object(bad_params):
+    """params 不是对象时按参数错误拒绝，不能抛 ValueError 或当成空对象。"""
+    instance = _instance(
+        manifest_snapshot={
+            "capabilities": {"roles": ["administrative.gfz_patrol"]},
+            "automation_defaults": {
+                "params_schema": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": {"lookback_days": {"type": "integer", "default": 7}},
+                }
+            },
+        }
+    )
+
+    with pytest.raises(BotError) as failure:
+        await bot_service._dispatch_params(None, instance=instance, params=bad_params)
+    assert failure.value.code == "bot_automation_invalid"
 
 
 def test_merge_task_context_prefers_local_source_fields():
@@ -646,7 +764,7 @@ async def test_start_run_merges_plane_context_and_passes_params(monkeypatch):
 
     assert captured["params"] == {"lookback_days": 7}
     assert captured["prompt"].find('"changed_chains"') >= 0
-    assert captured["prompt"].endswith("用户意图：巡检本课题")
+    assert captured["prompt"].endswith("用户意图（本次运行）：\n巡检本课题")
     assert captured["marked"] is True and captured["committed"] is True
 
 

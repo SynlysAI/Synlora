@@ -4,6 +4,18 @@
 
 同一版本的多次更新按功能归并。后续修复某项功能引入的问题时，直接更新原条目，避免同一问题在多个位置重复出现。当前版本的条目优先说明用户影响、操作变化和验证边界；实现细节只保留对升级、排障或贡献有帮助的部分。
 
+## v0.36.0.dev1
+
+### GFZ 巡检的任务契约、确定性查询与 golden set
+
+- 人工派发到声明 `administrative.query` 的巡检实例时，任务键改用 `administrative.query`；定时、事件与四处看看仍使用 `administrative.gfz_patrol`，接受巡检建议沿用主角色，DISPATCH 事项重跑仍走查询角色。存量 GFZ 实例要在 Bot 设置里升级定义修订后任务键才切换。派发意图写进任务信封 `context.intent`，输入末尾的「用户意图（本次运行）」独立成段（兼容性变化：此前是 `用户意图：…` 一行）；dispatch 类重跑与接受建议同样回显 `context.intent`。
+- 派发未显式给出的参数继承实例自动化参数（启用的 `SCHEDULE` 优先，其次任一 `SCHEDULE`、任一启用的自动化），显式键优先，缺省仍用 schema 默认值；`params` 不是对象时按 `bot_automation_invalid`（422）拒绝。实例自动化里配置的项目筛选不再被派发回落到模板默认；同一 `request_id` 重放只比较调用方显式参数，自动化参数事后变化不报冲突。
+- `plane-gfz-patrol` 人设重写：归因前先经 `plane_list_workspace_members` 核验身份并按 `actor_id` 过滤；巡检用 `plane_patrol_scan` 的确定性命中（不再用 priority 推断停滞或无人负责）；查询用 `plane_search_comments`；列表与检索跟 `page.next_cursor` 翻页并在截断时写明「已读 X / 共 Y 个任务（截断）」；时间按 Asia/Shanghai 展示；`confidence` 改为 0–1 数字。旧版 v2/v3 人设逐字登记在 `superseded_system_prompts`，下次启动时升级。
+- 投影终态前对 findings 信封做代码层校验与归一（`normalize_findings_envelope`）：`high/medium/low` 与数字字符串归一到 0–1，缺失按 0.5，对象证据引用降为 `<object_type>:<id>`，去重截断并丢弃未知字段；没有标题或没有证据的 finding 被丢弃。原始 findings 非空却全部无效、混入 `data`、结构不合法、`run_id` 不是 `bot:{item.id}`、`task` 不属于实例声明角色，或 findings 类运行没有输出结果信封（纯文本/缺 schema，`MEMORY_UPKEEP` 除外）时，以 `bot_result_invalid` 失败并结算。92 两次派发因文字置信度被 Plane 丢弃结果的问题不再静默。
+- 新增 GFZ golden set（成员查询、色谱柱逾期、身份陷阱、截断扫描四个场景与参考信封）和 `scripts/eval_gfz_golden.py`，按 precision、recall、身份准确率、覆盖率与 task 匹配计分；prompt 改版需保留四个场景依赖的规则锚点。
+- 未部署 92 与 93；92 的 Synlora 仍是 business schema v24，本轮未做迁移；93 的存量 GFZ 实例定义修订未升级，切换 `administrative.query` 前需先在 Bot 设置里升级定义。
+- 决策见 [GFZ 巡检的任务契约、确定性查询与 golden set](./decisions/implemented/2026-12-30-gfz-patrol-task-contract-and-golden.md)。
+
 ## v0.35.0.dev1
 
 ### 常驻 Bot 行政人员判定与范围审批健壮性
