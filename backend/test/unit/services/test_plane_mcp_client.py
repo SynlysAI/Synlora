@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import importlib
 from types import SimpleNamespace
 
@@ -71,6 +72,105 @@ async def test_call_tool_returns_text_and_raises_on_error(monkeypatch):
     assert await c.call_tool("plane_get_context", {}) == "结果A\n结果B"
     with pytest.raises(client_mod.PlaneMcpError):
         await c.call_tool("bad", {})
+
+
+@pytest.mark.asyncio
+async def test_call_tool_returns_only_safe_plane_timing_meta(monkeypatch):
+    """MCP 计时元数据留给运行审计，不进入模型可见的工具文本。"""
+
+    async def patched_rpc(self, method, params=None):
+        return {
+            "content": [{"type": "text", "text": "材料正文"}],
+            "_meta": {
+                "plane_timing": {
+                    "server_ms": 42,
+                    "batch_wait_ms": 18,
+                    "lookup_ms_sum": 7.5,
+                    "failed_items": 1,
+                    "secret": "must-not-leak",
+                }
+            },
+        }
+
+    monkeypatch.setattr(client_mod.PlaneUnifiedMcpClient, "_rpc", patched_rpc)
+    client = client_mod.PlaneUnifiedMcpClient("http://plane.test/api/mcp/", "pum_token")
+
+    text, meta = await client.call_tool_with_meta("plane_read_resource", {})
+
+    assert text == "材料正文"
+    assert meta == {
+        "plane_timing": {
+            "server_ms": 42,
+            "batch_wait_ms": 18,
+            "lookup_ms_sum": 7.5,
+            "failed_items": 1,
+        }
+    }
+
+
+@pytest.mark.asyncio
+async def test_material_read_tool_keeps_content_and_attaches_timing_artifact(monkeypatch):
+    """content_and_artifact 不改变模型文本，只附加白名单内的数值计时。"""
+    tool_def = {
+        "name": "plane_read_resource",
+        "description": "读取材料",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "parent": {"type": "object"},
+                "kind": {"type": "string"},
+                "resource_ids": {"type": "array", "items": {"type": "string"}},
+            },
+        },
+    }
+
+    class FakeClient:
+        async def call_tool_with_meta(self, _name, _arguments):
+            return "材料正文", {"plane_timing": {"server_ms": 12, "batch_wait_ms": 4, "output": "hidden"}}
+
+    tool = client_mod._make_tool(FakeClient(), tool_def)
+    content, artifact = await tool.coroutine(
+        parent={"domain": "research"},
+        kind="stage_material",
+        resource_ids=["1", "2"],
+    )
+
+    assert content == "材料正文"
+    assert artifact == {"plane_timing": {"server_ms": 12, "batch_wait_ms": 4}}
+
+
+@pytest.mark.asyncio
+async def test_material_batch_call_is_cancelled_with_the_run(monkeypatch):
+    """Run 取消会取消在途 Plane HTTP 请求，等待中的材料读取不继续提交结果。"""
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def slow_handler(_request):
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+
+    real_client = httpx.AsyncClient
+
+    def client_factory(*args, **kwargs):
+        return real_client(*args, transport=httpx.MockTransport(slow_handler), **kwargs)
+
+    monkeypatch.setattr(client_mod.httpx, "AsyncClient", client_factory)
+    client = client_mod.PlaneUnifiedMcpClient("http://plane.test/api/mcp/", "pum_token")
+    task = asyncio.create_task(
+        client.call_tool(
+            "plane_read_resource",
+            {"resource_ids": ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"]},
+        )
+    )
+    await asyncio.wait_for(started.wait(), timeout=1)
+    task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, timeout=1)
+    assert cancelled.is_set()
 
 
 @pytest.mark.asyncio
@@ -308,6 +408,7 @@ async def test_build_tools_empty_without_token(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_weekly_report_tools_use_dedicated_header_and_allowlist(monkeypatch):
+    token = "pwr_" + "a" * 40
     tool_defs = [
         {"name": "get_weekly_report_context", "description": "读取周报上下文", "inputSchema": {}},
         {"name": "prepare_weekly_report_operation", "description": "准备周报提案", "inputSchema": {}},
@@ -324,7 +425,7 @@ async def test_weekly_report_tools_use_dedicated_header_and_allowlist(monkeypatc
         async def list_tools(self):
             return tool_defs
 
-    monkeypatch.setattr(client_mod, "load_plane_weekly_report_token", lambda _t: _async("pwr_secret"))
+    monkeypatch.setattr(client_mod, "load_plane_weekly_report_token", lambda _t: _async(token))
     monkeypatch.setattr(client_mod, "PlaneUnifiedMcpClient", FakeClient)
     config = {
         "url": "https://plane.test/weekly-report-agent/mcp/",
@@ -333,7 +434,7 @@ async def test_weekly_report_tools_use_dedicated_header_and_allowlist(monkeypatc
 
     tools = await client_mod.build_plane_weekly_report_tools("thread-weekly", config)
 
-    assert captured["token"] == "pwr_secret"
+    assert captured["token"] == token
     assert captured["token_header"] == "X-Weekly-Report-Token"
     assert [tool.name for tool in tools] == config["allowed_tools"]
     assert [tool.metadata["requires_approval"] for tool in tools] == [False, False, True, False]
@@ -350,10 +451,36 @@ async def test_weekly_report_tools_fail_closed_without_token(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_weekly_report_tools_reject_invalid_url(monkeypatch):
-    monkeypatch.setattr(client_mod, "load_plane_weekly_report_token", lambda _t: _async("pwr_secret"))
+    monkeypatch.setattr(client_mod, "load_plane_weekly_report_token", lambda _t: _async("pwr_" + "a" * 40))
     with pytest.raises(client_mod.PlaneMcpError, match="地址无效"):
         await client_mod.build_plane_weekly_report_tools(
             "thread-weekly", {"url": "file:///tmp/weekly-report-agent/mcp/"}
+        )
+
+
+@pytest.mark.asyncio
+async def test_weekly_report_tools_reject_mismatched_issuer_and_invalid_token(monkeypatch):
+    """周报地址必须等于签名上下文推导的 MCP 地址，令牌必须是 Plane 周报令牌格式。"""
+    token = "pwr_" + "a" * 40
+    monkeypatch.setattr(client_mod, "load_plane_weekly_report_token", lambda _t: _async(token))
+    with pytest.raises(client_mod.PlaneMcpError, match="签发方"):
+        await client_mod.build_plane_weekly_report_tools(
+            "thread-weekly",
+            {
+                "url": "http://127.0.0.1:8000/api/research/workspaces/lab/weekly-report-agent/mcp/",
+                "allowed_tools": ["get_weekly_report_context"],
+            },
+            expected_url="https://plane.test/api/research/workspaces/lab/weekly-report-agent/mcp/",
+        )
+
+    monkeypatch.setattr(client_mod, "load_plane_weekly_report_token", lambda _t: _async("sk_live_" + "a" * 40))
+    with pytest.raises(client_mod.PlaneMcpError, match="凭证格式"):
+        await client_mod.build_plane_weekly_report_tools(
+            "thread-weekly",
+            {
+                "url": "https://plane.test/api/research/workspaces/lab/weekly-report-agent/mcp/",
+                "allowed_tools": ["get_weekly_report_context"],
+            },
         )
 
 
@@ -528,6 +655,58 @@ def test_prompt_renderer_limits_system_automation_to_target_and_tools():
         "- 目标：RESEARCH_CHAIN_STAGE / workspace=ws",
         "- 允许工具：get_research_automation_stage_facts",
     ]
+
+
+def test_prompt_renderer_injects_page_help_and_weekly_report_runtime():
+    """页面帮助与周报能力按数据注入提示词，不包含周报令牌。"""
+    runtime = {
+        "page_context": {
+            "page_kind": "research_reports",
+            "route": "/lab/research/reports",
+            "summary": "Visible report rows",
+            "resources": [{"kind": "report", "id": "r1", "title": "2026-W52 周报"}],
+            "help": {
+                "schema_version": "plane-page-help.v1",
+                "page_kind": "research_reports",
+                "title": "周报看板",
+                "summary": "当前页是周报看板。",
+                "capabilities": [
+                    {
+                        "name": "读取周报正文",
+                        "tools": ["plane_read_resource"],
+                        "limit": "只读可见周报。",
+                    }
+                ],
+                "facts": ["状态流：DRAFT → SUBMITTED → ACCEPTED / NEEDS_REVISION。"],
+            },
+        },
+        "weekly_report": {
+            "url": "http://plane.test/api/research/workspaces/lab/weekly-report-agent/mcp/",
+            "grant_id": "g-1",
+            "allowed_actions": ["read_reports", "save_draft"],
+            "allowed_tools": ["get_weekly_report_context", "execute_weekly_report_operation"],
+            "expires_at": "2026-12-29T10:00:00+00:00",
+        },
+        "workflow": {
+            "workflow_key": "stage_evaluation",
+            "workflow_version": "stage-evaluation.v2",
+            "input_version": "input-hash",
+            "output_contract_version": "stage-evaluation-output.v2",
+        },
+    }
+    rendered = context_mod.render_plane_runtime_prompt(runtime)
+
+    assert "# Plane Page Help" in rendered
+    assert "plane-page-help.v1" in rendered
+    assert "规则：状态流：DRAFT" in rendered
+    assert "- report: 2026-W52 周报" in rendered
+    assert "# Plane Weekly Report Runtime" in rendered
+    assert "可用动作：read_reports, save_draft" in rendered
+    assert "execute_weekly_report_operation" in rendered
+    assert "pwr_" not in rendered
+    assert "# Plane Workflow Contract" in rendered
+    assert "workflow_key=stage_evaluation" in rendered
+    assert "output_contract_version=stage-evaluation-output.v2" in rendered
 
 
 def test_context_metadata_accepts_null_v2_compat_fields():

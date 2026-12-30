@@ -1,3 +1,5 @@
+from urllib.parse import quote
+
 from deepagents.middleware.patch_tool_calls import PatchToolCallsMiddleware
 from langchain.agents import create_agent
 from langchain.agents.middleware import TodoListMiddleware
@@ -43,6 +45,19 @@ from .state import ChatBotState
 WEEKLY_REPORT_SUPPORT_TOOL_NAMES = ("ask_user_question",)
 
 
+def _weekly_report_expected_url(plane_runtime: dict | None) -> str:
+    """从签名研究上下文推导本周报工作区的 MCP 地址，供工具执行前核对。"""
+    research = (plane_runtime or {}).get("research_context")
+    if not isinstance(research, dict):
+        return ""
+    issuer = str(research.get("issuer") or "").strip().rstrip("/")
+    target = research.get("target") if isinstance(research.get("target"), dict) else {}
+    slug = str(target.get("workspace_slug") or "").strip()
+    if not issuer or not slug:
+        return ""
+    return f"{issuer}/api/research/workspaces/{quote(slug, safe='')}/weekly-report-agent/mcp/"
+
+
 def _build_weekly_report_middlewares(context, *, allowed_tool_names: set[str]):
     """周报运行只挂必要治理中间件，不注入文件、技能或通用工具。"""
     return [
@@ -63,7 +78,11 @@ async def _build_weekly_report_runtime_tools(context, weekly_report: dict):
     missing = [name for name in WEEKLY_REPORT_SUPPORT_TOOL_NAMES if name not in buildin_tools]
     if missing:
         raise ValueError(f"周报运行缺少受控工具: {', '.join(missing)}")
-    weekly_tools = await build_plane_weekly_report_tools(context.thread_id, weekly_report)
+    weekly_tools = await build_plane_weekly_report_tools(
+        context.thread_id,
+        weekly_report,
+        expected_url=_weekly_report_expected_url(getattr(context, "plane_runtime", None)),
+    )
     tools = [*(buildin_tools[name] for name in WEEKLY_REPORT_SUPPORT_TOOL_NAMES), *weekly_tools]
     names = [str(tool.name) for tool in tools]
     if len(names) != len(set(names)):
@@ -116,11 +135,13 @@ async def _build_middlewares(context, backend, *, bot_run: bool = False):
     approval_mode = normalize_tool_approval_mode(getattr(context, "tool_approval_mode", "default"))
     plane_runtime = getattr(context, "plane_runtime", None) or {}
     if plane_runtime.get("weekly_report"):
-        raise ValueError("周报运行必须使用封闭装配")
+        if bot_run:
+            raise ValueError("周报运行必须使用封闭装配")
+        approval_mode = "default"
     approval_middleware = create_tool_approval_middleware(
         approval_mode,
         current_project_path=runtime_workdir_path(context.workdir_relative_path),
-        plane_bound=bool(plane_runtime.get("plane_mcp")),
+        plane_bound=bool(plane_runtime.get("plane_mcp") or plane_runtime.get("weekly_report")),
     )
     if approval_middleware:
         middlewares.append(approval_middleware)
@@ -185,6 +206,19 @@ class ChatbotAgent(BaseAgent):
             await sync_agent_context_skills(context)
             backend = create_agent_composite_backend(context)
             tools = await resolve_configured_runtime_tools(context)
+            weekly_report = plane_runtime.get("weekly_report") if isinstance(plane_runtime, dict) else None
+            if isinstance(weekly_report, dict):
+                from yuxi.services.plane_mcp_client import build_plane_weekly_report_tools
+
+                weekly_tools = await build_plane_weekly_report_tools(
+                    context.thread_id,
+                    weekly_report,
+                    expected_url=_weekly_report_expected_url(plane_runtime),
+                )
+                existing_names = {str(tool.name) for tool in tools}
+                if existing_names & {str(tool.name) for tool in weekly_tools}:
+                    raise ValueError("周报 MCP 工具名与已配置工具冲突")
+                tools = [*tools, *weekly_tools]
             if getattr(context, "plane_reference_tools", False):
                 from yuxi.services.plane_data_reference_service import build_plane_reference_tools
 

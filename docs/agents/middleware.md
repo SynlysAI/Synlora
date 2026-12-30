@@ -67,7 +67,7 @@ Summary 在文件和 Skills 等中间件之后运行。请求达到唯一压力�
 
 ## Token 用量
 
-`TokenUsageMiddleware` 同时记录近似上下文 token（用于摘要阈值和状态面板）和主 Agent 模型返回的 `usage_metadata`（按最近调用、当前 Run、线程和模型分桶保存）。
+`TokenUsageMiddleware` 同时记录近似上下文 token（用于摘要阈值和状态面板）和主 Agent 模型返回的 `usage_metadata`（按最近调用、当前 Run、线程和模型分桶保存）；当前 Run 与线程聚合还包含 `model_wall_ms`，表示模型请求到完整响应返回的累计墙钟（含首输出前的等待），用于把模型耗时与工具、编排等待区分开。
 
 `siliconflow-cn` 和 `siliconflow` 当前位于 Provider 用量黑名单：这两个供应商仍可提供近似上下文统计，但不会写入最近调用、Run 或线程的 Provider 实际用量聚合。其他能返回兼容 `usage_metadata` 的供应商才会进入这组实际用量统计；Summary 内部摘要模型调用不计入。
 

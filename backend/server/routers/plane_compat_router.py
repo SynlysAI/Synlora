@@ -317,6 +317,8 @@ class V1MessageBody(BaseModel):
     text: str
     research_context: ResearchContextMetadata | None = None
     plane_mcp: PlaneMcpRuntime | None = None
+    weekly_report: dict | None = None
+    workflow: dict | None = None
     plane_meta: dict | None = None
     page_context: dict | None = None
     plane_user: PlaneUserContext | None = None
@@ -487,6 +489,9 @@ async def plane_start_run(
             mcp_token=request.headers.get("X-Plane-MCP-Token", ""),
             research_context=body.research_context,
             plane_mcp=body.plane_mcp,
+            weekly_report=body.weekly_report,
+            weekly_report_token=request.headers.get("X-Plane-Weekly-Report-Token", ""),
+            workflow=body.workflow,
             plane_meta=body.plane_meta,
         )
     except ResearchContextError as exc:

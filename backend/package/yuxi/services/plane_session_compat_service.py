@@ -14,6 +14,7 @@ import uuid
 from datetime import timedelta
 from pathlib import PurePosixPath
 from typing import Any
+from urllib.parse import urlsplit
 
 from fastapi import HTTPException
 from sqlalchemy import and_, or_, select, update
@@ -56,6 +57,7 @@ from yuxi.services.plane_context_service import (
     validate_plane_metadata_scope,
     validate_research_context,
     validate_system_runtime,
+    validate_weekly_report_scope,
 )
 from yuxi.services.plane_data_backflow_service import (
     DATA_TOOL_NAMES,
@@ -63,7 +65,13 @@ from yuxi.services.plane_data_backflow_service import (
     extract_data_citations,
     record_data_citations,
 )
-from yuxi.services.plane_mcp_client import PlaneUnifiedMcpClient, load_plane_mcp_token, store_plane_mcp_token
+from yuxi.services.plane_mcp_client import (
+    WEEKLY_REPORT_BOT_TOOL_NAMES,
+    PlaneUnifiedMcpClient,
+    load_plane_mcp_token,
+    store_plane_mcp_token,
+    store_plane_weekly_report_token,
+)
 from yuxi.services.plane_proposal_service import (
     OPERATION_EVENT,
     parse_research_operation,
@@ -177,6 +185,74 @@ def _tool_result_payload(message: Message, v1_run_id: str) -> dict[str, Any]:
     if error:
         payload["error"] = error
     return payload
+
+
+def _normalize_weekly_report(weekly_report: dict | None, token: str) -> dict | None:
+    """校验 Plane 交互式周报运行块；令牌只进入 Redis，不进入运行元数据。"""
+    if weekly_report is None:
+        if token:
+            raise HTTPException(422, "周报令牌缺少运行元数据")
+        return None
+    if not isinstance(weekly_report, dict):
+        raise HTTPException(422, "weekly_report 必须是对象")
+    url = str(weekly_report.get("url") or "").strip()
+    parsed = urlsplit(url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        raise HTTPException(422, "周报 MCP 地址无效")
+    allowed_tools = weekly_report.get("allowed_tools")
+    if (
+        not isinstance(allowed_tools, list)
+        or not allowed_tools
+        or any(not isinstance(name, str) for name in allowed_tools)
+        or len(set(allowed_tools)) != len(allowed_tools)
+        or not set(allowed_tools) <= set(WEEKLY_REPORT_BOT_TOOL_NAMES)
+    ):
+        raise HTTPException(422, "周报 MCP 工具授权无效")
+    allowed_actions = weekly_report.get("allowed_actions") or []
+    if not isinstance(allowed_actions, list) or any(
+        not isinstance(action, str) or not action or len(action) > 64 for action in allowed_actions
+    ):
+        raise HTTPException(422, "周报动作授权无效")
+    if (
+        not token
+        or token != token.strip()
+        or not token.isascii()
+        or any(ord(character) < 33 or ord(character) > 126 for character in token)
+        or not token.startswith("pwr_")
+        or not 40 <= len(token) <= 128
+    ):
+        raise HTTPException(401, "缺少有效的周报 MCP 令牌")
+    return {
+        "url": url[:1024],
+        "grant_id": str(weekly_report.get("grant_id") or "")[:64],
+        "allowed_actions": [str(action) for action in allowed_actions][:32],
+        "allowed_tools": [str(name) for name in allowed_tools],
+        "expires_at": str(weekly_report.get("expires_at") or "")[:64] or None,
+    }
+
+
+_WORKFLOW_KEYS = ("workflow_key", "workflow_version", "input_version", "output_contract_version")
+
+
+def _normalize_workflow(workflow: dict | None) -> dict | None:
+    """校验版本化工作流/输出契约元数据，限制字段与长度。"""
+    if workflow is None:
+        return None
+    if not isinstance(workflow, dict):
+        raise HTTPException(422, "workflow 必须是对象")
+    normalized: dict[str, str] = {}
+    for key in _WORKFLOW_KEYS:
+        value = workflow.get(key)
+        if value is None:
+            continue
+        if not isinstance(value, str) or len(value) > 128:
+            raise HTTPException(422, f"workflow.{key} 无效")
+        cleaned = value.strip()
+        if cleaned:
+            normalized[key] = cleaned
+    if not normalized.get("workflow_key") or not normalized.get("workflow_version"):
+        raise HTTPException(422, "workflow 缺少 workflow_key 或 workflow_version")
+    return normalized
 
 
 class PlaneSessionCompatService:
@@ -384,6 +460,9 @@ class PlaneSessionCompatService:
         mcp_token: str = "",
         research_context: ResearchContextMetadata | None = None,
         plane_mcp: PlaneMcpRuntime | None = None,
+        weekly_report: dict | None = None,
+        weekly_report_token: str = "",
+        workflow: dict | None = None,
         plane_meta: dict | None = None,
         plane_user: dict | None = None,
     ) -> dict:
@@ -439,9 +518,22 @@ class PlaneSessionCompatService:
                     raise HTTPException(exc.status_code, exc.message)
         elif plane_mcp is not None:
             raise HTTPException(403, "Plane MCP 需要有效的科研上下文")
+        surface = plane_meta_store.get("surface") or SURFACE_CHAT
+        normalized_weekly_report = _normalize_weekly_report(weekly_report, weekly_report_token)
+        if normalized_weekly_report is not None:
+            if effective_context is None:
+                raise HTTPException(403, "周报能力需要有效的科研上下文")
+            if effective_context.is_system_automation:
+                raise HTTPException(403, "系统自动化运行不能使用交互式周报授权")
+            if surface == SURFACE_SCHEDULE:
+                raise HTTPException(403, "定时运行不能使用交互式周报授权")
+            try:
+                validate_weekly_report_scope(normalized_weekly_report, effective_context)
+            except ResearchContextError as exc:
+                raise HTTPException(exc.status_code, exc.message) from exc
+        normalized_workflow = _normalize_workflow(workflow)
         if plane_meta is not None:
             plane_meta_store["plane_meta"] = plane_meta
-        surface = plane_meta_store.get("surface") or SURFACE_CHAT
         if surface == SURFACE_SCHEDULE:
             # 创建会话后智能体可能被改配成只剩 chat 入口：提交前再核对一次，否则这次运行会以
             # Dock 对话的装配（带本地工具）跑在无人值守的定时计划里。
@@ -469,10 +561,16 @@ class PlaneSessionCompatService:
                 "plane_user": plane_user,
                 "research_context": effective_context.model_dump(mode="json") if effective_context else None,
                 "plane_mcp": effective_mcp.model_dump(mode="json") if effective_mcp else None,
+                **({"weekly_report": normalized_weekly_report} if normalized_weekly_report else {}),
+                **({"workflow": normalized_workflow} if normalized_workflow else {}),
                 # 会话入口随运行保存：worker 据此决定定时运行只装配 Plane 注入的只读工具
                 "surface": surface,
             },
         }
+
+        async def _store_weekly_token():
+            await store_plane_weekly_report_token(thread_id, weekly_report_token)
+
         request_view = await submit_agent_request(
             request_input=AgentRequestInput(
                 agent_slug=conversation.agent_id,
@@ -494,6 +592,7 @@ class PlaneSessionCompatService:
             ),
             current_user=user,
             db=self.db,
+            **({"before_enqueue": _store_weekly_token} if normalized_weekly_report is not None else {}),
         )
         if request_view.get("status") == "rejected":
             raise HTTPException(429, "会话请求被拒绝")

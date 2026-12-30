@@ -872,6 +872,233 @@ async def test_submit_run_records_plane_user_in_origin_metadata(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_submit_run_validates_and_stores_interactive_weekly_report(monkeypatch):
+    """交互式周报块校验后入运行元数据，令牌只写 Redis；非法形状与缺凭证被拒绝。"""
+    conversation = SimpleNamespace(
+        thread_id="thread-1",
+        agent_id="default-chatbot",
+        uid=USER.uid,
+        title="",
+        status="active",
+        project_id=None,
+        extra_metadata={"source": "plane", "plane": {}},
+        created_at=None,
+        updated_at=None,
+    )
+
+    class FakeConversationRepository:
+        def __init__(self, _db):
+            pass
+
+        async def get_conversation_by_thread_id(self, _thread_id):
+            return conversation
+
+    class FakeRunRepository:
+        async def create(self, _values):
+            return None
+
+    async def noop(self, *_args, **_kwargs):
+        return None
+
+    async def fake_validate(*, token, expected):
+        return None
+
+    saved: list = []
+    stored: list = []
+    submit_status = {"value": "queued"}
+
+    async def fake_submit(*, request_input, current_user, db, before_enqueue=None):
+        saved.append(request_input.origin.metadata["plane"].get("weekly_report"))
+        if submit_status["value"] == "queued" and before_enqueue is not None:
+            await before_enqueue()
+        return {"status": submit_status["value"], "run_id": "run-1"}
+
+    async def fake_store(thread_id, token):
+        stored.append((thread_id, token))
+
+    monkeypatch.setattr(service, "ConversationRepository", FakeConversationRepository)
+    monkeypatch.setattr(service, "validate_research_context", fake_validate)
+    monkeypatch.setattr(service, "submit_agent_request", fake_submit)
+    monkeypatch.setattr(service, "store_plane_weekly_report_token", fake_store)
+    for name in ("_append_turn_start", "_append_user_message_event", "_maybe_set_title"):
+        monkeypatch.setattr(service.PlaneSessionCompatService, name, noop)
+    compat = service.PlaneSessionCompatService(FakeDb())
+    compat.runs = FakeRunRepository()
+
+    weekly_token = "pwr_" + "a" * 40
+    weekly_report = {
+        "url": "http://plane.test/api/research/workspaces/ws-slug/weekly-report-agent/mcp/",
+        "grant_id": "g-1",
+        "allowed_actions": ["read_reports", "save_draft"],
+        "allowed_tools": ["get_weekly_report_context", "execute_weekly_report_operation"],
+        "expires_at": "2026-12-29T10:00:00+00:00",
+    }
+    await compat.submit_run(
+        thread_id="thread-1",
+        user=USER,
+        text="查看当前周报",
+        research_context=_context(),
+        weekly_report=weekly_report,
+        weekly_report_token=weekly_token,
+    )
+
+    assert stored == [("thread-1", weekly_token)]
+    assert saved == [weekly_report]
+    assert weekly_token not in json.dumps(saved[0])
+
+    with pytest.raises(HTTPException) as missing_token:
+        await compat.submit_run(
+            thread_id="thread-1",
+            user=USER,
+            text="查看当前周报",
+            research_context=_context(),
+            weekly_report=weekly_report,
+            weekly_report_token="",
+        )
+    assert missing_token.value.status_code == 401
+
+    with pytest.raises(HTTPException) as bad_tool:
+        await compat.submit_run(
+            thread_id="thread-1",
+            user=USER,
+            text="查看当前周报",
+            research_context=_context(),
+            weekly_report={**weekly_report, "allowed_tools": ["get_weekly_report_context", "arbitrary_tool"]},
+            weekly_report_token=weekly_token,
+        )
+    assert bad_tool.value.status_code == 422
+
+    with pytest.raises(HTTPException) as missing_context:
+        await compat.submit_run(
+            thread_id="thread-1",
+            user=USER,
+            text="查看当前周报",
+            weekly_report=weekly_report,
+            weekly_report_token=weekly_token,
+        )
+    assert missing_context.value.status_code == 403
+
+    with pytest.raises(HTTPException) as wrong_issuer:
+        await compat.submit_run(
+            thread_id="thread-1",
+            user=USER,
+            text="查看当前周报",
+            research_context=_context(),
+            weekly_report={**weekly_report, "url": "http://127.0.0.1:8000/weekly-report-agent/mcp/"},
+            weekly_report_token=weekly_token,
+        )
+    assert wrong_issuer.value.status_code == 403
+
+    submit_status["value"] = "rejected"
+    with pytest.raises(HTTPException) as rejected:
+        await compat.submit_run(
+            thread_id="thread-1",
+            user=USER,
+            text="查看当前周报",
+            research_context=_context(),
+            weekly_report=weekly_report,
+            weekly_report_token=weekly_token,
+        )
+    assert rejected.value.status_code == 429
+    assert stored == [("thread-1", weekly_token)]  # 被拒绝的请求不覆盖线程令牌
+
+    submit_status["value"] = "queued"
+    conversation.extra_metadata["plane"]["surface"] = "schedule"
+    with pytest.raises(HTTPException) as scheduled:
+        await compat.submit_run(
+            thread_id="thread-1",
+            user=USER,
+            text="查看当前周报",
+            research_context=_context(),
+            weekly_report=weekly_report,
+            weekly_report_token=weekly_token,
+        )
+    assert scheduled.value.status_code == 403
+    conversation.extra_metadata["plane"]["surface"] = "chat"
+
+    async def noop_runtime(*_args, **_kwargs):
+        return None
+
+    monkeypatch.setattr(service, "validate_system_runtime", noop_runtime)
+    automation_context = _context(subject={"plane_user_id": "p1", "scope_kind": "SYSTEM_AUTOMATION"})
+    conversation.extra_metadata["plane"]["research_context"] = automation_context.model_dump(mode="json")
+    with pytest.raises(HTTPException) as automated:
+        await compat.submit_run(
+            thread_id="thread-1",
+            user=USER,
+            text="查看当前周报",
+            research_context=automation_context,
+            external_run_id="automation:auto-1",
+            weekly_report=weekly_report,
+            weekly_report_token=weekly_token,
+        )
+    assert automated.value.status_code == 403
+    assert "系统自动化" in automated.value.detail
+
+
+@pytest.mark.asyncio
+async def test_submit_run_normalizes_workflow_contract_metadata(monkeypatch):
+    """版本化工作流契约随运行保存；缺关键版本字段时拒绝提交。"""
+    conversation = SimpleNamespace(
+        thread_id="thread-1",
+        agent_id="default-chatbot",
+        uid=USER.uid,
+        title="",
+        status="active",
+        project_id=None,
+        extra_metadata={"source": "plane", "plane": {}},
+        created_at=None,
+        updated_at=None,
+    )
+
+    class FakeConversationRepository:
+        def __init__(self, _db):
+            pass
+
+        async def get_conversation_by_thread_id(self, _thread_id):
+            return conversation
+
+    class FakeRunRepository:
+        async def create(self, _values):
+            return None
+
+    async def noop(self, *_args, **_kwargs):
+        return None
+
+    saved: list = []
+
+    async def fake_submit(*, request_input, current_user, db):
+        saved.append(request_input.origin.metadata["plane"].get("workflow"))
+        return {"status": "queued", "run_id": "run-1"}
+
+    monkeypatch.setattr(service, "ConversationRepository", FakeConversationRepository)
+    monkeypatch.setattr(service, "submit_agent_request", fake_submit)
+    for name in ("_append_turn_start", "_append_user_message_event", "_maybe_set_title"):
+        monkeypatch.setattr(service.PlaneSessionCompatService, name, noop)
+    compat = service.PlaneSessionCompatService(FakeDb())
+    compat.runs = FakeRunRepository()
+
+    workflow = {
+        "workflow_key": "stage_evaluation",
+        "workflow_version": "stage-evaluation.v2",
+        "input_version": "input-hash",
+        "output_contract_version": "stage-evaluation-output.v2",
+    }
+    await compat.submit_run(thread_id="thread-1", user=USER, text="开始评估", workflow=workflow)
+
+    assert saved == [workflow]
+
+    with pytest.raises(HTTPException) as invalid:
+        await compat.submit_run(
+            thread_id="thread-1",
+            user=USER,
+            text="开始评估",
+            workflow={"workflow_key": "stage_evaluation"},
+        )
+    assert invalid.value.status_code == 422
+
+
+@pytest.mark.asyncio
 async def test_submit_run_carries_surface_and_rechecks_schedule_agent(monkeypatch):
     """定时会话提交时 surface 随运行保存；智能体不再发布 schedule 入口时拒绝提交。"""
     conversation = SimpleNamespace(
