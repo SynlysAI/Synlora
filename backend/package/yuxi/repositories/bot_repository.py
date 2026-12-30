@@ -156,10 +156,15 @@ class BotRepository:
     ) -> list[BotInstance]:
         """按 Synlora 自身作用域列出候选实例：本人个人实例与本人所属团队实例。
 
+        团队候选同时覆盖已生效的范围快照（``team_member_uids``）与存量部门、成员名单：
+        读取只用本地快照，账号映射失效时快照成员仍要能看见实例。
         工作区实例绑定 Plane 工作区，可见性由 Plane ``authorize-ask`` 判定，不在这里放行。
         """
         conditions = [and_(BotInstance.owner_uid == uid, BotInstance.visibility == "personal")]
-        team_conditions = [BotInstance.team_user_uids.op("@>")([uid])]
+        team_conditions = [
+            BotInstance.team_user_uids.op("@>")([uid]),
+            BotInstance.team_member_uids.op("@>")([uid]),
+        ]
         if department_ids:
             team_conditions.append(
                 or_(*[BotInstance.team_department_ids.op("@>")([int(dept)]) for dept in department_ids])

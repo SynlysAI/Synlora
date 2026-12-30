@@ -330,3 +330,101 @@ async def test_compat_chat_reads_only_the_current_users_private_turns(monkeypatc
 
     assert response == {"items": [{"item_id": "item-1"}]}
     assert captured == {"db": db, "user": user, "instance_id": "bot-1", "limit": 20}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"bot_slug": "bot", "visibility": "personal", "team": {"user_uids": ["user-2"]}},
+        {"bot_slug": "bot", "visibility": "personal", "team": {"department_ids": [1]}},
+    ],
+)
+async def test_compat_create_rejects_legacy_team_roster(payload, monkeypatch):
+    """兼容创建面不接受已停用的部门与成员名单范围，非团队可见性也不能静默丢弃。"""
+    router = importlib.import_module("server.routers.bot_compat_router")
+    calls: list[str] = []
+
+    async def fake_create_instance(*_args, **_kwargs):
+        calls.append("create_instance")
+        return SimpleNamespace()
+
+    async def fake_serialize(db, instance, *, user):
+        del db, instance, user
+        return {"instance_id": "instance-1"}
+
+    monkeypatch.setattr(router.bot_service, "create_instance", fake_create_instance)
+    monkeypatch.setattr(router, "_serialize_instance", fake_serialize)
+    with pytest.raises(BotError) as failure:
+        await router.create_bot(
+            payload=payload,
+            authorization=None,
+            user=SimpleNamespace(uid="user-1", role="user"),
+            db=object(),
+        )
+    assert failure.value.code == "bot_scope_invalid"
+    assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_compat_patch_rejects_legacy_team_roster(monkeypatch):
+    """兼容更新面同样拒绝旧名单，避免调用方误以为范围已经生效。"""
+    router = importlib.import_module("server.routers.bot_compat_router")
+    instance = SimpleNamespace(visibility="personal")
+    calls: list[str] = []
+
+    async def fake_get_instance(*_args, **_kwargs):
+        return instance
+
+    async def fake_update_instance(*_args, **_kwargs):
+        calls.append("update_instance")
+        return instance
+
+    async def fake_serialize(db, instance, *, user):
+        del db, instance, user
+        return {"instance_id": "instance-1"}
+
+    monkeypatch.setattr(router.bot_service, "get_instance", fake_get_instance)
+    monkeypatch.setattr(router.bot_service, "update_instance", fake_update_instance)
+    monkeypatch.setattr(router, "_serialize_instance", fake_serialize)
+    with pytest.raises(BotError) as failure:
+        await router.patch_bot(
+            instance_id="instance-1",
+            payload={"team": {"user_uids": ["user-2"]}},
+            user=SimpleNamespace(uid="user-1", role="user"),
+            db=object(),
+        )
+    assert failure.value.code == "bot_scope_invalid"
+    assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_compat_patch_keeps_empty_legacy_team_roster(monkeypatch):
+    """空的旧名单不携带范围，仍按「不改范围」交给服务层。"""
+    router = importlib.import_module("server.routers.bot_compat_router")
+    instance = SimpleNamespace(visibility="team")
+    captured: dict[str, object] = {}
+
+    async def fake_get_instance(*_args, **_kwargs):
+        return instance
+
+    async def fake_update_instance(db, *, user, instance, payload):
+        del db, user
+        captured["payload"] = payload
+        return instance
+
+    async def fake_serialize(db, instance, *, user):
+        del db, instance, user
+        return {"instance_id": "instance-1"}
+
+    monkeypatch.setattr(router.bot_service, "get_instance", fake_get_instance)
+    monkeypatch.setattr(router.bot_service, "update_instance", fake_update_instance)
+    monkeypatch.setattr(router, "_serialize_instance", fake_serialize)
+    result = await router.patch_bot(
+        instance_id="instance-1",
+        payload={"team": {"department_ids": [], "user_uids": []}},
+        user=SimpleNamespace(uid="user-1", role="user"),
+        db=object(),
+    )
+    assert result == {"instance_id": "instance-1"}
+    assert captured["payload"] == {"team": {"department_ids": [], "user_uids": []}}
