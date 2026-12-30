@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from datetime import UTC, datetime
+from time import monotonic
 from typing import Any, NotRequired, TypedDict
 
 from langchain.agents.middleware.types import (
@@ -154,10 +155,20 @@ class TokenUsageMiddleware(AgentMiddleware[TokenUsageState]):
         request: ModelRequest,
         handler: Callable[[ModelRequest], ModelResponse],
     ) -> ExtendedModelResponse:
+        started = monotonic()
         response = handler(request)
+        model_wall_ms = max(0, round((monotonic() - started) * 1000))
         return ExtendedModelResponse(
             model_response=response,
-            command=Command(update={"token_usage": self._build_snapshot(request, response)}),
+            command=Command(
+                update={
+                    "token_usage": self._build_snapshot(
+                        request,
+                        response,
+                        model_wall_ms=model_wall_ms,
+                    )
+                }
+            ),
         )
 
     async def awrap_model_call(
@@ -165,13 +176,29 @@ class TokenUsageMiddleware(AgentMiddleware[TokenUsageState]):
         request: ModelRequest,
         handler: Callable[[ModelRequest], Awaitable[ModelResponse]],
     ) -> ExtendedModelResponse:
+        started = monotonic()
         response = await handler(request)
+        model_wall_ms = max(0, round((monotonic() - started) * 1000))
         return ExtendedModelResponse(
             model_response=response,
-            command=Command(update={"token_usage": self._build_snapshot(request, response)}),
+            command=Command(
+                update={
+                    "token_usage": self._build_snapshot(
+                        request,
+                        response,
+                        model_wall_ms=model_wall_ms,
+                    )
+                }
+            ),
         )
 
-    def _build_snapshot(self, request: ModelRequest, response: ModelResponse) -> TokenUsagePayload:
+    def _build_snapshot(
+        self,
+        request: ModelRequest,
+        response: ModelResponse,
+        *,
+        model_wall_ms: int = 0,
+    ) -> TokenUsagePayload:
         """根据单次模型请求与响应构建完整用量快照。"""
         state_messages = list(request.state.get("messages") or [])
         llm_messages = list(request.messages or [])
@@ -231,6 +258,7 @@ class TokenUsageMiddleware(AgentMiddleware[TokenUsageState]):
                 identity_source=identity_source,
                 identity=identity,
                 usage=model_usage,
+                model_wall_ms=model_wall_ms,
             )
             thread_usage = _add_call_to_aggregate(
                 thread_usage,
@@ -238,6 +266,7 @@ class TokenUsageMiddleware(AgentMiddleware[TokenUsageState]):
                 identity_source=identity_source,
                 identity=identity,
                 usage=model_usage,
+                model_wall_ms=model_wall_ms,
             )
             cache_read_tokens = _cache_read_tokens(model_usage)
             input_tokens = _usage_input_tokens(model_usage)
@@ -252,8 +281,8 @@ class TokenUsageMiddleware(AgentMiddleware[TokenUsageState]):
                 "measured_at": measured_at,
             }
         else:
-            run_usage = _add_unavailable_call(run_usage)
-            thread_usage = _add_unavailable_call(thread_usage)
+            run_usage = _add_unavailable_call(run_usage, model_wall_ms=model_wall_ms)
+            thread_usage = _add_unavailable_call(thread_usage, model_wall_ms=model_wall_ms)
 
         return {
             "state_message_count": len(next_state_messages),
@@ -322,6 +351,7 @@ def _empty_aggregate() -> dict[str, Any]:
         "complete": False,
         "models": {},
         "total": dict(ZERO_TOTAL),
+        "model_wall_ms": 0,
     }
 
 
@@ -337,6 +367,7 @@ def _aggregate_from_state(value: Any) -> dict[str, Any]:
         "usage_reported_call_count": _safe_int(value.get("usage_reported_call_count")) or 0,
         "usage_unavailable_call_count": _safe_int(value.get("usage_unavailable_call_count")) or 0,
         "complete": value.get("complete") is True,
+        "model_wall_ms": _safe_int(value.get("model_wall_ms")) or 0,
         "models": {str(key): dict(bucket) for key, bucket in models.items() if isinstance(bucket, Mapping)}
         if isinstance(models, Mapping)
         else {},
@@ -373,11 +404,12 @@ def _recompute_aggregate_totals(aggregate: dict[str, Any]) -> None:
     aggregate["total"] = total
 
 
-def _add_unavailable_call(aggregate: Mapping[str, Any]) -> dict[str, Any]:
+def _add_unavailable_call(aggregate: Mapping[str, Any], *, model_wall_ms: int = 0) -> dict[str, Any]:
     """记录一次无法获得可信 Provider usage 的模型调用。"""
     result = _aggregate_from_state(aggregate)
     result["usage_unavailable_call_count"] += 1
     _recompute_aggregate_totals(result)
+    result["model_wall_ms"] += max(0, int(model_wall_ms or 0))
     return result
 
 
@@ -416,6 +448,7 @@ def _add_call_to_aggregate(
     identity_source: str,
     identity: Mapping[str, str],
     usage: Mapping[str, Any] | None,
+    model_wall_ms: int = 0,
 ) -> dict[str, Any]:
     """把一次模型调用的 usage 累加进指定分桶，同时更新缓存命中统计和聚合总计。"""
     result = _aggregate_from_state(aggregate)
@@ -465,6 +498,7 @@ def _add_call_to_aggregate(
     }
 
     _recompute_aggregate_totals(result)
+    result["model_wall_ms"] += max(0, int(model_wall_ms or 0))
     return result
 
 

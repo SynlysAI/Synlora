@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import importlib
 from types import SimpleNamespace
 
@@ -71,6 +72,105 @@ async def test_call_tool_returns_text_and_raises_on_error(monkeypatch):
     assert await c.call_tool("plane_get_context", {}) == "结果A\n结果B"
     with pytest.raises(client_mod.PlaneMcpError):
         await c.call_tool("bad", {})
+
+
+@pytest.mark.asyncio
+async def test_call_tool_returns_only_safe_plane_timing_meta(monkeypatch):
+    """MCP 计时元数据留给运行审计，不进入模型可见的工具文本。"""
+
+    async def patched_rpc(self, method, params=None):
+        return {
+            "content": [{"type": "text", "text": "材料正文"}],
+            "_meta": {
+                "plane_timing": {
+                    "server_ms": 42,
+                    "batch_wait_ms": 18,
+                    "lookup_ms_sum": 7.5,
+                    "failed_items": 1,
+                    "secret": "must-not-leak",
+                }
+            },
+        }
+
+    monkeypatch.setattr(client_mod.PlaneUnifiedMcpClient, "_rpc", patched_rpc)
+    client = client_mod.PlaneUnifiedMcpClient("http://plane.test/api/mcp/", "pum_token")
+
+    text, meta = await client.call_tool_with_meta("plane_read_resource", {})
+
+    assert text == "材料正文"
+    assert meta == {
+        "plane_timing": {
+            "server_ms": 42,
+            "batch_wait_ms": 18,
+            "lookup_ms_sum": 7.5,
+            "failed_items": 1,
+        }
+    }
+
+
+@pytest.mark.asyncio
+async def test_material_read_tool_keeps_content_and_attaches_timing_artifact(monkeypatch):
+    """content_and_artifact 不改变模型文本，只附加白名单内的数值计时。"""
+    tool_def = {
+        "name": "plane_read_resource",
+        "description": "读取材料",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "parent": {"type": "object"},
+                "kind": {"type": "string"},
+                "resource_ids": {"type": "array", "items": {"type": "string"}},
+            },
+        },
+    }
+
+    class FakeClient:
+        async def call_tool_with_meta(self, _name, _arguments):
+            return "材料正文", {"plane_timing": {"server_ms": 12, "batch_wait_ms": 4, "output": "hidden"}}
+
+    tool = client_mod._make_tool(FakeClient(), tool_def)
+    content, artifact = await tool.coroutine(
+        parent={"domain": "research"},
+        kind="stage_material",
+        resource_ids=["1", "2"],
+    )
+
+    assert content == "材料正文"
+    assert artifact == {"plane_timing": {"server_ms": 12, "batch_wait_ms": 4}}
+
+
+@pytest.mark.asyncio
+async def test_material_batch_call_is_cancelled_with_the_run(monkeypatch):
+    """Run 取消会取消在途 Plane HTTP 请求，等待中的材料读取不继续提交结果。"""
+    started = asyncio.Event()
+    cancelled = asyncio.Event()
+
+    async def slow_handler(_request):
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+
+    real_client = httpx.AsyncClient
+
+    def client_factory(*args, **kwargs):
+        return real_client(*args, transport=httpx.MockTransport(slow_handler), **kwargs)
+
+    monkeypatch.setattr(client_mod.httpx, "AsyncClient", client_factory)
+    client = client_mod.PlaneUnifiedMcpClient("http://plane.test/api/mcp/", "pum_token")
+    task = asyncio.create_task(
+        client.call_tool(
+            "plane_read_resource",
+            {"resource_ids": ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"]},
+        )
+    )
+    await asyncio.wait_for(started.wait(), timeout=1)
+    task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, timeout=1)
+    assert cancelled.is_set()
 
 
 @pytest.mark.asyncio

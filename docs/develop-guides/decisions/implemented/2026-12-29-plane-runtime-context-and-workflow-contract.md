@@ -6,6 +6,8 @@ Owner：backend/package/yuxi/services/plane_session_compat_service.py
 
 相关行为由 `services/plane_context_service.py`、`agents/buildin/chatbot/graph.py` 与 Plane 仓库的 `research/services/agent_page_context.py`、`weekly_report_policy.py`、`stage_evaluation_agent.py`、`mcp/reading.py` 共同拥有。
 
+后续：阶段评估的第三轮紧凑输出/材料并发已升级到 `stage-evaluation.v3` 与 `stage-evaluation-output.v3`，v2 记录继续只读兼容；新观测与并发边界见 [阶段评估模型墙钟与 Plane 材料读取观测](./2026-12-29-stage-evaluation-observability-and-bounded-tools.md)。
+
 ## 问题
 
 - 93 生产分析显示，用户常在周报看板询问改期、撤回、提交和可见性，但周报 MCP 令牌此前只随常驻 Bot 运行签发，普通交互会话无法使用个人周报连接。

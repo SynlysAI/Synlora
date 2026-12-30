@@ -193,6 +193,11 @@ class PlaneUnifiedMcpClient:
 
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> str:
         """调用工具并返回文本结果（isError 时抛错）。"""
+        text, _meta = await self.call_tool_with_meta(name, arguments)
+        return text
+
+    async def call_tool_with_meta(self, name: str, arguments: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+        """调用工具并返回文本与不含正文的 MCP 元数据。"""
         result = await self._rpc("tools/call", {"name": name, "arguments": arguments or {}})
         if result.get("isError"):
             text = _result_text(result)
@@ -204,7 +209,8 @@ class PlaneUnifiedMcpClient:
             if isinstance(parsed, dict):
                 error = {**parsed, "message": str(parsed.get("message") or text)}
             raise PlaneMcpError(f"Plane MCP 工具 {name} 执行失败: {text}", error=error)
-        return _result_text(result)
+        meta = result.get("_meta") if isinstance(result.get("_meta"), dict) else {}
+        return _result_text(result), _plane_timing_artifact(meta)
 
 
 def _decode_mcp_body(response: httpx.Response) -> dict[str, Any]:
@@ -231,6 +237,31 @@ def _result_text(result: dict[str, Any]) -> str:
         if isinstance(item, dict) and item.get("type") == "text"
     ]
     return "\n".join(part for part in parts if part)
+
+
+def _plane_timing_artifact(meta: dict[str, Any]) -> dict[str, Any]:
+    """仅保留数值型 Plane 服务端计时，避免把任意元数据传入 ToolMessage。"""
+    if not isinstance(meta, dict):
+        return {}
+    timing = meta.get("plane_timing")
+    if not isinstance(timing, dict):
+        return {}
+    allowed = {
+        "server_ms",
+        "item_count",
+        "concurrency",
+        "batch_wait_ms",
+        "lookup_ms_sum",
+        "content_ms_sum",
+        "failed_items",
+        "timeout_items",
+    }
+    normalized = {
+        key: value
+        for key, value in timing.items()
+        if key in allowed and isinstance(value, int | float) and not isinstance(value, bool)
+    }
+    return {"plane_timing": normalized} if normalized else {}
 
 
 def _write_tools_enabled() -> bool:
@@ -460,7 +491,8 @@ def _make_tool(
     elif name == DATA_PROPOSAL_TOOL:
         description = f"{description} 该工具只创建提案，不修改业务数据；执行需用户在提案卡上确认。"
 
-    async def _call(**kwargs: Any) -> str:
+    async def _call(**kwargs: Any) -> Any:
+        """调用当前 MCP 工具，并仅对材料读取附带 Plane 计时产物。"""
         # 模型省略的可选参数会以 None 传入，剔除；嵌套参数经 pydantic 校验后
         # 是模型实例而非 dict，需 model_dump 才能进 JSON-RPC 序列化
         arguments = {
@@ -468,6 +500,14 @@ def _make_tool(
             for key, value in kwargs.items()
             if value is not None
         }
+        if name == "plane_read_resource":
+            try:
+                text, meta = await client.call_tool_with_meta(name, arguments)
+            except PlaneMcpError as exc:
+                if strict:
+                    raise
+                return json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False), {}
+            return text, _plane_timing_artifact(meta)
         try:
             return await client.call_tool(name, arguments)
         except PlaneMcpError as exc:
@@ -481,5 +521,6 @@ def _make_tool(
         description=description,
         args_schema=_build_args_schema(tool_def),
         infer_schema=True,
+        response_format="content_and_artifact" if name == "plane_read_resource" else "content",
         metadata={"requires_approval": needs_approval},
     )
