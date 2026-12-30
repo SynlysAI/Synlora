@@ -110,9 +110,13 @@ def test_preset_discovery_includes_shipping_roles():
         prompt = preset.context["system_prompt"]
         assert "默认不写 report" in prompt
         assert "只有运行规则明确允许时才附带 report" in prompt
-        assert len(preset.superseded_system_prompts) == 1
-        assert preset.superseded_system_prompts[0] != prompt
-        assert "顶层字段恰好是 schema、task、run_id、summary、findings 五个" in preset.superseded_system_prompts[0]
+        registered = preset.superseded_system_prompts
+        assert registered
+        assert len(set(registered)) == len(registered)
+        assert all(item != prompt for item in registered)
+        assert all("顶层字段恰好是 schema、task、run_id、summary、findings 五个" in item for item in registered)
+    # 课题巡检的人设改过多版：全部已发布版本都要登记，否则旧环境不会升级。
+    assert len(found["plane-topic-patrol"].superseded_system_prompts) >= 2
     assert all(
         not preset.superseded_system_prompts
         for slug, preset in found.items()

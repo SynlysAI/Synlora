@@ -75,7 +75,7 @@
                   ></div>
                 </div>
                 <p v-if="bodyOf(item).truncated" class="reply-truncated">
-                  内容较长，完整正文见事项与过程。
+                  内容较长，此处只显示前 20000 字符。
                 </p>
 
                 <ul v-if="replyOf(item).findings.length" class="finding-list">
