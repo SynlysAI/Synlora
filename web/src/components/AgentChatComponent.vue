@@ -3689,7 +3689,7 @@ const handleSendMessage = async ({ images = [], queuePolicy = 'enqueue' } = {}) 
   try {
     const runResp = await agentApi.createAgentRun({
       query: text,
-      agent_slug: currentAgentId.value,
+      agent_slug: resolveAgentSlugForThread(threadId),
       thread_id: threadId,
       meta: {
         request_id: requestId,

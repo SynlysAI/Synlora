@@ -13,6 +13,7 @@ from yuxi.repositories.agent_repository import (
     AgentRepository,
     is_builtin_agent,
     is_published_template,
+    published_manifest,
     user_can_access_agent,
     user_can_manage_agent,
 )
@@ -429,12 +430,30 @@ async def create_agent_run(
     current_user: User = Depends(get_required_user),
     db: AsyncSession = Depends(get_db),
 ):
+    origin = RunOrigin(source="chat", channel="web")
     if payload.thread_id:
-        await require_writable_conversation(
+        conversation = await require_writable_conversation(
             ConversationRepository(db),
             str(payload.thread_id),
             str(current_user.uid),
         )
+        if getattr(conversation, "agent_id", None) == "passport-meeting":
+            if payload.agent_slug != conversation.agent_id:
+                raise HTTPException(status_code=404, detail="对话线程不存在")
+            plane = (conversation.extra_metadata or {}).get("plane") or {}
+            if plane.get("surface") != "schedule" or payload.resume is not None:
+                raise HTTPException(status_code=403, detail="会议会话仅支持只读追问")
+            agent = await AgentRepository(db).get_visible_by_slug(slug=conversation.agent_id, user=current_user)
+            if not agent or "schedule" not in published_manifest(agent).surfaces:
+                raise HTTPException(status_code=403, detail="会议助手当前不可用")
+            # Only inherit the restricted tool surface. Never forward the meeting's
+            # Plane credentials, research grants, or client-selected runtime metadata.
+            origin = RunOrigin(source="chat", channel="web", metadata={"plane": {"surface": "schedule"}})
+            payload = payload.model_copy(update={
+                "meta": {"request_id": payload.meta.get("request_id")},
+                "model_spec": None,
+                "tool_approval_mode": None,
+            })
     # resume 路径：恢复已有 LangGraph 状态，跳过 request 入队与派发，直接新建 run。
     if payload.resume is not None:
         if payload.queue_policy != "enqueue":
@@ -465,7 +484,7 @@ async def create_agent_run(
             thread_id=payload.thread_id,
             request_id=request_id,
             input_message=input_message,
-            origin=RunOrigin(source="chat", channel="web"),
+            origin=origin,
             request_metadata={**meta, "tool_approval_mode": payload.tool_approval_mode},
             model_spec=payload.model_spec,
             tool_approval_mode=payload.tool_approval_mode,
