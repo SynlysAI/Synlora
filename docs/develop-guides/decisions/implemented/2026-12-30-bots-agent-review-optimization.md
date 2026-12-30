@@ -1,0 +1,48 @@
+# 常驻 Bot 与智能体审查后的界面与交互收敛
+
+状态：implemented
+类型：bug-fix
+Owner：web/src/utils/botItemState.js
+日期：2026-12-30
+
+## 问题
+
+- 主对话 `bot_start` 派发回执只按工具 `status` 判定成败。运行创建失败时后端返回 `status: "ok"` 加 `start_failed` 与稳定 `error_code`，界面仍显示「已交给 X，事项已创建」，用户以为任务已派出，违反根 `AGENTS.md`「任务与决策」第 10 条（创建失败按 `failed` 收敛并带 `start_failed` 与稳定 `error_code`）。
+- 工具结果无法解析时回执永久停在「正在派发…」，没有失败出口。
+- 决策卡的过期判定用 `Date.now()` 计算却没有响应式依赖，页面停留期间到期不会翻转；提交守卫若读缓存时钟，到期与定时器之间仍会放行，只能等后端返回 `bot_decision_expired`。
+- 决策卡的本地草稿与跳过状态只按 `item_id` 重置。同一事项换一轮决策（同一问题再次提问、续期或新运行）时上一轮答案残留，`answersReady` 可能直接为真，造成静默的错误提交。
+- 事项面板按固定五组状态过滤，后端新增状态时事项在界面上凭空消失；未知状态若原样展示还会外露内部枚举。
+
+## 决策
+
+### 实现方案
+
+- **语义 Owner 分工**：事项分组与决策状态判定归 `web/src/utils/botItemState.js`；派发回执判定归 `web/src/utils/botStartReceipt.js`；工具结果取值口径归 `web/src/components/ToolCallingResult/toolRegistry.js`。
+- **回执判定**（`web/src/utils/botStartReceipt.js`）：把 `bot_start` 工具返回映射成事项形状（`item_status`、`start_failed`、`error_code`），复用 `botPresentation.botDispatchReceipt` 生成回执；用 `hasResult` 区分「尚未返回」与「结果无法解析」，后者收敛为显式失败；工具显式失败与缺事项同样收敛为失败。`BotStartTool.vue` 按判定渲染三态：失败用 `role="alert"`，回执与派发中放在常驻 `aria-live="polite"` 容器内，查看事项链接只在实例与事项标识都存在时出现。
+- **决策状态**（`web/src/utils/botItemState.js`）：`isDecisionExpired`、`decisionExpiryDelay` 与 `decisionFingerprint` 拥有过期与轮次判定。`BotDecisionCard.vue` 用按 `expires_at` 精确安排的定时器驱动渲染用的 `now`，到期后自动翻转为「决策已过期」并隐藏表单；提交守卫用实时时钟判定，不依赖定时器是否已触发；`watch` 键改为决策指纹（事项、种类、运行、创建与过期时间、问题标识），换轮即清空草稿与跳过状态。
+- **事项分组**（`web/src/utils/botItemState.js`）：`groupBotItems` 在固定分组之外把未知状态归入「其他」，排在「已关闭」之前；`botItemStatusDisplay` 对未知状态返回「待确认状态」，不外露内部枚举（`start_failed` 仍优先显示「运行未能启动」）。`BotItemsPanel.vue` 与 `BotOverview.vue` 改用这两个函数。
+- **工具结果取值**（`web/src/components/ToolCallingResult/toolRegistry.js`）：导出 `hasToolCallResult`，与 `parseToolCallResult` 共用同一取值口径，避免「是否有内容」与「能否解析」漂移。
+- **保持不变**：后端、跨端契约、`web/src/apis/bot_api.js`、创建与设置页均不改，不新增端点与依赖；`web/src/utils/botPresentation.js` 由另一会话在途修改，本轮只读导入其既有导出。
+
+## 替代方案
+
+- **只在提交时让后端拒绝过期决策**：用户点下去才看到错误，而卡片上已有「决策已过期」文案，前端不拦会误导。
+- **用固定间隔轮询刷新过期状态**：到期时刻不准，隐藏标签页还会被节流；按 `expires_at` 精确定时更简单。
+- **换轮时按 `item_id + run_id` 重置**：续期决策（同一运行延长 `expires_at`）仍会残留上一轮答案，指纹覆盖更完整。
+- **未知状态直接丢弃或原样展示枚举**：前者是当前缺陷，后者违反 `docs/develop-guides/design.md` §0「内部 ID、枚举只在复制、对接或排障时按需展示」。
+- **把判定写进 `botPresentation.js`**：该文件正由另一会话修改，本轮不碰。
+
+## 后果
+
+- 到期定时器在组件卸载时清理；`expires_at` 不可解析时不安排定时器，提交守卫仍按实时时钟放行，与后端一致。
+- 「其他」分组不折叠且排在「已关闭」之前；后端补状态语义时需要同步更新 `BOT_ITEM_GROUPS`，否则新状态会一直落在「其他」。
+- 工具结果无法解析时不再等待，用户看到显式失败并需要到 Bot 页面确认。
+- 决策指纹包含 `expires_at`，因此续期也会清空本地草稿，用户需要重新选择。
+
+## 验证
+
+- `web` 下 `node --test test/unit/botStartReceipt.test.js test/unit/botItemState.test.js test/unit/botDecisionCardGuard.test.js test/unit/toolRegistry.test.js`：17 项通过。
+- 全量前端单测 `pnpm run test:unit`（exit 0）：558 项通过；`pnpm run lint:check`（exit 0）与 `pnpm run build`（exit 0）通过。
+- 仓库根 `python3 scripts/verify_engineering_contracts.py`（exit 0）与 `python3 -m unittest scripts.test_verify_engineering_contracts`（64 项通过）通过。
+- 负向核对：把提交守卫改回缓存时钟，`botDecisionCardGuard` 的到期用例在「真实时间已过期时不得再提交」上失败；把 `watch` 键改回 `item_id`，换轮用例在「上一轮答案不得沿用」上失败。
+- 未验证：真实浏览器走查（浅/深色、屏幕阅读器播报、后台标签页节流）留待合入 `develop` 后在现有栈执行；未在多工作区账号与 92/93 环境验证。

@@ -2,7 +2,22 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 
-import { parseToolCallArgs } from '../../src/components/ToolCallingResult/toolRegistry.js'
+import {
+  hasToolCallResult,
+  parseToolCallArgs,
+  parseToolCallResult
+} from '../../src/components/ToolCallingResult/toolRegistry.js'
+
+test('工具是否已返回内容与解析结果共用取值口径', () => {
+  assert.equal(hasToolCallResult(null), false)
+  assert.equal(hasToolCallResult({}), false)
+  assert.equal(hasToolCallResult({ result: '' }), false)
+  assert.equal(hasToolCallResult({ result: '{"status":"ok"}' }), true)
+  assert.equal(hasToolCallResult({ tool_call_result: { content: { status: 'ok' } } }), true)
+  assert.equal(hasToolCallResult({ tool_call_result: { content: 'not-json' } }), true)
+  assert.equal(parseToolCallResult({ result: 'not-json' }), null)
+  assert.deepEqual(parseToolCallResult({ result: '{"status":"ok"}' }), { status: 'ok' })
+})
 
 const ARG_PARSER_CONSUMERS = [
   'AskUserQuestionTool.vue',

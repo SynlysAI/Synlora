@@ -188,8 +188,17 @@ export const SUBAGENT_TOOL_IDS = [
 
 export const isSubagentToolCall = (toolCall) => SUBAGENT_TOOL_IDS.includes(getToolCallId(toolCall))
 
+/** 工具返回内容的统一取值口径。 */
+const toolCallContent = (toolCall) => toolCall?.tool_call_result?.content ?? toolCall?.result
+
+/** 工具是否已经返回内容；与 parseToolCallResult 共用取值口径。 */
+export const hasToolCallResult = (toolCall) => {
+  const content = toolCallContent(toolCall)
+  return content != null && content !== ''
+}
+
 export const parseToolCallResult = (toolCall) => {
-  const content = toolCall?.tool_call_result?.content ?? toolCall?.result
+  const content = toolCallContent(toolCall)
   if (content == null || content === '') return null
   if (typeof content === 'object') return content
   try {

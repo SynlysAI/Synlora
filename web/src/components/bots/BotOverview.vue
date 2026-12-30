@@ -162,7 +162,7 @@
                   </span>
                 </span>
                 <span class="status-badge" :class="`status-badge--${itemStatusTone(item)}`">
-                  {{ itemStatusLabel(item) }}
+                  {{ botItemStatusDisplay(item) }}
                 </span>
                 <ChevronRight :size="14" class="overview-chevron" aria-hidden="true" />
               </RouterLink>
@@ -254,10 +254,10 @@ import {
   botPurpose,
   botPurposePending,
   botVisibilityLabel,
-  itemStatusLabel,
   itemStatusTone,
   sortBotInstances
 } from '@/utils/botPresentation'
+import { botItemStatusDisplay } from '@/utils/botItemState'
 import {
   OVERVIEW_TABS,
   clearOverviewReturn,
