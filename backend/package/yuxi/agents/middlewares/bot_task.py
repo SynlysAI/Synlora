@@ -31,6 +31,7 @@ BOT_TASK_SYSTEM_PROMPT = """## 常驻 Bot
 `bot_status` 或 `bot_cancel`。
 
 - intent 写清目标、上下文和期望输出；instance_id 必须选择下方可用项之一。
+- 用户在消息里用 `@bot:<instance_id>` 点名某个 Bot；派发时把该 token 里的 instance_id 传给 `bot_start`。
 - 派发后不要重复派发同一件事；Bot 忙碌时返回 busy，不隐藏排队。
 - `bot_await` 只回摘要与事项深链，完整结果留在事项里；需要细节时让用户打开事项。
 - 简单问题或少量直接工具调用不要派发。
@@ -146,8 +147,8 @@ class BotTaskMiddleware(AgentMiddleware[Any, ContextT, ResponseT]):
         self.parent_context = parent_context
         self.instances = {str(item["instance_id"]): item for item in instances}
         available = "\n".join(
-            f"- {item['instance_id']}: {item.get('name') or item.get('bot_slug')}"
-            f"（{item.get('bot_slug')}，{item.get('visibility')}）"
+            f"- @bot:{item['instance_id']}（{item.get('name') or item.get('bot_slug')}，"
+            f"{item.get('bot_slug')}，{item.get('visibility')}）"
             for item in instances
         )
         self.system_prompt = (
@@ -180,7 +181,7 @@ class BotTaskMiddleware(AgentMiddleware[Any, ContextT, ResponseT]):
 
     def _build_tools(self) -> list[StructuredTool]:
         async def abot_start(
-            instance_id: Annotated[str, "要派发的常驻 Bot 实例 ID，必须是系统提示词中列出的可用项之一。"],
+            instance_id: Annotated[str, "要派发的常驻 Bot 实例 ID，取系统提示词可用项里 @bot: 之后的部分。"],
             intent: Annotated[str, "交给 Bot 的任务说明，包含目标、上下文和期望输出。"],
             runtime: ToolRuntime,
             params: Annotated[dict | None, "可选的任务参数。"] = None,

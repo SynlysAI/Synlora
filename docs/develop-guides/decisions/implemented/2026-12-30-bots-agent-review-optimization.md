@@ -16,6 +16,7 @@ Owner：web/src/utils/botItemState.js
 - Bot 展示名与可见性文案在多个组件和 `web/src/utils/botOverview.js` 里各写一份；列表页自写排序与侧栏不同，同一批实例在两处顺序不一致。
 - 生产路由与 `web/src` 都没有引用 `web/src/views/BotTemplatesView.vue`（928 行），只有 2 个浏览器夹具与 1 个单元测试引用它；路由 `/bot-templates`（名 `BotTemplates`）实际渲染「已移除的 Bot」，名实不符并持续误导后续维护。
 - 主对话派发后只显示一行「已交给 X」，`bot_await` 与 `bot_status` 没有专用渲染器，Bot 需要你时主对话里看不到决策卡；处理完成前也不阻止下一条消息，用户可以越过待处理决定继续发送，违反 `docs/product/bots-ux.md` §5.7。
+- 主对话 `@` 派发只插入纯文本 `@名称`，与后端提示词列出的 `instance_id: 名称（slug，visibility）` 不同源；重名实例时模型可能传错或传不出 `instance_id`，`parseMentionText` 也识别不到 Bot 提及，消息里无法按结构化 chip 渲染与整段删除。
 
 ## 决策
 
@@ -31,7 +32,8 @@ Owner：web/src/utils/botItemState.js
 - **归档入口名实**：路由改为 `/bots/archived`（名 `BotArchived` 与 `BotArchivedComp`），旧路径 `/bot-templates` 重定向到新入口；导航分组只保留 `/agent-manage` 与 `/bots`；删除 `web/src/views/BotTemplatesView.vue`，同步单元测试与浏览器夹具（`bot-lifecycle` 夹具新增 `archive-page` 与 `archive-compat` 场景，渲染真实 `BotArchiveView` 并覆盖旧路径重定向）；`docs/product/bots-ux.md` 第 20 节记录归档入口与当前侧栏、设置模块事实。
 - **轮次内决策卡**（`web/src/components/ToolCallingResult/tools/BotItemTool.vue`）：为 `bot_await` 与 `bot_status` 注册专用渲染器，解析工具结果里的事项快照；处于待你处理且当前用户可回答时渲染 `BotDecisionCard`，回答走 `botApi.answer` 并按返回事项收敛。用 `hasToolCallResult` 与 `getToolCallStatus` 区分「尚未返回」「结果无法解析」「调用失败」「成功但没有内容」；历史投影的调用一定带 `status`，没有结果时显式说明「本次调用没有返回结果」，只有真正在途的调用才显示读取中；只有状态的工具结果（`bot_status`）缺决策或实例标识时补一次 `getItem` 校准。工具卡与线程级面板共用同一份事项来源（`provide('botDecisionItems')`），写入统一走父组件提供的 `writeBotDecisionItem` 并带会话校验，任一处回答后另一处同步收敛；`watch` 键改为解析结果的稳定内容，避免流式重算重置状态。
 - **线程级待处理决定**（`web/src/utils/botThreadDecisions.js` 与 `web/src/components/AgentChatComponent.vue`）：从本线程消息的 `bot_start`、`bot_await`、`bot_status` 结果收集事项标识，按需 `getItem` 刷新，只保留仍需当前用户处理的事项；主对话尾部渲染决策面板。刷新带请求版本、线程与写入纪元守卫，切换线程即清空，子组件与面板的写入都经会话校验，避免旧线程或并发写入互相覆盖；单个事项读取失败时保留上一轮已知事项，既无已知又读不到时记为「状态未确认」并继续阻塞，面板给出重试入口，404 视为不可见不阻塞。阻塞只作用于新消息发送：发送按钮在有输入时禁用，`handleSendOrStop` 与 `handleSendMessage` 拦截发送分支，停止运行仍可用。只有主对话可回答的种类（`question`、`approval`）且未过期的决定才阻塞，`proposal` 与已过期决定只展示不阻塞。
-- **保持不变**：后端、跨端契约、`web/src/apis/bot_api.js`、创建与设置页均不改，不新增端点与依赖；`web/src/utils/botPresentation.js` 由另一会话在途修改，本轮只读导入其既有导出。
+- **结构化派发 token**：`mention_token.js` 增加 `bot` 类型，`MessageInputComponent.vue` 的 Bot 提及项去掉 `rawInsert`，由 `mentionInsertText` 统一插入 `@bot:<instance_id>`；`mention_utils.buildMentionDisplayLabels` 增加 `bots` 分支，输入框与消息按展示名渲染，缺展示名（实例已暂停、归档或目录读取失败）时回退「常驻 Bot」而不外露内部标识；`mention_icon_utils` 给 `bot` 用 Bot 图标。后端 `bot_task.py` 把可用项改为 `- @bot:<instance_id>（名称，slug，visibility）`，说明用户消息里的 token 即派发目标，并把 `bot_start` 的 `instance_id` 参数说明改为「取可用项里 `@bot:` 之后的部分」；`instance_id` 白名单校验与错误码不变。历史消息里的纯文本 `@名称` 不做解析改动，提示词同时给出名称，模型仍可按名称匹配。
+- **保持不变**：后端接口、跨端契约、错误码与 `web/src/apis/bot_api.js`、创建与设置页均不改，仅调整 `bot_task.py` 的提示词与参数说明文本；不新增端点与依赖；`web/src/utils/botPresentation.js` 由另一会话在途修改，本轮只读导入其既有导出。
 
 ## 替代方案
 
@@ -43,6 +45,8 @@ Owner：web/src/utils/botItemState.js
 - **只在工具结果里渲染决策卡**：Bot 在本轮结束后再提问时主对话仍看不到，也拦不住下一条消息。
 - **用 `listOverviewItems` 按线程过滤**：事项的 `run.thread_id` 是 Bot 独立运行线程，不是主对话线程，无法据此关联。
 - **在后端新增按主对话线程取待处理决定的端点**：`bot_router.py` 由另一会话在途修改，且需要跨端契约。
+- **只把前端消歧串改成与提示词一致**：仍不是结构化 token，无法整段删除与按 chip 渲染，模型仍要从自然语言猜 `instance_id`。
+- **在后端解析消息里的 `@bot:` 并注入上下文**：要改主会话消息链路与契约，超出本轮范围。
 
 ## 后果
 
@@ -64,13 +68,20 @@ Owner：web/src/utils/botItemState.js
 - 阻塞发送期间输入框仍可编辑，发送被拒绝并提示先处理决定。
 - 事项读取失败且没有已知状态时会继续阻塞发送，直到重试成功或确认不可见；面板会说明「状态未确认」并提供重试。
 - 轮次内工具卡在缺决策或实例标识时会额外发一次 `getItem`；同一事项已由线程级面板取到时直接复用，不再重复请求。
+- 用户消息里会出现 `@bot:<instance_id>` 原文（模型可见），界面按展示名渲染；复制消息会带上 token。
+- 旧消息与手打的 `@名称` 仍可用，但不再有结构化 chip。
+- 两侧 token 形式靠约定同源：提示词用不带引号的固定格式，前端只在值含空白、引号或反斜杠时加引号；`instance_id` 是 UUID，实际不会触发引号分支。
+- 用原文生成会话标题时，模型若照抄 token，侧栏标题可能出现 `@bot:<instance_id>`；本轮未改标题生成。
+- `botMentionName` 在同名同可见性时仍会把 `instance_id` 前 6 位拼进展示名，该字符串现在也会成为 chip 标签。
 
 ## 验证
 
 - `web` 下定向单测：`botStartReceipt`、`botItemState`、`botDecisionCardGuard`、`toolRegistry` 共 17 项通过；`botRuns` 8 项通过。
-- 全量前端单测 `pnpm run test:unit`（exit 0）：573 项通过；`pnpm run lint:check`（exit 0）与 `pnpm run build`（exit 0）通过。
+- 全量前端单测 `pnpm run test:unit`（exit 0）：575 项通过；`pnpm run lint:check`（exit 0）与 `pnpm run build`（exit 0）通过。
 - 仓库根 `python3 scripts/verify_engineering_contracts.py`（exit 0）与 `python3 -m unittest scripts.test_verify_engineering_contracts`（64 项通过）通过。
 - 导航与归档入口定向单测（`botNavigation`、`marketNavigation`、`botWorkspaceManagement`、`botMentions`、`botOverview`）：27 项通过，其中包含用 `vue-router` 内存路由验证 `/bots/archived` 不被实例路由吞掉、旧路径重定向到新入口。
 - 主对话决策定向单测（`botThreadDecisions`、`botItemTool`）：11 项通过，覆盖事项标识收集、待处理与阻塞判定、过期与不可回答种类不阻塞、轮次内决策卡回答与写回共享状态、无结果/无法解析/调用失败三态、只有状态时补读完整事项、线程级状态优先于工具快照，以及主对话接线（面板位置、阻塞发送与发送处理函数）的源码契约。
+- 派发 token 定向单测（`botMentions`、`mention_utils`）：6 项通过，覆盖 Bot 提及项构造为结构化 token 的源码契约（`type`、`value` 且不含 `rawInsert`）、按结构化 mention 解析、按展示名渲染与缺展示名时的中性回退。
+- 后端提示词单测 `backend/test/unit/agents/test_bot_task_prompt.py`（一次性 `develop-api:0.32.0.dev1` 容器，挂载本工作树 `backend/`）：与既有 `test_bot_task_decision_view.py` 合计 3 项通过。
 - 负向核对：把提交守卫改回缓存时钟，`botDecisionCardGuard` 的到期用例在「真实时间已过期时不得再提交」上失败；把 `watch` 键改回 `item_id`，换轮用例在「上一轮答案不得沿用」上失败。
-- 未验证：真实浏览器走查（浅/深色、屏幕阅读器播报、后台标签页节流、归档页与旧路径重定向）留待合入 `develop` 后在现有栈执行，新增的归档夹具场景本轮未在浏览器中运行；未在多工作区账号与 92/93 环境验证。
+- 未验证：真实浏览器走查（浅/深色、屏幕阅读器播报、后台标签页节流、归档页与旧路径重定向、Bot chip 渲染与整段删除）留待合入 `develop` 后在现有栈执行；本轮按用户选择只做单测与构建，新增的归档夹具场景也未在浏览器中运行；未在多工作区账号与 92/93 环境验证。
