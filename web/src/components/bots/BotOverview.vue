@@ -104,7 +104,7 @@
             <div v-else-if="!items.length" class="empty empty--panel">
               <BotAvatar
                 :avatar="emptyItemBot?.display?.avatar"
-                :name="emptyItemBot ? botName(emptyItemBot) : 'Bot'"
+                :name="emptyItemBot ? botDisplayName(emptyItemBot) : 'Bot'"
                 :size="48"
               />
               <h2>{{ emptyTitle }}</h2>
@@ -134,7 +134,7 @@
                     class="btn"
                     :class="{ 'btn-primary': index === 0 }"
                   >
-                    交给{{ botName(bot) }}
+                    交给{{ botDisplayName(bot) }}
                   </RouterLink>
                 </div>
               </template>
@@ -151,7 +151,7 @@
               >
                 <BotAvatar
                   :avatar="instanceFor(item)?.display?.avatar"
-                  :name="botName(instanceFor(item))"
+                  :name="botDisplayName(instanceFor(item))"
                   :size="32"
                 />
                 <span class="overview-item-copy">
@@ -197,10 +197,10 @@
             <div class="team-grid">
               <article v-for="bot in sortedInstances" :key="bot.instance_id" class="team-card">
                 <RouterLink :to="botLink(bot)" class="team-identity">
-                  <BotAvatar :avatar="bot.display?.avatar" :name="botName(bot)" :size="32" />
+                  <BotAvatar :avatar="bot.display?.avatar" :name="botDisplayName(bot)" :size="32" />
                   <span class="team-copy">
                     <span class="team-name-row">
-                      <strong>{{ botName(bot) }}</strong>
+                      <strong>{{ botDisplayName(bot) }}</strong>
                       <span class="meta-chip">{{ botVisibilityLabel(bot) }}</span>
                     </span>
                     <span class="team-purpose">
@@ -258,6 +258,7 @@ import {
   sortBotInstances
 } from '@/utils/botPresentation'
 import { botItemStatusDisplay } from '@/utils/botItemState'
+import { botDisplayName } from '@/utils/bot_mentions'
 import {
   OVERVIEW_TABS,
   clearOverviewReturn,
@@ -329,7 +330,6 @@ const syncLabel = computed(() => {
   return '每 15 秒静默刷新'
 })
 
-const botName = (bot) => bot?.display?.name || bot?.bot_slug || 'Bot'
 const instanceFor = (item) => instanceMap.value.get(String(item?.instance_id || '')) || null
 const botLink = (bot) => ({ path: `/bots/${bot.instance_id}`, query: { tab: activeTab.value } })
 const itemLink = (item) => ({

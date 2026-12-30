@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import test from 'node:test'
 
 const readSource = (path) => readFileSync(new URL(`../../src/${path}`, import.meta.url), 'utf8')
@@ -10,8 +10,10 @@ test('全局只保留一个市场入口，旧模板路径只承载已移除实�
   assert.equal((layout.match(/name: '市场'/g) || []).length, 1)
   assert.match(router, /path: '\/market'[\s\S]*name: 'MarketComp'/)
   assert.match(router, /path: ':listing_id'[\s\S]*name: 'MarketDetail'/)
-  assert.match(router, /path: '\/bot-templates'[\s\S]*BotArchiveView/)
+  assert.match(router, /path: '\/bots\/archived'[\s\S]*BotArchiveView/)
+  assert.match(router, /path: '\/bot-templates',\s*redirect: '\/bots\/archived'/)
   assert.doesNotMatch(router, /BotTemplatesView/)
+  assert.equal(existsSync(new URL('../../src/views/BotTemplatesView.vue', import.meta.url)), false)
 })
 
 test('市场详情只保留决策信息和无配置正文的唯一主操作', () => {

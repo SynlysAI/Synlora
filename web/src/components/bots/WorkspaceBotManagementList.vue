@@ -74,12 +74,12 @@
           <div class="bot-identity">
             <BotAvatar
               :avatar="bot.display?.avatar"
-              :name="bot.display?.name || bot.bot_slug"
+              :name="botDisplayName(bot)"
               :size="36"
             />
             <div class="bot-copy">
               <div class="bot-title">
-                <h2>{{ bot.display?.name || bot.bot_slug }}</h2>
+                <h2>{{ botDisplayName(bot) }}</h2>
                 <span class="status-badge" :class="`status-badge--${statusTone(bot)}`">
                   {{ statusText(bot) }}
                 </span>
@@ -114,6 +114,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { Loader2, RefreshCw } from '@lucide/vue'
 import BotAvatar from '@/components/BotAvatar.vue'
 import { botApi } from '@/apis/bot_api'
+import { botDisplayName } from '@/utils/bot_mentions'
 import { workspaceBotCreateHref } from '@/utils/botNavigation'
 
 const route = useRoute()

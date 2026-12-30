@@ -6,7 +6,6 @@ import 'ant-design-vue/dist/reset.css'
 import '@/assets/css/main.css'
 import BotsView from '@/views/BotsView.vue'
 import BotSettingsView from '@/views/BotSettingsView.vue'
-import BotTemplatesView from '@/views/BotTemplatesView.vue'
 import { botApi } from '@/apis/bot_api'
 
 const params = new URLSearchParams(window.location.search)
@@ -296,47 +295,6 @@ if (scenario === 'automation') {
       events: [{ event_key: 'research_chain.task_updated', filters: {} }],
       enabled: false,
       revision: 1
-    }
-  ]
-}
-if (scenario === 'templates') {
-  state.templates = [
-    {
-      slug: 'plane-topic-patrol',
-      name: '课题巡检',
-      description: '定时回看研究链与任务，输出带证据的进度风险。',
-      origin: 'preset',
-      automation_state: 'approved',
-      capability_summary: { readonly: true, tools: [{ slug: 'get_context', name: '读取上下文' }] },
-      bot: {
-        purpose: '定时回看研究链与任务，输出带证据的进度风险。',
-        avatar: { kind: 'builtin', key: 'patrol-owl' },
-        category: 'patrol',
-        capabilities: { roles: ['research.topic_patrol'], requires_tools: ['research.read'] },
-        memory: { enabled: true },
-        entry_hints: [
-          { page_kinds: ['research_chain'], label: '巡检本课题的进度风险' },
-          { page_kinds: [], label: '找出本周需要导师关注的阶段' }
-        ],
-        template: { is_template: true, version: '1.2.0' }
-      }
-    },
-    {
-      slug: 'plane-weekly-report',
-      name: '周报助手',
-      description: '整理本周进展，生成待确认的周报草稿。',
-      origin: 'preset',
-      automation_state: 'none',
-      capability_summary: { readonly: true },
-      bot: {
-        purpose: '整理本周进展，生成待确认的周报草稿。',
-        avatar: { kind: 'builtin', key: 'review-owl' },
-        category: 'review',
-        capabilities: { roles: ['research.weekly_report'], requires_tools: ['research.read'] },
-        memory: { enabled: true },
-        entry_hints: [{ page_kinds: [], label: '整理本周进展为周报草稿' }],
-        template: { is_template: true, version: '1.0.0' }
-      }
     }
   ]
 }
@@ -646,7 +604,6 @@ const router = createRouter({
   history: createMemoryHistory(),
   routes: [
     { path: '/bots/:instance_id', component: BotsView },
-    { path: '/bot-templates', component: BotTemplatesView },
     {
       path: '/bots/:instance_id/settings/:section',
       component: BotSettingsView
@@ -654,8 +611,7 @@ const router = createRouter({
     { path: '/:pathMatch(.*)*', component: { template: '<div>other</div>' } }
   ]
 })
-if (scenario === 'templates') await router.push('/bot-templates')
-else if (scenario === 'workspace-readonly') {
+if (scenario === 'workspace-readonly') {
   await router.push('/bots/bot-1/settings/workspace?manage=1')
 } else if (scenario === 'workspace-resume') {
   await router.push('/bots/bot-1/settings/workspace?manage=1')

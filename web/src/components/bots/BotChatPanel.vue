@@ -274,6 +274,7 @@ import { botApi } from '@/apis/bot_api'
 import { useVisiblePolling } from '@/composables/useVisiblePolling'
 import { botChatComposerState, botChatMessage, botChatShouldPoll } from '@/utils/botChat'
 import { prepareBotMarkdown } from '@/utils/botMarkdown'
+import { botDisplayName } from '@/utils/bot_mentions'
 import { botDispatchReceipt, botEntryHints, botIsArchived, botStatusDetail } from '@/utils/botPresentation'
 
 const props = defineProps({
@@ -300,7 +301,7 @@ let pollTimer = null
 let polling = false
 let disposed = false
 
-const botName = computed(() => props.instance.display?.name || props.instance.bot_slug || 'Bot')
+const botName = computed(() => botDisplayName(props.instance))
 const instanceActive = computed(
   () => props.instance.status === 'ACTIVE' && !botIsArchived(props.instance)
 )

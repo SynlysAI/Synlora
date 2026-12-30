@@ -47,7 +47,7 @@
         <header class="detail-head">
           <div>
             <span class="eyebrow">Bot 运行</span>
-            <h3>{{ instance.display?.name || instance.bot_slug }} · {{ kindLabel(selectedRun.kind) }}</h3>
+            <h3>{{ botDisplayName(instance) }} · {{ kindLabel(selectedRun.kind) }}</h3>
             <p class="muted small">
               发起：{{ requesterLabel(selectedRun.requester) }} ·
               {{ formatTime(selectedRun.started_at) }}
@@ -133,6 +133,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { Loader2, RefreshCw, RotateCcw, Square } from '@lucide/vue'
 import { botApi } from '@/apis/bot_api'
+import { botDisplayName } from '@/utils/bot_mentions'
 import BotTimeline from '@/components/bots/BotTimeline.vue'
 import {
   botRunErrorView,

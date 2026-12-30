@@ -25,7 +25,7 @@
           <span>{{ scopeApprovalReadError }}</span>
           <button type="button" class="text-btn" @click="refreshScopeApprovals">重试</button>
         </p>
-        <RouterLink v-if="!createOpen" to="/bot-templates" class="bot-list-recovery">
+        <RouterLink v-if="!createOpen" to="/bots/archived" class="bot-list-recovery">
           已移除的 Bot
         </RouterLink>
         <RouterLink to="/agent-manage?tab=bots&create=1" class="btn btn-primary">
@@ -52,20 +52,20 @@
       <InfoCard
         v-for="instance in sortedInstances"
         :key="instance.instance_id"
-        :title="botName(instance)"
-        :subtitle="visibilityLabel(instance)"
+        :title="botDisplayName(instance)"
+        :subtitle="botVisibilityLabel(instance)"
         :description="botCardDescription(instance)"
         :status="cardStatus(instance)"
         class="bot-card"
         role="group"
         tabindex="0"
-        :aria-label="`打开 ${botName(instance)}`"
+        :aria-label="`打开 ${botDisplayName(instance)}`"
         @click="openBot(instance)"
         @keydown.enter.self.prevent="openBot(instance)"
         @keydown.space.self.prevent="openBot(instance)"
       >
         <template #icon>
-          <BotAvatar :avatar="instance.display?.avatar" :name="botName(instance)" :size="40" />
+          <BotAvatar :avatar="instance.display?.avatar" :name="botDisplayName(instance)" :size="40" />
         </template>
 
         <template #card-more-action-corner>
@@ -131,11 +131,14 @@ import InfoCard from '@/components/shared/InfoCard.vue'
 import { useBotsStore } from '@/stores/bots'
 import { botUsesPlane } from '@/utils/botRuns'
 import { botSettingsHref } from '@/utils/botNavigation'
+import { botDisplayName } from '@/utils/bot_mentions'
 import {
   botCapabilityLabel,
   botIsArchived,
   botStatusDetail,
-  botStatusLabel
+  botStatusLabel,
+  botVisibilityLabel,
+  sortBotInstances
 } from '@/utils/botPresentation'
 
 const router = useRouter()
@@ -156,27 +159,9 @@ const initialSourceMode = computed(() => {
 })
 const initialWorkspaceId = computed(() => String(route.query.workspace_id || ''))
 
-const sortedInstances = computed(() =>
-  [...instances.value].sort((left, right) => {
-    const leftNeeds = Number(left.counts?.needs_you || 0)
-    const rightNeeds = Number(right.counts?.needs_you || 0)
-    if (rightNeeds !== leftNeeds) return rightNeeds - leftNeeds
-    const leftActive = Number(left.status === 'ACTIVE')
-    const rightActive = Number(right.status === 'ACTIVE')
-    if (rightActive !== leftActive) return rightActive - leftActive
-    return String(right.last_activity_at || right.updated_at || '').localeCompare(
-      String(left.last_activity_at || left.updated_at || '')
-    )
-  })
-)
+const sortedInstances = computed(() => sortBotInstances(instances.value))
 
-const botName = (instance) => instance.display?.name || instance.bot_slug || 'Bot'
 const needsYou = (instance) => Number(instance.counts?.needs_you || 0)
-const visibilityLabel = (instance) => {
-  if (instance.visibility === 'workspace') return '工作区'
-  if (instance.visibility === 'team') return '团队'
-  return '个人'
-}
 const botMeta = (instance) => {
   if (botIsArchived(instance) || instance.status === 'INVALID' || instance.binding_error) {
     return botStatusDetail(instance)

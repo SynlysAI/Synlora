@@ -20,11 +20,11 @@
       <header class="bot-header">
         <div class="bot-header-row">
           <div class="bot-identity">
-            <BotAvatar :avatar="instance.display?.avatar" :name="botName(instance)" :size="40" />
+            <BotAvatar :avatar="instance.display?.avatar" :name="botDisplayName(instance)" :size="40" />
             <div class="identity-copy">
               <div class="identity-title">
-                <h1>{{ botName(instance) }}</h1>
-                <span class="meta-badge">{{ visibilityLabel(instance) }}</span>
+                <h1>{{ botDisplayName(instance) }}</h1>
+                <span class="meta-badge">{{ botVisibilityLabel(instance) }}</span>
                 <span class="meta-badge" :class="`meta-badge--${automationTone(instance)}`">
                   {{ automationLabel(instance) }}
                 </span>
@@ -108,7 +108,7 @@
 
       <div v-if="botIsArchived(instance)" class="notice notice--warning" role="status">
         <span>该 Bot 已移除，历史、运行与记忆仍保留；再次启用会复用原实例。</span>
-        <RouterLink to="/bot-templates" class="btn">查看已移除的 Bot</RouterLink>
+        <RouterLink to="/bots/archived" class="btn">查看已移除的 Bot</RouterLink>
       </div>
 
       <div
@@ -311,12 +311,14 @@ import { useUserStore } from '@/stores/user'
 import { botUsesPlane } from '@/utils/botRuns'
 import { clearOverviewReturn } from '@/utils/botOverview'
 import { botSettingsHref } from '@/utils/botNavigation'
+import { botDisplayName } from '@/utils/bot_mentions'
 import {
   botIsArchived,
   botLastActivityLabel,
   botPurpose,
   botPurposePending,
-  botStatusLabel
+  botStatusLabel,
+  botVisibilityLabel
 } from '@/utils/botPresentation'
 
 const route = useRoute()
@@ -377,14 +379,8 @@ const panels = computed(() =>
   )
 )
 
-const botName = (bot) => bot?.display?.name || bot?.bot_slug || 'Bot'
 const purposeText = computed(() => botPurpose(instance.value || {}))
 const purposePending = computed(() => botPurposePending(instance.value || {}))
-const visibilityLabel = (bot) => {
-  if (bot.visibility === 'workspace') return '工作区'
-  if (bot.visibility === 'team') return '团队'
-  return '个人'
-}
 const statusTone = (bot) => {
   if (botIsArchived(bot)) return 'muted'
   if (bot.status === 'ACTIVE') return 'active'

@@ -38,16 +38,16 @@
             v-for="instance in sortedInstances"
             :key="instance.instance_id"
             :to="`/bots/${instance.instance_id}`"
-            :title="botPurpose(instance) || botName(instance)"
+            :title="botPurpose(instance) || botDisplayName(instance)"
             class="bot-sidebar-item"
             :class="{
               active: route.params.instance_id === instance.instance_id,
               'has-error': needsAttention(instance)
             }"
           >
-            <BotAvatar :avatar="instance.display?.avatar" :name="botName(instance)" :size="26" />
+            <BotAvatar :avatar="instance.display?.avatar" :name="botDisplayName(instance)" :size="26" />
             <span class="bot-sidebar-copy">
-              <span class="bot-sidebar-name">{{ botName(instance) }}</span>
+              <span class="bot-sidebar-name">{{ botDisplayName(instance) }}</span>
               <span class="bot-sidebar-meta">{{ botMeta(instance) }}</span>
             </span>
             <span
@@ -78,6 +78,7 @@ import {
   botStatusDetail,
   sortBotInstances
 } from '@/utils/botPresentation'
+import { botDisplayName } from '@/utils/bot_mentions'
 import { botUsesPlane } from '@/utils/botRuns'
 
 const route = useRoute()
@@ -87,7 +88,6 @@ const expanded = ref(true)
 
 const sortedInstances = computed(() => sortBotInstances(instances.value))
 
-const botName = (instance) => instance.display?.name || instance.bot_slug || 'Bot'
 const needsYou = (instance) => Number(instance.counts?.needs_you || 0)
 const needsAttention = (instance) =>
   instance.status === 'INVALID' || Boolean(instance.binding_error || botIsArchived(instance))
