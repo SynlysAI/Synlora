@@ -1052,6 +1052,8 @@ const openConfigure = () => {
 const loadInitialDraft = async (draftId) => {
   const storedDraft = await botApi.getDraft(draftId)
   if (storedDraft?.applied_instance_id) {
+    // 草稿已应用成实例：侧栏只读 store，跳转前先刷新列表。
+    await botsStore.loadInstances({ force: true }).catch(() => undefined)
     await router.push(`/bots/${storedDraft.applied_instance_id}`)
     return true
   }

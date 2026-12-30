@@ -148,11 +148,13 @@ import { Loader2, Sparkles } from '@lucide/vue'
 import BotAvatar from '@/components/BotAvatar.vue'
 import BotAvatarPicker from '@/components/bots/BotAvatarPicker.vue'
 import { botApi } from '@/apis/bot_api'
+import { useBotsStore } from '@/stores/bots'
 
 const props = defineProps({
   toolCall: { type: Object, required: true }
 })
 const router = useRouter()
+const botsStore = useBotsStore()
 
 const draft = ref(null)
 const parsingError = ref('')
@@ -264,6 +266,8 @@ const continueConfiguration = async () => {
   try {
     const current = await botApi.getDraft(draft.value.draft_id)
     if (current?.applied_instance_id) {
+      // 草稿已应用成实例：侧栏只读 store，跳转前先刷新列表。
+      await botsStore.loadInstances({ force: true }).catch(() => undefined)
       await router.push(`/bots/${current.applied_instance_id}`)
       return
     }
