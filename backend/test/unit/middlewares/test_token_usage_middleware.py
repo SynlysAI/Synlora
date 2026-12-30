@@ -215,6 +215,37 @@ async def test_token_usage_middleware_groups_multiple_models_within_one_run() ->
 
 
 @pytest.mark.asyncio
+async def test_token_usage_middleware_records_full_model_wall_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    """模型调用墙钟包含首 token 前的服务端等待，并与 usage 计数一起持久化。"""
+    ticks = iter((10.0, 10.250, 10.300, 10.500))
+    monkeypatch.setattr(token_usage_module, "monotonic", lambda: next(ticks))
+    middleware = TokenUsageMiddleware()
+    request_a = _request(run_id="run-wall", model_spec="provider-a:model-a")
+    initialized = middleware.before_agent(request_a.state, request_a.runtime)
+    request_a.state["token_usage"] = initialized["token_usage"]
+
+    async def handler_a(_request):
+        return _response(input_tokens=100, output_tokens=20, cache_read=60, response_model="model-a-v1")
+
+    first = await middleware.awrap_model_call(request_a, handler_a)
+    request_b = _request(
+        run_id="run-wall",
+        model_spec="provider-a:model-a",
+        state={"messages": [], "token_usage": first.command.update["token_usage"]},
+    )
+
+    async def handler_b(_request):
+        return _response(input_tokens=50, output_tokens=10, cache_read=30, response_model="model-a-v1")
+
+    second = await middleware.awrap_model_call(request_b, handler_b)
+    token_usage = second.command.update["token_usage"]
+
+    assert token_usage["run"]["model_wall_ms"] == 450
+    assert token_usage["thread"]["model_wall_ms"] == 450
+    assert token_usage["run"]["model_call_count"] == 2
+
+
+@pytest.mark.asyncio
 async def test_token_usage_middleware_marks_missing_usage_incomplete() -> None:
     middleware = TokenUsageMiddleware()
     request = _request(run_id="run-1", model_spec="provider-a:model-a")
