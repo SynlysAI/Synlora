@@ -21,6 +21,15 @@
             {{ scopeApprovalCount }}
           </span>
         </button>
+        <button
+          v-if="scopeApprovalEntryVisible"
+          type="button"
+          class="btn"
+          @click="openGovernance()"
+        >
+          <Settings2 :size="14" aria-hidden="true" />
+          实例治理
+        </button>
         <p v-else-if="scopeApprovalReadError" class="bot-list-approval-error" role="status">
           <span>{{ scopeApprovalReadError }}</span>
           <button type="button" class="text-btn" @click="refreshScopeApprovals">重试</button>
@@ -106,6 +115,14 @@
       :open="scopeApprovalsOpen"
       @close="closeScopeApprovals"
       @decided="refreshScopeApprovals"
+      @govern="governFromApproval"
+    />
+
+    <BotGovernancePanel
+      :open="governanceOpen"
+      :instance-id="governanceInstanceId"
+      @close="governanceOpen = false"
+      @changed="onGovernanceChanged"
     />
   </section>
 </template>
@@ -125,6 +142,7 @@ import {
 import { botApi } from '@/apis/bot_api'
 import BotAvatar from '@/components/BotAvatar.vue'
 import BotCreateDialog from '@/components/bots/BotCreateDialog.vue'
+import BotGovernancePanel from '@/components/bots/BotGovernancePanel.vue'
 import BotScopeApprovalsPanel from '@/components/bots/BotScopeApprovalsPanel.vue'
 import ExtensionCardGrid from '@/components/extensions/ExtensionCardGrid.vue'
 import InfoCard from '@/components/shared/InfoCard.vue'
@@ -147,6 +165,8 @@ const botsStore = useBotsStore()
 const { instances, isLoading, error, planeAccountLinked } = storeToRefs(botsStore)
 const createOpen = ref(false)
 const scopeApprovalsOpen = ref(false)
+const governanceOpen = ref(false)
+const governanceInstanceId = ref('')
 const scopeApprovalEntryVisible = ref(false)
 const scopeApprovalCount = ref(0)
 const scopeApprovalReadError = ref('')
@@ -291,6 +311,21 @@ const refreshScopeApprovals = async () => {
 
 const closeScopeApprovals = () => {
   scopeApprovalsOpen.value = false
+  refreshScopeApprovals()
+}
+
+const openGovernance = (instanceId = '') => {
+  governanceInstanceId.value = String(instanceId || '')
+  governanceOpen.value = true
+}
+
+const governFromApproval = (instanceId) => {
+  scopeApprovalsOpen.value = false
+  openGovernance(instanceId)
+}
+
+const onGovernanceChanged = () => {
+  refresh()
   refreshScopeApprovals()
 }
 

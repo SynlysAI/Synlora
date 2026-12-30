@@ -108,6 +108,7 @@ const listPanelModule = compileScript(parse(listPanelSource).descriptor, {
 const stubbedComponents = new Set([
   'src/components/BotAvatar',
   'src/components/bots/BotCreateDialog',
+  'src/components/bots/BotGovernancePanel',
   'src/components/bots/BotScopeApprovalsPanel',
   'src/components/extensions/ExtensionCardGrid',
   'src/components/shared/InfoCard'
@@ -183,9 +184,13 @@ before(async () => {
         load(id) {
           if (!id.startsWith('\0stub:')) return null
           const key = id.slice('\0stub:'.length)
-          return key === 'src/components/bots/BotScopeApprovalsPanel'
-            ? emittingStub(key, ['close', 'decided'])
-            : slotStub(key)
+          if (key === 'src/components/bots/BotScopeApprovalsPanel') {
+            return emittingStub(key, ['close', 'decided', 'govern'])
+          }
+          if (key === 'src/components/bots/BotGovernancePanel') {
+            return emittingStub(key, ['close', 'changed'])
+          }
+          return slotStub(key)
         }
       },
       {
@@ -231,7 +236,7 @@ const settle = async () => {
 
 const mountPanel = async (props = {}) => {
   const host = makeNode('root')
-  const events = { close: 0, decided: 0 }
+  const events = { close: 0, decided: 0, govern: 0 }
   const app = renderer.createApp(() =>
     h(Panel, {
       open: true,
@@ -240,6 +245,10 @@ const mountPanel = async (props = {}) => {
       },
       onDecided: () => {
         events.decided += 1
+      },
+      onGovern: (instanceId) => {
+        events.govern += 1
+        events.governInstanceId = instanceId
       },
       ...props
     })
@@ -602,6 +611,7 @@ test('列表页读到待裁决申请后显示入口与条数', async () => {
   const entry = buttonWith(host, '范围审批')
   assert.ok(entry)
   assert.match(textContent(entry), /2/)
+  assert.ok(buttonWith(host, '实例治理'), '同一次权限读取成功应同时开放实例治理入口')
   assert.deepEqual(listArgs, [['', 200]])
   assert.doesNotMatch(textContent(host), /暂时无法读取/)
   unmount()
@@ -615,7 +625,21 @@ test('列表页读取被拒时隐藏入口且不显示错误', async () => {
 
   const { host, unmount } = await mountListPanel()
   assert.equal(buttonWith(host, '范围审批'), undefined)
+  assert.equal(buttonWith(host, '实例治理'), undefined)
   assert.doesNotMatch(textContent(host), /暂时无法读取/)
+  unmount()
+})
+
+test('治理按钮把实例 ID 回传给列表页', async () => {
+  botApi.listScopeApprovals = async () => ({ approvals: [approval()] })
+  botApi.listScopeOptions = async () => ({ units: [], requestable_units: [] })
+  const { host, events, unmount } = await mountPanel()
+  const govern = buttonWith(host, '治理')
+  assert.ok(govern)
+  govern.props.onClick()
+  await settle()
+  assert.equal(events.govern, 1)
+  assert.equal(events.governInstanceId, 'bot-1')
   unmount()
 })
 

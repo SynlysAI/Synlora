@@ -177,7 +177,10 @@
                     :value="unit.org_unit_id"
                     :disabled="!canManage || form.scope.allWorkspace"
                   />
-                  <span>{{ unit.name }}（{{ unit.member_count }} 人）</span>
+                  <span>
+                    {{ unit.name }}
+                    <template v-if="unit.member_count != null">（{{ unit.member_count }} 人）</template>
+                  </span>
                 </label>
                 <label
                   v-for="unit in scopeOptions.requestableUnits"
@@ -190,16 +193,26 @@
                     :value="unit.org_unit_id"
                     :disabled="!canManage || form.scope.allWorkspace"
                   />
-                  <span>{{ unit.name }}（{{ unit.member_count }} 人，需审批）</span>
+                  <span>
+                    {{ unit.name }}
+                    <template v-if="unit.member_count != null">（{{ unit.member_count }} 人）</template>
+                    ，需审批
+                  </span>
                 </label>
               </div>
               <p
-                v-if="!scopeOptions.units.length && !scopeOptions.requestableUnits.length"
+                v-if="showEmptyScopeHint"
                 class="muted small"
               >
                 你所在或可管理的小组为空，只能保持个人可见或申请全员可见。
               </p>
-              <p v-if="scopeOptionsError" class="muted small">{{ scopeOptionsError }}</p>
+              <p v-if="scopeOptions.isAdministrative" class="muted small">
+                {{ administrativeHint }}
+              </p>
+              <p v-if="scopeOptionsError" class="muted small">
+                {{ scopeOptionsError }}
+                <button type="button" class="text-btn" @click="reloadScopeOptions">重试</button>
+              </p>
             </div>
             <div class="field">
               <label class="option">
@@ -231,8 +244,11 @@
               <p v-if="pendingApproval" class="muted small">
                 申请中的范围：{{ pendingScopeSummary }}
               </p>
-              <p v-if="governance.scope.pending" class="muted small">
+              <p v-if="pendingApproval" class="muted small">
                 范围待管理员审批，批准前只有启用者可见。
+              </p>
+              <p v-else-if="governance.scope.pending" class="muted small">
+                范围尚未生效，请重新提交范围申请。
               </p>
               <p v-else-if="governance.scope.stale" class="muted small">
                 范围快照已超过 7 天，派发前会重新核对；也可以立即刷新。
@@ -270,6 +286,7 @@
               }}
             </p>
           </div>
+
         </section>
       </template>
 
@@ -629,7 +646,12 @@ const loadError = ref('')
 const notice = ref(null)
 const saving = ref(false)
 const avatarOpen = ref(false)
-const scopeOptions = reactive({ units: [], requestableUnits: [], allWorkspaceAllowed: false })
+const scopeOptions = reactive({
+  units: [],
+  requestableUnits: [],
+  allWorkspaceAllowed: false,
+  isAdministrative: false
+})
 const scopeOptionsError = ref('')
 const governance = ref(null)
 const refreshingScope = ref(false)
@@ -707,10 +729,53 @@ const needsApproval = computed(() => {
   return form.scope.orgUnitIds.some((unitId) => !manageableUnitIds.value.has(unitId))
 })
 
+/** 行政人员（不在任何科研组织）的范围说明；有无平台权限决定是否仍需审批。 */
+const administrativeHint = computed(() =>
+  scopeOptions.allWorkspaceAllowed
+    ? '你是行政人员（未加入任何科研小组）；作为主 PI / 管理员可直接启用任意小组或全员可见。'
+    : '你是行政人员（未加入任何科研小组），只能申请覆盖整个工作区，需主 PI 或管理员审批。'
+)
+
+/** 只有确实读到候选项且不是行政人员时，才把空列表说成「小组为空」。 */
+const showEmptyScopeHint = computed(
+  () =>
+    !scopeOptionsError.value &&
+    !scopeOptions.isAdministrative &&
+    !scopeOptions.units.length &&
+    !scopeOptions.requestableUnits.length
+)
+
+/** 把范围候选项响应落到响应式状态；读不到时一律按空与非行政人员处理。 */
+const applyScopeOptions = (response) => {
+  scopeOptions.units = Array.isArray(response?.units) ? response.units : []
+  scopeOptions.requestableUnits = Array.isArray(response?.requestable_units)
+    ? response.requestable_units
+    : []
+  scopeOptions.allWorkspaceAllowed = Boolean(response?.all_workspace_allowed)
+  scopeOptions.isAdministrative = Boolean(response?.is_administrative)
+}
+
+/** 只重读可见范围候选项；失败保留错误与重试入口，不把故障显示成「小组为空」。 */
+const reloadScopeOptions = async () => {
+  try {
+    const response = await botApi.listScopeOptions(
+      props.instance.plane_workspace?.workspace_id || ''
+    )
+    applyScopeOptions(response)
+    scopeOptionsError.value = ''
+  } catch (failure) {
+    applyScopeOptions(null)
+    scopeOptionsError.value =
+      failure?.response?.data?.detail?.message ||
+      failure?.message ||
+      '可见范围候选项暂时无法读取'
+  }
+}
+
 const scopeSummary = computed(() => {
   const scope = governance.value?.scope
   if (!scope) return '尚未读取'
-  if (scope.pending) return '待管理员审批'
+  if (scope.pending) return pendingApproval.value ? '待管理员审批' : '范围未生效（需重新提交申请）'
   if (scope.all_workspace) return `覆盖整个工作区（${scope.member_count} 人）`
   if (scope.org_unit_ids.length) {
     return `${scope.org_unit_ids.length} 个科研小组（${scope.member_count} 人）`
@@ -991,6 +1056,7 @@ const hydrateForm = () => {
 const load = async () => {
   loading.value = true
   loadError.value = ''
+  scopeOptionsError.value = ''
   try {
     const [definitionResponse, scopeResponse, governanceResponse] = await Promise.all([
       botApi.getDefinition(props.instance.instance_id),
@@ -1001,16 +1067,12 @@ const load = async () => {
             error?.response?.data?.detail?.message ||
             error?.message ||
             '可见范围候选项暂时无法读取'
-          return { units: [], requestable_units: [], all_workspace_allowed: false }
+          return null
         }),
       botApi.getGovernance(props.instance.instance_id).catch(() => null)
     ])
     definition.value = definitionResponse || definition.value
-    scopeOptions.units = Array.isArray(scopeResponse?.units) ? scopeResponse.units : []
-    scopeOptions.requestableUnits = Array.isArray(scopeResponse?.requestable_units)
-      ? scopeResponse.requestable_units
-      : []
-    scopeOptions.allWorkspaceAllowed = Boolean(scopeResponse?.all_workspace_allowed)
+    applyScopeOptions(scopeResponse)
     governance.value = governanceResponse
     hydrateForm()
   } catch (failure) {
@@ -1160,6 +1222,8 @@ const save = async () => {
   saving.value = true
   notice.value = null
   const activeSection = props.section
+  // 审批方式是否改动必须在重设基线之前判定，否则保存后恒为未改动。
+  const approvalModeChanged = activeSection === 'access' && approvalChanged.value
   try {
     const saveBySection = {
       profile: saveProfile,
@@ -1203,8 +1267,11 @@ const save = async () => {
     if (activeSection === 'access') {
       hydratedApprovalMode.value = form.approvalMode
     }
-    const pendingScope =
-      activeSection === 'access' && Boolean(governance.value?.scope?.pending)
+    const pendingScope = activeSection === 'access' && Boolean(pendingApproval.value)
+    const scopeNeedsResubmit =
+      activeSection === 'access' &&
+      Boolean(governance.value?.scope?.pending) &&
+      !pendingApproval.value
     notice.value = {
       kind: 'success',
       text: submittedScope && !scopeFactsKnown
@@ -1213,8 +1280,10 @@ const save = async () => {
         ? submittedScope
           ? '已提交审批，批准前只有启用者可见。'
           : '设置已保存；可见范围仍在审批中，批准前只有启用者可见。'
+        : scopeNeedsResubmit
+          ? '设置已保存；可见范围尚未生效，请重新提交范围申请。'
         : activeSection === 'access' &&
-            approvalChanged.value &&
+            approvalModeChanged &&
             Number(props.instance.counts?.in_progress || 0) > 0
           ? '设置已保存。当前运行仍按启动时的审批模式，新事项生效。'
           : `${sectionLabels[activeSection] || '设置'}已保存，后续运行会使用新配置。`

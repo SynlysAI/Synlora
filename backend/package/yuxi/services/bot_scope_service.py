@@ -17,6 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from yuxi.repositories.bot_repository import BotRepository
 from yuxi.repositories.operation_log_repository import OperationLogRepository
 from yuxi.repositories.plane_account_link_repository import PlaneAccountLinkRepository
 from yuxi.services import plane_bot_client
@@ -127,6 +128,38 @@ def has_platform_authority(user: User, scopes: dict[str, Any] | None) -> bool:
     return bool(authority.get("is_research_admin") or authority.get("is_main_pi"))
 
 
+def is_administrative_account(scopes: dict[str, Any] | None) -> bool:
+    """判断调用者是否为行政人员：不在任何科研组织的人。
+
+    判定事实由 Plane 的 ``is_research_member`` 给出，只看真实组织成员关系，
+    不看管理员标签。缺少该字段时按行政人员处理，不把不完整响应当成科研成员。
+
+    Args:
+        scopes: ``fetch_bot_scopes`` 的响应体。
+
+    Returns:
+        没有任何生效科研组织成员关系时为 True。
+    """
+    return not bool((scopes or {}).get("is_research_member"))
+
+
+def _require_team_units(units: dict[str, Any], org_unit_ids: list[str]) -> None:
+    """确认引用的节点都是科研小组；申请与生效两条路径都在此拒绝非科研节点。
+
+    Args:
+        units: 小组标识到判定字段的映射，必须覆盖全部 ``org_unit_ids``。
+        org_unit_ids: 请求引用的全部小组标识。
+
+    Raises:
+        BotError: 存在非科研小组节点（``bot_scope_invalid``）。
+    """
+    invalid = [
+        unit_id for unit_id in org_unit_ids if str(units[unit_id].get("unit_type")) != SCOPE_UNIT_TYPE
+    ]
+    if invalid:
+        raise BotError("bot_scope_invalid", "可见范围只能引用科研小组", details={"invalid": invalid})
+
+
 async def require_platform_authority(db: AsyncSession, *, user: User, workspace_id: str) -> dict[str, Any]:
     """确认调用者具备平台级范围权限，失败时按越权或不可判定拒绝。
 
@@ -176,8 +209,9 @@ async def resolve_scope(
         待审批时 ``member_uids`` 为空。
 
     Raises:
-        BotError: 没有工作区绑定、小组不在调用者所在或可管理范围内、引用了非科研小组、
-            同一 Plane 账号关联多个 Synlora 账号，或 Plane 不可达。
+        BotError: 没有工作区绑定、调用者是行政人员却请求小组范围、小组不在调用者所在或
+            可管理范围内、引用了非科研小组、同一 Plane 账号关联多个 Synlora 账号，
+            或 Plane 不可达。
     """
     org_unit_ids = list(scope.get("org_unit_ids") or [])
     all_workspace = bool(scope.get("all_workspace"))
@@ -209,34 +243,37 @@ async def resolve_scope(
         missing = [unit_id for unit_id in org_unit_ids if unit_id not in units]
         if missing:
             raise BotError("bot_scope_invalid", "小组不存在或不在当前工作区", details={"missing": missing})
+        _require_team_units(units, org_unit_ids)
     else:
+        if is_administrative_account(probe):
+            raise BotError(
+                "bot_scope_invalid",
+                "你是行政人员（未加入任何科研小组），只能申请覆盖整个工作区并由主 PI 或管理员审批",
+                details={"administrative": True},
+            )
         # 普通成员只能申请自己所在或可管理的小组，避免对任意小组占位申请。
-        units = {
+        manageable = {
             str(item.get("org_unit_id")): item
             for item in probe.get("manageable_units") or []
             if isinstance(item, dict)
         }
-        member_unit_ids = {
-            str(item.get("org_unit_id"))
-            for item in probe.get("memberships") or []
-            if isinstance(item, dict)
-        }
+        # 仅所属的小组没有成员名单，只用于判定「能不能申请」；可管理条目优先。
+        unit_meta = dict(manageable)
+        for item in probe.get("memberships") or []:
+            if isinstance(item, dict):
+                unit_meta.setdefault(str(item.get("org_unit_id")), item)
         unknown = [
-            unit_id for unit_id in org_unit_ids if unit_id not in units and unit_id not in member_unit_ids
+            unit_id for unit_id in org_unit_ids if unit_id not in unit_meta
         ]
         if unknown:
             raise BotError(
                 "bot_scope_invalid", "只能选择你所在或可管理的小组", details={"unknown": unknown}
             )
-        if any(unit_id not in units for unit_id in org_unit_ids):
+        # 非科研小组在申请阶段就拒绝，不留到批准时才发现。
+        _require_team_units(unit_meta, org_unit_ids)
+        if any(unit_id not in manageable for unit_id in org_unit_ids):
             return {"pending": True, "org_unit_ids": org_unit_ids, "all_workspace": False, "member_uids": []}
-    invalid = [
-        unit_id
-        for unit_id in org_unit_ids
-        if str(units[unit_id].get("unit_type")) != SCOPE_UNIT_TYPE
-    ]
-    if invalid:
-        raise BotError("bot_scope_invalid", "可见范围只能引用科研小组", details={"invalid": invalid})
+        units = {unit_id: manageable[unit_id] for unit_id in org_unit_ids}
     plane_user_ids: list[str] = []
     for unit_id in org_unit_ids:
         plane_user_ids.extend(str(item) for item in units[unit_id].get("member_plane_user_ids") or [])
@@ -321,14 +358,29 @@ async def refresh_instance_scope(
     """
     org_unit_ids = [str(item) for item in (instance.team_org_unit_ids or [])]
     all_workspace = bool(instance.team_all_workspace)
+    if getattr(instance, "archived_at", None):
+        raise BotError("bot_instance_archived", "该 Bot 已移除，不能刷新范围")
     if instance.visibility != "team" or (not org_unit_ids and not all_workspace):
         raise BotError("bot_scope_invalid", "只有已生效的范围实例可以刷新")
-    resolution = await resolve_scope(
-        db,
-        user=user,
-        workspace_id=str(instance.plane_workspace_id or ""),
-        scope={"org_unit_ids": org_unit_ids, "all_workspace": all_workspace},
-    )
+    workspace_id = str(instance.plane_workspace_id or "")
+    if not workspace_id:
+        raise BotError("plane_workspace_required", "范围治理需要实例绑定 Plane 工作区")
+    if all_workspace:
+        # 全员范围已获批准：刷新只重算工作区已关联账号，不再要求调用者具备平台权限。
+        # 否则普通成员的全员实例在快照过期后无法复核，派发会被永久阻断。
+        resolution = {
+            "pending": False,
+            "org_unit_ids": [],
+            "all_workspace": True,
+            "member_uids": await PlaneAccountLinkRepository(db).list_synlora_uids_for_workspace(workspace_id),
+        }
+    else:
+        resolution = await resolve_scope(
+            db,
+            user=user,
+            workspace_id=workspace_id,
+            scope={"org_unit_ids": org_unit_ids, "all_workspace": False},
+        )
     if resolution["pending"]:
         raise BotError("bot_forbidden", "当前账号已无权管理该范围，请提交范围审批")
     apply_scope(instance, resolution=resolution)
@@ -453,6 +505,10 @@ async def decide_scope_approval(
     """
     # 先判权限再查申请，避免用 404 与 403 的差异泄露他人申请是否存在。
     await require_platform_authority(db, user=reviewer, workspace_id=str(instance.plane_workspace_id or ""))
+    # 与归档同序（先实例后申请）加行锁并刷新身份映射，避免归档与裁决并发时覆盖状态。
+    locked_instance = await BotRepository(db).get_instance(str(instance.id), lock=True)
+    if locked_instance is not None:
+        instance = locked_instance
     approval = await db.scalar(
         select(BotScopeApprovalRequest).where(
             BotScopeApprovalRequest.id == str(approval_id),
@@ -496,6 +552,8 @@ async def decide_scope_approval(
             org_unit_ids=list(resolution.get("org_unit_ids") or []),
             all_workspace=bool(resolution.get("all_workspace")),
         )
+        # 已归档实例仍占用 (bot_slug, scope_key, plane_workspace_key) 唯一约束，
+        # 因此冲突检查必须包含归档行：漏掉会把唯一约束冲突变成 500。
         conflict = await db.scalar(
             select(BotInstance).where(
                 BotInstance.bot_slug == instance.bot_slug,
@@ -505,12 +563,17 @@ async def decide_scope_approval(
             )
         )
         if conflict is not None:
+            conflict_archived = bool(getattr(conflict, "archived_at", None))
             raise BotError(
                 "bot_request_conflict",
-                "同一作用域已存在该 Bot 的实例，批准已拒绝",
+                (
+                    "同一作用域已存在已移除的实例，请先让 owner 重新启用原实例或改用其它范围"
+                    if conflict_archived
+                    else "同一作用域已存在该 Bot 的实例，批准已拒绝"
+                ),
                 details={
                     "conflict_instance_id": str(conflict.id),
-                    "conflict_archived": bool(getattr(conflict, "archived_at", None)),
+                    "conflict_archived": conflict_archived,
                 },
             )
         apply_scope(instance, resolution=resolution)
@@ -549,12 +612,15 @@ async def decide_scope_approval(
     return approval
 
 
-async def latest_admin_archive(db: AsyncSession, *, instance_id: str) -> dict[str, Any] | None:
+async def latest_admin_archive(
+    db: AsyncSession, *, instance_id: str, since: Any = None
+) -> dict[str, Any] | None:
     """读取实例最近一次管理员代归档的审计摘要。
 
     Args:
         db: 调用方事务的数据库会话。
         instance_id: 实例标识。
+        since: 可选的最早时间；早于它的代归档记录不视为当前归档的来源。
 
     Returns:
         ``{"actor_uid", "reason", "archived_at"}``；没有代归档记录时返回 ``None``。
@@ -569,6 +635,9 @@ async def latest_admin_archive(db: AsyncSession, *, instance_id: str) -> dict[st
     except ValueError:
         return None
     if not isinstance(payload, dict):
+        return None
+    if since is not None and row.timestamp is not None and row.timestamp < since:
+        # owner 重新启用后又自行归档时，不能把更早的代归档原因当成当前归档来源。
         return None
     return {
         "actor_uid": str(payload.get("actor_uid") or ""),
@@ -620,6 +689,37 @@ async def latest_approval(db: AsyncSession, *, instance_id: str) -> BotScopeAppr
     )
 
 
+async def find_pending_approval(
+    db: AsyncSession, *, instance_id: str, scope: dict[str, Any]
+) -> BotScopeApprovalRequest | None:
+    """读取实例上目标范围一致的待裁决申请，用于重复创建时保持幂等。
+
+    Args:
+        db: 调用方事务的数据库会话。
+        instance_id: 实例标识。
+        scope: ``parse_scope`` 的结果。
+
+    Returns:
+        目标范围一致的待裁决申请；没有时返回 ``None``。
+    """
+    wanted_units = sorted({str(item) for item in (scope.get("org_unit_ids") or [])})
+    wanted_all_workspace = bool(scope.get("all_workspace"))
+    rows = (
+        await db.execute(
+            select(BotScopeApprovalRequest).where(
+                BotScopeApprovalRequest.instance_id == str(instance_id),
+                BotScopeApprovalRequest.status == "PENDING",
+            )
+        )
+    ).scalars().all()
+    for row in rows:
+        if bool(row.requested_all_workspace) != wanted_all_workspace:
+            continue
+        if sorted(str(item) for item in (row.requested_org_unit_ids or [])) == wanted_units:
+            return row
+    return None
+
+
 async def list_pending_approvals(
     db: AsyncSession, *, plane_workspace_id: str = "", limit: int = 50
 ) -> list[dict[str, Any]]:
@@ -636,7 +736,10 @@ async def list_pending_approvals(
     statement = (
         select(BotScopeApprovalRequest, BotInstance)
         .join(BotInstance, BotInstance.id == BotScopeApprovalRequest.instance_id)
-        .where(BotScopeApprovalRequest.status == "PENDING")
+        .where(
+            BotScopeApprovalRequest.status == "PENDING",
+            BotInstance.archived_at.is_(None),
+        )
         .order_by(BotScopeApprovalRequest.created_at.asc())
         .limit(max(1, min(int(limit), 200)))
     )
@@ -690,7 +793,9 @@ async def governance_state(db: AsyncSession, *, instance: BotInstance) -> dict[s
         "approval": serialize_approval(approval) if approval is not None else None,
         # 只有当前仍处于归档状态时才回显代归档原因，避免重新启用后显示过期记录。
         "admin_archive": (
-            await latest_admin_archive(db, instance_id=str(instance.id))
+            await latest_admin_archive(
+                db, instance_id=str(instance.id), since=getattr(instance, "archived_at", None)
+            )
             if getattr(instance, "archived_at", None)
             else None
         ),

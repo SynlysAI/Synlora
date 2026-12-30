@@ -41,6 +41,7 @@ def _bot_scope_stub(monkeypatch):
         ]
         return {
             "schema_version": plane_bot_client.BOT_SCOPES_SCHEMA_VERSION,
+            "is_research_member": bool(units),
             "authority": {"is_main_pi": False, "is_research_admin": False, "is_workspace_admin": False},
             "memberships": [{**unit, "org_role": "OWNER", "is_primary": True} for unit in units],
             "manageable_units": units,

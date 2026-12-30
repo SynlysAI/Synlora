@@ -652,10 +652,10 @@ async def admin_archive_bot(
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
     """主 PI 与管理员按显式实例标识代 owner 归档；必填原因并写强制审计。"""
-    instance = await bot_service.archive_instance_as_superadmin(
+    # 只回传治理事实，不把实例内容（声明、通知配置、提问名单等）返回给平台管理员。
+    return await bot_service.admin_archive_governance(
         db, user=user, instance_id=instance_id, payload=payload, request=request
     )
-    return await _instance_with_counts(db, instance, user=user)
 
 
 @bot_router.get("/{instance_id}/governance")

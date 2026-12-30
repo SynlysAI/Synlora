@@ -1,7 +1,7 @@
 import { apiDelete, apiGet, apiPatch, apiPost, apiPut } from './base'
 import { buildClosePayload, buildDispatchPayload } from '../utils/botPayloads'
 
-const requestId = (prefix) => {
+export const requestId = (prefix) => {
   const suffix =
     globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(16).slice(2)}`
   return `${prefix}-${suffix}`

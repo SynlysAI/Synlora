@@ -469,32 +469,70 @@ def log_call_failure(kind: str, error: Exception) -> None:
     logger.warning("bot plane call failed: kind=%s error=%s", kind, type(error).__name__)
 
 
-BOT_SCOPES_SCHEMA_VERSION = "research-bot-scopes.v1"
+BOT_SCOPES_SCHEMA_VERSION = "research-bot-scopes.v2"
 
 
-def _bot_scopes_error(response: httpx.Response) -> BotError:
+def bot_scopes_error(response: httpx.Response) -> BotError:
     """把组织范围端点的错误映射成可判定的范围错误码。
 
     Args:
         response: Plane 的错误响应。
 
     Returns:
-        区分小组引用错误与其余上游错误的 ``BotError``；权限类错误一律按越权处理，
-        不再推断成「小组无管理权」。
+        区分小组引用错误、越权与上游不可用的 ``BotError``；权限类错误一律按越权处理，
+        不再推断成「小组无管理权」，也不把工作区级 404 误报成实例不存在。
     """
     body = _json_body(response)
-    code = str(body.get("code") or body.get("error_code") or "")
+    details = body.get("details") if isinstance(body.get("details"), dict) else {}
+    code = str(body.get("error_code") or body.get("code") or "")
     message = str(body.get("message") or "Plane 拒绝读取组织范围")
     if code == "org_unit_not_found":
         return BotError(
             "bot_scope_invalid",
             "小组不存在或不在当前工作区",
-            details={"missing": [str(item) for item in body.get("missing") or []]},
+            details={"missing": [str(item) for item in details.get("missing") or []]},
             status_code=422,
         )
     if code in {"org_unit_id_invalid", "org_unit_ids_too_many"}:
         return BotError("bot_scope_invalid", message, status_code=422)
-    return _command_error(response)
+    if code == "research_workspace_not_found":
+        return BotError("bot_forbidden", "该 Plane 工作区不存在或当前账号未加入", status_code=403)
+    if code in {"research_module_disabled", "research_module_not_enabled", "research_submodule_disabled"}:
+        return BotError("plane_unavailable", "Plane 科研模块未启用", status_code=503)
+    if response.status_code == 403:
+        denied = [str(item) for item in details.get("denied") or []]
+        return BotError(
+            "bot_forbidden",
+            message,
+            details={"denied": denied} if denied else None,
+            status_code=403,
+        )
+    if response.status_code in (400, 422):
+        return BotError("bot_invalid_request", message, status_code=response.status_code)
+    return BotError("plane_unavailable", "Plane 组织范围服务不可用", status_code=503)
+
+
+def validated_bot_scopes_body(response: httpx.Response) -> dict[str, Any]:
+    """校验组织范围响应体：版本、权限判定与行政人员判定字段必须齐全。
+
+    Args:
+        response: Plane 的成功响应。
+
+    Returns:
+        通过校验的响应体。
+
+    Raises:
+        BotError: 版本不符或缺少 ``authority``／``is_research_member``，按
+            ``plane_unavailable`` 显式失败，不把不完整响应当成「非行政人员」。
+    """
+    body = _json_body(response)
+    if (
+        body.get("schema_version") != BOT_SCOPES_SCHEMA_VERSION
+        or not isinstance(body.get("authority"), dict)
+        or not isinstance(body.get("is_research_member"), bool)
+    ):
+        raise BotError("plane_unavailable", "Plane 组织范围响应不完整")
+    return body
 
 
 async def fetch_bot_scopes(
@@ -513,10 +551,10 @@ async def fetch_bot_scopes(
         org_unit_ids: 需要一并读取成员的小组；仅可管理的小组会被返回。
 
     Returns:
-        ``research-bot-scopes.v1`` 响应体。
+        ``research-bot-scopes.v2`` 响应体，含 ``is_research_member`` 行政人员判定。
 
     Raises:
-        BotError: 没有该工作区绑定、Plane 不可达或响应不完整。
+        BotError: 没有该工作区绑定、Plane 不可达或响应不完整（含版本不符）。
     """
     plane_user_id = await resolve_plane_user_id(db, user, workspace_id)
     headers = {
@@ -530,8 +568,5 @@ async def fetch_bot_scopes(
     except httpx.HTTPError as exc:
         raise BotError("plane_unavailable", "Plane 服务不可达") from exc
     if response.status_code >= 400:
-        raise _bot_scopes_error(response)
-    body = _json_body(response)
-    if body.get("schema_version") != BOT_SCOPES_SCHEMA_VERSION or not isinstance(body.get("authority"), dict):
-        raise BotError("plane_unavailable", "Plane 组织范围响应不完整")
-    return body
+        raise bot_scopes_error(response)
+    return validated_bot_scopes_body(response)

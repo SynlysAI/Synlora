@@ -66,6 +66,7 @@
 
       <div v-if="form.visibility === 'team'" class="field">
         <span>科研小组</span>
+        <p v-if="scopeOptions.isAdministrative" class="muted small">{{ administrativeHint }}</p>
         <div v-if="scopeUnits.length" class="member-list">
           <label v-for="unit in scopeUnits" :key="unit.org_unit_id" class="option">
             <input
@@ -73,7 +74,10 @@
               type="checkbox"
               :value="unit.org_unit_id"
             />
-            <span>{{ unit.name }}（{{ unit.member_count }} 人）</span>
+            <span>
+              {{ unit.name }}
+              <template v-if="unit.member_count != null">（{{ unit.member_count }} 人）</template>
+            </span>
           </label>
         </div>
         <template v-else>
@@ -82,7 +86,7 @@
             {{ scopeOptionsError }}
             <button type="button" class="text-btn" @click="loadScopeOptions">重试</button>
           </p>
-          <p v-else class="muted small">
+          <p v-else-if="!scopeOptions.isAdministrative" class="muted small">
             你所在或可管理的小组为空，可先用个人可见性创建。
           </p>
         </template>
@@ -159,7 +163,12 @@ const draft = ref(null)
 const parsingError = ref('')
 const error = ref('')
 const avatarOpen = ref(false)
-const scopeOptions = reactive({ units: [], requestableUnits: [], allWorkspaceAllowed: false })
+const scopeOptions = reactive({
+  units: [],
+  requestableUnits: [],
+  allWorkspaceAllowed: false,
+  isAdministrative: false
+})
 const scopeOptionsError = ref('')
 const scopeOptionsLoading = ref(false)
 const form = reactive({
@@ -190,6 +199,13 @@ const capabilityText = computed(() => {
 
 const scopeUnits = computed(() => [...scopeOptions.units, ...scopeOptions.requestableUnits])
 
+/** 行政人员（不在任何科研组织）的范围说明；有无平台权限决定是否仍需审批。 */
+const administrativeHint = computed(() =>
+  scopeOptions.allWorkspaceAllowed
+    ? '你是行政人员（未加入任何科研小组）；作为主 PI / 管理员可直接启用任意小组或全员可见。'
+    : '你是行政人员（未加入任何科研小组），只能申请覆盖整个工作区，需主 PI 或管理员审批。'
+)
+
 /** 读取可见范围候选项；失败时保留错误并允许重试，不伪装成「小组为空」。 */
 const loadScopeOptions = async () => {
   if (scopeOptionsLoading.value) return
@@ -202,7 +218,13 @@ const loadScopeOptions = async () => {
       ? response.requestable_units
       : []
     scopeOptions.allWorkspaceAllowed = Boolean(response?.all_workspace_allowed)
+    scopeOptions.isAdministrative = Boolean(response?.is_administrative)
   } catch (failure) {
+    // 读取失败时不沿用上一次的候选项与身份判定，也不把空列表说成「小组为空」。
+    scopeOptions.units = []
+    scopeOptions.requestableUnits = []
+    scopeOptions.allWorkspaceAllowed = false
+    scopeOptions.isAdministrative = false
     scopeOptionsError.value =
       failure?.response?.data?.detail?.message || failure?.message || '可见范围候选项暂时无法读取'
   } finally {

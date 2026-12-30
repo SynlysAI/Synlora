@@ -1083,9 +1083,11 @@ async def list_scope_options(db: AsyncSession, *, user: User, workspace_id: str 
         workspace_id: 目标 Plane 工作区；为空时解析账号唯一绑定的工作区。
 
     Returns:
-        ``{"workspace_id", "authority", "units", "requestable_units", "all_workspace_allowed"}``；
-        ``units`` 是可直接生效的小组，``requestable_units`` 是只属于调用者、需要审批的小组。
-        两者只含小组标识、名称、板块与成员数，不含成员名单。
+        ``{"workspace_id", "authority", "units", "requestable_units", "all_workspace_allowed",
+        "is_administrative"}``；``units`` 是可直接生效的小组，``requestable_units`` 是只属于
+        调用者、需要审批的小组，``is_administrative`` 表示调用者不在任何科研组织。
+        小组项只含小组标识、名称、板块与成员数，不含成员名单；读不到成员名单时
+        ``member_count`` 为 ``null``。
 
     Raises:
         BotError: 没有可用工作区绑定或 Plane 不可达。
@@ -1100,11 +1102,13 @@ async def list_scope_options(db: AsyncSession, *, user: User, workspace_id: str 
     scopes = await plane_bot_client.fetch_bot_scopes(db, user=user, workspace_id=target)
 
     def summarize(item: dict[str, Any]) -> dict[str, Any]:
+        members = item.get("member_plane_user_ids")
         return {
             "org_unit_id": str(item.get("org_unit_id") or ""),
             "name": str(item.get("name") or ""),
             "business_category": str(item.get("business_category") or ""),
-            "member_count": len(item.get("member_plane_user_ids") or []),
+            # 只属于调用者的小组不带成员名单；读不到名单时不给人数，避免显示成 0 人。
+            "member_count": len(members) if isinstance(members, list) else None,
         }
 
     def team_units(items: Any) -> list[dict[str, Any]]:
@@ -1127,6 +1131,7 @@ async def list_scope_options(db: AsyncSession, *, user: User, workspace_id: str 
         "units": units,
         "requestable_units": requestable_units,
         "all_workspace_allowed": bot_scope_service.has_platform_authority(user, scopes),
+        "is_administrative": bot_scope_service.is_administrative_account(scopes),
     }
 
 
@@ -1590,6 +1595,52 @@ async def _ensure_toggle_automations(
         existing_kinds.add(kind)
 
 
+async def _ensure_pending_scope_approval(
+    db: AsyncSession,
+    *,
+    instance: BotInstance,
+    user: User,
+    scope: dict[str, Any],
+    reason: str,
+    request_id: str,
+    commit: bool,
+) -> None:
+    """命中既有待审批实例时补建缺失的待裁决申请。
+
+    同一待审批范围再次创建会返回既有实例，而此前的申请可能已被驳回或取代；
+    不补建就会让实例永久卡在待审批、owner 无法再次申请。
+    调用方必须放在本函数所有会抛错的校验之后：补建一旦提交，失败请求也会留下待裁决申请。
+
+    Args:
+        db: 调用方事务的数据库会话。
+        instance: 命中的既有实例。
+        user: 本次创建者。
+        scope: 本次请求的目标范围。
+        reason: 本次申请理由。
+        request_id: 本次创建的幂等键。
+        commit: 是否由本函数提交事务；``False`` 时由调用方事务负责提交。
+    """
+    existing = await bot_scope_service.find_pending_approval(
+        db, instance_id=str(instance.id), scope=scope
+    )
+    if existing is not None:
+        return
+    await bot_scope_service.supersede_pending_approvals(db, instance_id=str(instance.id))
+    approval = await bot_scope_service.create_scope_approval(
+        db,
+        instance=instance,
+        user=user,
+        scope=scope,
+        reason=reason,
+        request_id=request_id,
+    )
+    if approval.status != "PENDING":
+        # request_id 命中已裁决的历史申请时，create 会原样返回它，实例仍没有待裁决申请。
+        raise BotError("bot_request_conflict", "该 request_id 已用于已裁决的范围申请，请重新提交")
+    if commit:
+        await db.commit()
+
+
 async def create_instance(
     db: AsyncSession,
     *,
@@ -1836,12 +1887,34 @@ async def create_instance(
             scoped.revision = int(scoped.revision) + 1
             scoped.updated_at = now
             await _ensure_toggle_automations(db, instance=scoped, kinds=enabled_now, now=now)
+            if resolution is not None and resolution["pending"]:
+                # 既有实例的申请可能已被驳回或取代；提前返回前补建，owner 才能再次申请。
+                await _ensure_pending_scope_approval(
+                    db,
+                    instance=scoped,
+                    user=user,
+                    scope=scope_request,
+                    reason=scope_reason,
+                    request_id=request_id,
+                    commit=False,
+                )
             await db.commit()
             await bind_instance_now(db, instance=scoped)
             if scoped.status == "ACTIVE":
                 await sync_instance_subscriptions(db, instance=scoped)
             return scoped
         if commit and plane_workspace and str(scoped.plane_workspace_id or "") == workspace_key:
+            if resolution is not None and resolution["pending"]:
+                # 这条提前返回路径没有后续提交点，补建的申请由本函数自己提交。
+                await _ensure_pending_scope_approval(
+                    db,
+                    instance=scoped,
+                    user=user,
+                    scope=scope_request,
+                    reason=scope_reason,
+                    request_id=request_id,
+                    commit=True,
+                )
             await bind_instance_now(db, instance=scoped)
             if scoped.status == "ACTIVE":
                 await sync_instance_subscriptions(db, instance=scoped)
@@ -1930,7 +2003,7 @@ async def create_instance(
             db, instance_id=str(instance.id), note="实例已不是团队范围"
         )
     if resolution is not None and resolution["pending"]:
-        await bot_scope_service.create_scope_approval(
+        approval = await bot_scope_service.create_scope_approval(
             db,
             instance=instance,
             user=user,
@@ -1938,6 +2011,9 @@ async def create_instance(
             reason=scope_reason,
             request_id=request_id,
         )
+        if approval.status != "PENDING":
+            # request_id 命中已裁决的历史申请时，create 会原样返回它；范围待审批却没有待裁决申请。
+            raise BotError("bot_request_conflict", "该 request_id 已用于已裁决的范围申请，请重新提交")
     if enabled_toggle_kinds:
         await _ensure_toggle_automations(db, instance=instance, kinds=enabled_toggle_kinds, now=now)
     if commit:
@@ -2011,6 +2087,13 @@ async def effective_bind_payload(db: AsyncSession, *, instance: BotInstance) -> 
 async def bind_instance_now(db: AsyncSession, *, instance: BotInstance) -> bool:
     """立即尝试写入工作区绑定；失败进入重试队列，不假装成功。"""
     if not instance.plane_workspace_id:
+        return True
+    # 绑定在提交后才执行，期间实例可能已被归档：重读归档标记，避免把已移除实例重新绑到 Plane。
+    archived_at = await db.scalar(
+        select(BotInstance.archived_at).where(BotInstance.id == str(instance.id))
+    )
+    if archived_at is not None:
+        instance.archived_at = archived_at
         return True
     owner = await db.scalar(select(User).where(User.uid == str(instance.owner_uid), User.is_deleted == 0))
     repo = BotRepository(db)
@@ -2103,6 +2186,10 @@ async def update_instance(
     """更新设置、可见性、暂停与恢复；``revision`` 不匹配时返回 409。"""
     require_enabled()
     await require_manage_instance(db, user=user, instance=instance)
+    # 与归档、裁决共用同一实例行锁：并发归档提交后不能继续按旧状态写入。
+    locked_instance = await BotRepository(db).get_instance(str(instance.id), lock=True)
+    if locked_instance is not None:
+        instance = locked_instance
     if any(key in payload for key in ("plane_workspace", "ask_scope", "ask_user_ids")):
         raise BotError(
             "bot_binding_command_required",
@@ -2322,7 +2409,7 @@ async def update_instance(
     instance.updated_at = utc_now_naive()
     await _ensure_toggle_automations(db, instance=instance, kinds=newly_enabled, now=instance.updated_at)
     if resolution is not None and resolution["pending"]:
-        await bot_scope_service.create_scope_approval(
+        approval = await bot_scope_service.create_scope_approval(
             db,
             instance=instance,
             user=user,
@@ -2330,6 +2417,9 @@ async def update_instance(
             reason=scope_reason,
             request_id=request_id,
         )
+        if approval.status != "PENDING":
+            # request_id 命中已裁决的历史申请时，create 会原样返回它；范围待审批却没有待裁决申请。
+            raise BotError("bot_request_conflict", "该 request_id 已用于已裁决的范围申请，请重新提交")
     await db.commit()
 
     if old_plane_ws and (visibility_changed or new_plane_ws != old_plane_ws):
@@ -2393,7 +2483,16 @@ async def _apply_archive(
         归档后的实例。
     """
     request_id = _require_request_id(payload.get("request_id"))
-    intent_hash = _intent_hash({"action": action, "revision": payload.get("revision")})
+    # 归档与裁决/绑定并发时锁住实例行并刷新最多身份映射：后续幂等与状态判断都基于最新数据。
+    locked_instance = await BotRepository(db).get_instance(str(instance.id), lock=True)
+    if locked_instance is not None:
+        instance = locked_instance
+    fingerprint: dict[str, Any] = {"action": action, "revision": payload.get("revision")}
+    if action == "admin_archive":
+        # 代归档的幂等意图包含原因与 owner：同键换原因必须显式冲突，不能静默重放。
+        fingerprint["reason"] = str(payload.get("reason") or "").strip()
+        fingerprint["owner_uid"] = str(payload.get("owner_uid") or "")
+    intent_hash = _intent_hash(fingerprint)
     if instance.last_request_id == request_id:
         if instance.last_intent_hash != intent_hash:
             raise BotError("bot_request_conflict", "request_id 已被不同载荷复用")
@@ -2401,6 +2500,9 @@ async def _apply_archive(
     if "revision" in payload and int(payload["revision"]) != int(instance.revision):
         raise BotError("bot_revision_conflict", "实例版本已变化，请刷新后重试")
     if instance.archived_at:
+        if action == "admin_archive":
+            # 并发代归档的第二个请求带新 request_id：锁内已归档时必须显式拒绝而不是返回 200。
+            raise BotError("bot_instance_archived", "该 Bot 已移除，不能重复代归档")
         return instance
 
     now = utc_now_naive()
@@ -2422,6 +2524,10 @@ async def _apply_archive(
     instance.last_request_id = request_id
     instance.last_intent_hash = intent_hash
     instance.updated_at = now
+    # 归档后不能再裁决该实例的范围申请：同事务把待裁决申请置为已取代，避免留在审批列表里。
+    await bot_scope_service.supersede_pending_approvals(
+        db, instance_id=str(instance.id), note="实例已归档"
+    )
     if before_commit is not None:
         await before_commit()
     await db.commit()
@@ -2482,6 +2588,8 @@ async def archive_instance_as_superadmin(
     reason = str(payload.get("reason") or "").strip()
     if not reason:
         raise BotError("bot_invalid_request", "代归档必须填写原因")
+    if len(reason) > 500:
+        raise BotError("bot_invalid_request", "代归档原因不能超过 500 字")
     if str(payload.get("owner_uid") or "") != str(instance.owner_uid):
         raise BotError("bot_invalid_request", "owner_uid 与实例所有者不一致")
     if instance.archived_at and str(payload.get("request_id") or "") != str(instance.last_request_id or ""):
@@ -2514,6 +2622,35 @@ async def archive_instance_as_superadmin(
         actor_uid=str(user.uid),
         before_commit=write_audit,
     )
+
+
+async def admin_archive_governance(
+    db: AsyncSession,
+    *,
+    user: User,
+    instance_id: str,
+    payload: dict[str, Any],
+    request=None,
+) -> dict[str, Any]:
+    """主 PI 与管理员代归档并返回治理事实。
+
+    归档已在归档用例内完成授权与提交；返回治理事实时不再重复远程鉴权，
+    避免提交后鉴权或 Plane 抖动让调用方看到失败却已经归档的实例。
+
+    Args:
+        db: 调用方事务的数据库会话。
+        user: 执行代归档的平台权限持有者。
+        instance_id: 显式实例标识。
+        payload: 请求体，含 ``request_id``、``reason``、``owner_uid`` 与可选 ``revision``。
+        request: 可选的 HTTP 请求，用于记录来源 IP。
+
+    Returns:
+        归档后的治理事实。
+    """
+    instance = await archive_instance_as_superadmin(
+        db, user=user, instance_id=instance_id, payload=payload, request=request
+    )
+    return await bot_scope_service.governance_state(db, instance=instance)
 
 
 async def reactivate_instance(
@@ -4920,6 +5057,7 @@ __all__ = [
     "EVIDENCE_REF_LIMIT",
     "UNATTENDED_ITEM_SOURCES",
     "accept_suggestion",
+    "admin_archive_governance",
     "answer_item",
     "append_item_event",
     "archive_instance",

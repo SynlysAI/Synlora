@@ -320,7 +320,10 @@
                           :value="item.org_unit_id"
                           :disabled="form.scope.allWorkspace"
                         />
-                        <span>{{ item.name }}（{{ item.member_count }} 人）</span>
+                        <span>
+                          {{ item.name }}
+                          <template v-if="item.member_count != null">（{{ item.member_count }} 人）</template>
+                        </span>
                       </label>
                       <label
                         v-for="item in scopeOptions.requestableUnits"
@@ -333,13 +336,21 @@
                           :value="item.org_unit_id"
                           :disabled="form.scope.allWorkspace"
                         />
-                        <span>{{ item.name }}（{{ item.member_count }} 人，需审批）</span>
+                        <span>
+                          {{ item.name }}
+                          <template v-if="item.member_count != null">（{{ item.member_count }} 人）</template>
+                          ，需审批
+                        </span>
                       </label>
                     </div>
-                    <small v-if="!scopeOptions.units.length && !scopeOptions.requestableUnits.length">
+                    <small v-if="showEmptyScopeHint">
                       你所在或可管理的小组为空，只能创建个人实例或申请全员可见。
                     </small>
-                    <small v-if="scopeOptionsError">{{ scopeOptionsError }}</small>
+                    <small v-if="scopeOptions.isAdministrative">{{ administrativeHint }}</small>
+                    <small v-if="scopeOptionsError">
+                      {{ scopeOptionsError }}
+                      <button type="button" @click="retryScopeOptions">重试</button>
+                    </small>
                   </div>
                   <div class="field">
                     <label class="option">
@@ -874,7 +885,12 @@ const expandedSections = reactive({
   notifications: false,
   advanced: false
 })
-const scopeOptions = reactive({ units: [], requestableUnits: [], allWorkspaceAllowed: false })
+const scopeOptions = reactive({
+  units: [],
+  requestableUnits: [],
+  allWorkspaceAllowed: false,
+  isAdministrative: false
+})
 
 const initialForm = () => ({
   name: '',
@@ -990,13 +1006,22 @@ const loadScopeOptions = async () => {
       ? response.requestable_units
       : []
     scopeOptions.allWorkspaceAllowed = Boolean(response?.all_workspace_allowed)
+    scopeOptions.isAdministrative = Boolean(response?.is_administrative)
     scopeOptionsError.value = ''
   } catch (error) {
+    // 读取失败时不沿用上一次的候选项与身份判定，也不把空列表说成「小组为空」。
+    scopeOptions.units = []
+    scopeOptions.requestableUnits = []
+    scopeOptions.allWorkspaceAllowed = false
+    scopeOptions.isAdministrative = false
     scopeOptionsError.value =
       error?.response?.data?.detail?.message || error?.message || '可见范围候选项暂时无法读取'
     throw error
   }
 }
+
+/** 读取失败后的重试入口；错误已经落到 scopeOptionsError，这里只吞掉抛出。 */
+const retryScopeOptions = () => loadScopeOptions().catch(() => undefined)
 
 const loadOptions = async (force = false) => {
   if (optionsLoading.value || (optionsLoaded.value && !force)) return
@@ -1275,6 +1300,22 @@ const sectionSummary = (key) => {
 
 const manageableUnitIds = computed(
   () => new Set(scopeOptions.units.map((item) => item.org_unit_id))
+)
+
+/** 行政人员（不在任何科研组织）的范围说明；有无平台权限决定是否仍需审批。 */
+const administrativeHint = computed(() =>
+  scopeOptions.allWorkspaceAllowed
+    ? '你是行政人员（未加入任何科研小组）；作为主 PI / 管理员可直接启用任意小组或全员可见。'
+    : '你是行政人员（未加入任何科研小组），只能申请覆盖整个工作区，需主 PI 或管理员审批。'
+)
+
+/** 只有确实读到候选项且不是行政人员时，才把空列表说成「小组为空」。 */
+const showEmptyScopeHint = computed(
+  () =>
+    !scopeOptionsError.value &&
+    !scopeOptions.isAdministrative &&
+    !scopeOptions.units.length &&
+    !scopeOptions.requestableUnits.length
 )
 
 /** 当前选择是否超出可直接生效的范围，需要管理员审批。 */

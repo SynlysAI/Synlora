@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import timedelta
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from yuxi.services import bot_scope_service, plane_bot_client
 from yuxi.services.bot_errors import BotError
@@ -78,6 +79,19 @@ def _unit(unit_id: str, *, unit_type: str = "TEAM", members: list[str] | None = 
     }
 
 
+def _membership(unit_id: str, *, unit_type: str = "TEAM", org_role: str = "REVIEWER") -> dict:
+    """仅所属小组的判定字段：Plane 不返回成员名单。"""
+    return {
+        "org_unit_id": unit_id,
+        "name": f"小组 {unit_id[:4]}",
+        "unit_type": unit_type,
+        "business_category": "BASIC_RESEARCH",
+        "depth": 2,
+        "org_role": org_role,
+        "is_primary": False,
+    }
+
+
 class _FakeLinks:
     """替换账号关联仓储：按 Plane 用户标识返回固定的 Synlora uid。"""
 
@@ -98,19 +112,32 @@ def links(monkeypatch):
     monkeypatch.setattr(bot_scope_service, "PlaneAccountLinkRepository", _FakeLinks)
 
 
-def _patch_scopes(monkeypatch, calls: list[list[str]], *, manageable=(), memberships=(), requested=(), authority=None):
+def _patch_scopes(
+    monkeypatch,
+    calls: list[list[str]],
+    *,
+    manageable=(),
+    memberships=(),
+    requested=(),
+    authority=None,
+    research_member: bool = True,
+):
     """按调用是否带 ``org_unit_ids`` 返回探测视图或按请求读取的视图。"""
 
     async def _fake(db, *, user, workspace_id, org_unit_ids=None):
         calls.append([str(item) for item in (org_unit_ids or [])])
         if org_unit_ids:
             return {
+                "schema_version": plane_bot_client.BOT_SCOPES_SCHEMA_VERSION,
+                "is_research_member": research_member,
                 "authority": dict(authority or {}),
                 "manageable_units": [],
                 "memberships": [],
                 "requested_units": [item for item in requested if item["org_unit_id"] in set(org_unit_ids)],
             }
         return {
+            "schema_version": plane_bot_client.BOT_SCOPES_SCHEMA_VERSION,
+            "is_research_member": research_member,
             "authority": dict(authority or {}),
             "manageable_units": list(manageable),
             "memberships": list(memberships),
@@ -164,6 +191,21 @@ def test_has_platform_authority_only_accepts_superadmin_and_plane_authority():
     assert bot_scope_service.has_platform_authority(_user(), {"authority": {"is_research_admin": True}}) is True
     assert bot_scope_service.has_platform_authority(_user(), {"authority": {}}) is False
     assert bot_scope_service.has_platform_authority(_user(), None) is False
+
+
+def test_is_administrative_account_follows_plane_research_membership():
+    """行政人员只看 Plane 的真实组织成员关系；缺字段按行政人员处理。"""
+    assert bot_scope_service.is_administrative_account({"is_research_member": True}) is False
+    assert bot_scope_service.is_administrative_account({"is_research_member": False}) is True
+    # 没有组织关系的主 PI 仍然是行政人员，但平台权限独立判定。
+    assert (
+        bot_scope_service.is_administrative_account(
+            {"is_research_member": False, "authority": {"is_main_pi": True}}
+        )
+        is True
+    )
+    assert bot_scope_service.is_administrative_account({}) is True
+    assert bot_scope_service.is_administrative_account(None) is True
 
 
 def test_scope_is_stale_only_tracks_group_snapshots():
@@ -235,7 +277,7 @@ async def test_resolve_scope_marks_pending_for_units_the_caller_only_belongs_to(
         monkeypatch,
         calls,
         manageable=[_unit(UNIT_A, members=["p1"])],
-        memberships=[{"org_unit_id": UNIT_B, "org_role": "REVIEWER"}],
+        memberships=[_membership(UNIT_B)],
     )
     resolution = await bot_scope_service.resolve_scope(
         None, user=_user(), workspace_id="ws", scope={"org_unit_ids": [UNIT_A, UNIT_B], "all_workspace": False}
@@ -246,6 +288,67 @@ async def test_resolve_scope_marks_pending_for_units_the_caller_only_belongs_to(
         "all_workspace": False,
         "member_uids": [],
     }
+
+
+async def test_resolve_scope_rejects_group_scope_for_administrative_account(monkeypatch, links):
+    """行政人员没有任何科研小组：请求小组范围必须直接拒绝，不能落成待审批申请。"""
+    calls: list[list[str]] = []
+    _patch_scopes(
+        monkeypatch,
+        calls,
+        manageable=[_unit(UNIT_A, members=["p1"])],
+        research_member=False,
+    )
+    with pytest.raises(BotError) as excinfo:
+        await bot_scope_service.resolve_scope(
+            None, user=_user(), workspace_id="ws", scope={"org_unit_ids": [UNIT_A], "all_workspace": False}
+        )
+    assert excinfo.value.code == "bot_scope_invalid"
+    assert excinfo.value.details["administrative"] is True
+    assert calls == [[]]
+
+
+async def test_resolve_scope_keeps_all_workspace_pending_for_administrative_account(monkeypatch, links):
+    """行政人员只能申请全员可见，且必须走审批。"""
+    calls: list[list[str]] = []
+    _patch_scopes(monkeypatch, calls, research_member=False)
+    resolution = await bot_scope_service.resolve_scope(
+        None, user=_user(), workspace_id="ws", scope={"org_unit_ids": [], "all_workspace": True}
+    )
+    assert resolution == {"pending": True, "org_unit_ids": [], "all_workspace": True, "member_uids": []}
+
+
+async def test_resolve_scope_keeps_platform_authority_for_administrative_account(monkeypatch, links):
+    """没有组织关系的主 PI 与管理员不受行政人员限制：平台权限优先于身份判定。"""
+    calls: list[list[str]] = []
+    _patch_scopes(
+        monkeypatch,
+        calls,
+        authority={"is_main_pi": True},
+        research_member=False,
+        requested=[_unit(UNIT_B, members=["p9"])],
+    )
+    resolution = await bot_scope_service.resolve_scope(
+        None, user=_user(), workspace_id="ws", scope={"org_unit_ids": [UNIT_B], "all_workspace": False}
+    )
+    assert resolution["pending"] is False
+    assert resolution["member_uids"] == ["synlora-p9"]
+    assert calls == [[], [UNIT_B]]
+
+
+async def test_resolve_scope_rejects_non_team_units_the_caller_only_belongs_to(monkeypatch, links):
+    """仅所属的非科研节点在申请阶段就拒绝，不留到批准时才发现。"""
+    calls: list[list[str]] = []
+    _patch_scopes(monkeypatch, calls, memberships=[_membership(UNIT_ROOT, unit_type="ROOT")])
+    with pytest.raises(BotError) as excinfo:
+        await bot_scope_service.resolve_scope(
+            None,
+            user=_user(),
+            workspace_id="ws",
+            scope={"org_unit_ids": [UNIT_ROOT], "all_workspace": False},
+        )
+    assert excinfo.value.code == "bot_scope_invalid"
+    assert excinfo.value.details["invalid"] == [UNIT_ROOT]
 
 
 async def test_resolve_scope_rejects_units_the_caller_neither_manages_nor_belongs_to(monkeypatch, links):
@@ -386,3 +489,75 @@ def test_serialize_approval_exposes_only_decision_fields():
     assert payload["status"] == "PENDING"
     assert payload["decided_at"] is None
     assert "member_uids" not in payload
+
+
+def test_validated_bot_scopes_body_requires_v2_and_research_membership():
+    """范围响应必须是 v2 且带行政人员判定字段，缺一即按响应不完整显式失败。"""
+    valid = {
+        "schema_version": plane_bot_client.BOT_SCOPES_SCHEMA_VERSION,
+        "authority": {},
+        "is_research_member": False,
+    }
+    body = plane_bot_client.validated_bot_scopes_body(httpx.Response(200, json=valid))
+    assert body["is_research_member"] is False
+
+    for broken in (
+        {**valid, "schema_version": "research-bot-scopes.v1"},
+        {**valid, "authority": None},
+        {key: value for key, value in valid.items() if key != "is_research_member"},
+        {**valid, "is_research_member": "false"},
+    ):
+        with pytest.raises(BotError) as excinfo:
+            plane_bot_client.validated_bot_scopes_body(httpx.Response(200, json=broken))
+        assert excinfo.value.code == "plane_unavailable"
+
+
+def test_bot_scopes_error_reads_missing_units_from_details():
+    """Plane 统一错误体后，缺失小组从 ``details`` 里读。"""
+    error = plane_bot_client.bot_scopes_error(
+        httpx.Response(
+            404,
+            json={
+                "error_code": "org_unit_not_found",
+                "message": "小组不存在或不在当前工作区。",
+                "details": {"missing": [UNIT_A]},
+            },
+        )
+    )
+    assert error.code == "bot_scope_invalid"
+    assert error.details["missing"] == [UNIT_A]
+    assert error.status_code == 422
+
+
+def test_bot_scopes_error_maps_workspace_module_and_unit_denial():
+    """工作区级 404 不能报成实例不存在；模块未启用与小组越权按各自语义收敛。"""
+    workspace = plane_bot_client.bot_scopes_error(
+        httpx.Response(
+            404,
+            json={"error_code": "research_workspace_not_found", "message": "Workspace not found."},
+        )
+    )
+    assert workspace.code == "bot_forbidden"
+    assert workspace.status_code == 403
+
+    module = plane_bot_client.bot_scopes_error(
+        httpx.Response(
+            404,
+            json={"error_code": "research_module_disabled", "message": "Research module is not enabled."},
+        )
+    )
+    assert module.code == "plane_unavailable"
+    assert module.status_code == 503
+
+    denied = plane_bot_client.bot_scopes_error(
+        httpx.Response(
+            403,
+            json={
+                "error_code": "research_permission_denied",
+                "message": "无权读取该小组的成员。",
+                "details": {"denied": [UNIT_A]},
+            },
+        )
+    )
+    assert denied.code == "bot_forbidden"
+    assert denied.details["denied"] == [UNIT_A]

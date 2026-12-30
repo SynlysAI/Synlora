@@ -134,7 +134,9 @@ before(async () => {
           return null
         },
         load(id) {
-          if (id === '\0virtual:bot-api-mock') return 'export const botApi = {}'
+          if (id === '\0virtual:bot-api-mock') {
+            return 'export const botApi = {}\nexport const requestId = (prefix) => `${prefix}-test`'
+          }
           if (id === '\0stub:bot-avatar-picker') return slotStub
           return null
         }
@@ -230,20 +232,53 @@ const effectiveGovernance = {
   admin_archive: null
 }
 
-const mountPanel = async ({ instanceValue, governanceValue }) => {
-  const calls = { scopeOptionArgs: [], updates: [], refresh: 0, governance: 0 }
+const administrativeScopeOptions = {
+  units: [],
+  requestable_units: [],
+  all_workspace_allowed: false,
+  is_administrative: true
+}
+
+const administrativeAdminScopeOptions = {
+  units: [{ org_unit_id: 'unit-1', name: '基因组学组', member_count: 3 }],
+  requestable_units: [],
+  all_workspace_allowed: true,
+  is_administrative: true
+}
+
+/** 队列按调用顺序吐出，最后一个值重复使用；Error 表示这次调用失败。 */
+const nextFrom = (queue) => (queue.length > 1 ? queue.shift() : queue[0])
+
+const mountPanel = async ({
+  instanceValue,
+  governanceValue,
+  scopeOptionsValue = scopeOptions,
+  canManage = true
+}) => {
+  const calls = {
+    scopeOptionArgs: [],
+    updates: [],
+    refresh: 0,
+    governance: 0
+  }
+  const scopeQueue = Array.isArray(scopeOptionsValue) ? [...scopeOptionsValue] : [scopeOptionsValue]
+  const governanceQueue = Array.isArray(governanceValue) ? [...governanceValue] : [governanceValue]
   botApi.getDefinition = async () => definition
   botApi.listScopeOptions = async (...args) => {
     calls.scopeOptionArgs.push(args)
-    return scopeOptions
+    const next = nextFrom(scopeQueue)
+    if (next instanceof Error) throw next
+    return next
   }
   botApi.getGovernance = async () => {
     calls.governance += 1
-    return governanceValue
+    const next = nextFrom(governanceQueue)
+    if (next instanceof Error) throw next
+    return next
   }
   botApi.refreshScope = async () => {
     calls.refresh += 1
-    return governanceValue
+    return nextFrom(governanceQueue)
   }
   botApi.updateInstance = async (instanceId, payload) => {
     calls.updates.push({ instanceId, payload })
@@ -252,7 +287,7 @@ const mountPanel = async ({ instanceValue, governanceValue }) => {
 
   const host = makeNode('root')
   const app = renderer.createApp(() =>
-    h(Panel, { instance: instanceValue, canManage: true, section: 'access' })
+    h(Panel, { instance: instanceValue, canManage, section: 'access' })
   )
   app.mount(host)
   await settle()
@@ -397,6 +432,39 @@ test('待审批实例按申请中的范围 hydrate 并展示，范围候选项�
   unmount()
 })
 
+test('待审批申请已被取代时提示重新提交范围，不再显示等待审批', async () => {
+  const superseded = {
+    ...pendingGovernance,
+    approval: { ...pendingGovernance.approval, status: 'SUPERSEDED' }
+  }
+  const { host, unmount } = await mountPanel({
+    instanceValue: instance(),
+    governanceValue: superseded
+  })
+  const text = textContent(host)
+  assert.match(text, /范围尚未生效，请重新提交范围申请/)
+  assert.match(text, /范围未生效（需重新提交申请）/)
+  assert.doesNotMatch(text, /范围待管理员审批/)
+  unmount()
+})
+
+test('申请已被取代时只改审批方式保存，提示范围尚未生效而不是仍在审批', async () => {
+  const superseded = {
+    ...pendingGovernance,
+    approval: { ...pendingGovernance.approval, status: 'SUPERSEDED' }
+  }
+  const { host, unmount } = await mountPanel({
+    instanceValue: instance(),
+    governanceValue: superseded
+  })
+  await selectApprovalMode(host, 'always_trust')
+  await submitSave(host)
+  const text = textContent(host)
+  assert.match(text, /可见范围尚未生效，请重新提交范围申请/)
+  assert.doesNotMatch(text, /仍在审批中/)
+  unmount()
+})
+
 test('待审批实例只改审批方式也能保存，payload 不带范围且提示不声称已生效', async () => {
   const { host, calls, unmount } = await mountPanel({
     instanceValue: instance(),
@@ -485,5 +553,76 @@ test('提交范围后读不到治理事实时不声称新配置已生效', async
   const text = textContent(host)
   assert.match(text, /是否需要审批暂时无法确认/)
   assert.doesNotMatch(text, /后续运行会使用新配置/)
+  unmount()
+})
+
+test('行政人员读不到小组时给出审批提示，不把空列表说成小组为空', async () => {
+  const { host, unmount } = await mountPanel({
+    instanceValue: instance(),
+    governanceValue: effectiveGovernance,
+    scopeOptionsValue: administrativeScopeOptions
+  })
+  const text = textContent(host)
+  assert.match(text, /你是行政人员（未加入任何科研小组），只能申请覆盖整个工作区，需主 PI 或管理员审批/)
+  assert.doesNotMatch(text, /小组为空/)
+  unmount()
+})
+
+test('只所属小组读不到人数时不显示成 0 人', async () => {
+  const { host, unmount } = await mountPanel({
+    instanceValue: instance(),
+    governanceValue: effectiveGovernance,
+    scopeOptionsValue: {
+      ...scopeOptions,
+      requestable_units: [{ org_unit_id: 'unit-2', name: '蛋白组学组', member_count: null }]
+    }
+  })
+  const text = textContent(host)
+  assert.match(text, /蛋白组学组/)
+  assert.doesNotMatch(text, /（0 人）/)
+  assert.doesNotMatch(text, /0 人/)
+  unmount()
+})
+
+test('行政人员持有平台权限时提示不声称需要审批', async () => {
+  const { host, unmount } = await mountPanel({
+    instanceValue: instance(),
+    governanceValue: effectiveGovernance,
+    scopeOptionsValue: administrativeAdminScopeOptions
+  })
+  const text = textContent(host)
+  assert.match(text, /作为主 PI \/ 管理员可直接启用任意小组或全员可见/)
+  assert.doesNotMatch(text, /需主 PI 或管理员审批/)
+  assert.doesNotMatch(text, /小组为空/)
+  unmount()
+})
+
+test('范围候选项读取失败时不显示小组为空，重试成功后恢复候选项', async () => {
+  const { host, calls, unmount } = await mountPanel({
+    instanceValue: instance(),
+    governanceValue: effectiveGovernance,
+    scopeOptionsValue: [backendError(503, 'plane_unavailable', 'Plane 服务不可达'), scopeOptions]
+  })
+  const failed = textContent(host)
+  assert.match(failed, /Plane 服务不可达/)
+  assert.doesNotMatch(failed, /小组为空/)
+  buttonWith(host, '重试').props.onClick()
+  await settle()
+  assert.equal(calls.scopeOptionArgs.length, 2)
+  const recovered = textContent(host)
+  assert.doesNotMatch(recovered, /Plane 服务不可达/)
+  assert.match(recovered, /基因组学组/)
+  unmount()
+})
+
+test('保存后审批方式改动且有进行中运行时提示当前运行仍按启动时的审批模式', async () => {
+  const { host, calls, unmount } = await mountPanel({
+    instanceValue: instance({ counts: { in_progress: 2 } }),
+    governanceValue: effectiveGovernance
+  })
+  await selectApprovalMode(host, 'always_trust')
+  await submitSave(host)
+  assert.equal(calls.updates.length, 1)
+  assert.match(textContent(host), /当前运行仍按启动时的审批模式/)
   unmount()
 })

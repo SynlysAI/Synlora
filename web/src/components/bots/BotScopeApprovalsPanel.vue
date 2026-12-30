@@ -58,6 +58,14 @@
             >
               驳回
             </button>
+            <button
+              type="button"
+              class="btn"
+              :disabled="Boolean(busyId)"
+              @click="emit('govern', approval.instance_id)"
+            >
+              治理
+            </button>
           </div>
           <p v-if="actionErrors[approval.approval_id]" class="inline-error" role="alert">
             {{ actionErrors[approval.approval_id] }}
@@ -77,7 +85,7 @@ import { formatDateTime } from '@/utils/time'
 const props = defineProps({
   open: { type: Boolean, default: false }
 })
-const emit = defineEmits(['close', 'decided'])
+const emit = defineEmits(['close', 'decided', 'govern'])
 
 const approvals = ref([])
 const loading = ref(false)

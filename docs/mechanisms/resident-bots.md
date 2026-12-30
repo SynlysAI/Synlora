@@ -86,8 +86,11 @@ Plane 导出的每项旧计划带稳定 `plan_id`、`legacy-plan-<plan_id>` 幂�
 ### 可见范围、审批与代归档
 
 - **范围快照**：创建、变更与批准时按 Plane 组织成员解析并写入 `team_member_uids`，读取与派发只用本地快照。`POST /api/bots/{instance_id}/scope/refresh` 显式刷新；快照超过 7 天在派发前按 owner 身份实时复核，失败以 `bot_scope_unverified` 拒绝派发。全员范围的快照是该 Plane 工作区已关联的 Synlora 账号，同一 Plane 账号关联多个 Synlora 账号时显式失败。存量部门与成员名单实例仍按旧语义可见，但不能再创建或扩大。
-- **创建与审批**：普通成员只能直接生效自己担任 `OWNER`、`PI` 或 `UNIT_ADMIN` 的小组；超出范围与全员可见先落成 team 实例并标记 `scope_pending`，可见性收敛为 owner，同时写一条 `bot_scope_approval_requests`。待审批实例使用独立 `scope_key`，不阻塞同范围可直接生效的创建；同一实例只保留一份待裁决申请，范围变更时旧申请置为 `SUPERSEDED`。`GET /api/bots/scope-approvals` 只对主 PI、Plane 研究管理员与超级管理员开放，不带 `workspace_id` 时按账号已关联的 Plane 工作区逐个判定权限；`POST /api/bots/{instance_id}/scope-approval/decide` 批准时重新解析成员并写审计，解析结果仍是待审批或实例已不是团队可见性时拒绝。
-- **代归档**：`POST /api/bots/{instance_id}/admin-archive` 只接受个人与团队实例，必填原因并回显 `owner_uid`，归档与 `operation_logs` 审计在同一事务提交；已归档实例上的新请求以 `bot_instance_archived` 拒绝，同 `request_id` 重放保持幂等；不提供代为重新启用。owner 从 `GET /api/bots/{instance_id}/governance` 读到归档人与原因。
+- **创建与审批**：普通成员只能直接生效自己担任 `OWNER`、`PI` 或 `UNIT_ADMIN` 的小组；超出范围与全员可见先落成 team 实例并标记 `scope_pending`，可见性收敛为 owner，同时写一条 `bot_scope_approval_requests`。待审批实例使用独立 `scope_key`，不阻塞同范围可直接生效的创建；同一实例只保留一份待裁决申请，范围变更时旧申请置为 `SUPERSEDED`。`GET /api/bots/scope-approvals` 只对主 PI、Plane 研究管理员与超级管理员开放，不带 `workspace_id` 时按账号已关联的 Plane 工作区逐个判定权限；`POST /api/bots/{instance_id}/scope-approval/decide` 批准时重新解析成员并写审计，解析结果仍是待审批或实例已不是团队可见性时拒绝。同一待审批范围再次创建会返回既有实例，若此前申请已被驳回或取代则补建一条新申请，不会让实例永久卡在待审批。
+- **行政人员与非科研节点**：Plane 的 `is_research_member` 只按真实组织成员关系判定，没有科研组织关系的账号即行政人员；非管理员的行政人员请求小组范围以 `bot_scope_invalid` 拒绝，只能申请全员可见并走审批；主 PI 与管理员按平台权限豁免。引用 `unit_type` 不是 `TEAM` 的节点在申请阶段就拒绝，不会落成待审批申请。`GET /api/bots/scope-options` 用 `is_administrative` 回显该判定。批准时的作用域冲突检查包含已归档实例：`uq_bot_instances_scope` 是完整唯一约束，归档行仍占用作用域键，漏掉会把唯一约束冲突变成 500。
+- **代归档**：`POST /api/bots/{instance_id}/admin-archive` 只接受个人与团队实例，必填原因（上限 500 字）并回显 `owner_uid`，归档、`operation_logs` 审计与该实例待裁决申请的取代在同一事务提交；响应只回传治理事实。已归档实例上的新请求以 `bot_instance_archived` 拒绝，也不能再刷新范围；同 `request_id` 重放保持幂等，同键换原因显式冲突；不提供代为重新启用，只有启用者本人可以重新启用原实例。`GET /api/bots/{instance_id}/governance` 只在代归档审计不早于当前归档时间时回显归档人与原因。平台权限持有者从 Bot 列表页的「实例治理」按显式实例 ID 读取治理事实并代归档或刷新范围；平台管理员不获得查看他人个人、团队实例的权限，因此设置页不提供代归档入口。
+- **已批准范围的刷新**：全员可见范围由 owner 自行刷新与过期复核，只重算工作区已关联账号；小组范围需要调用者能管理该小组或具备平台权限，否则由平台权限持有者在「实例治理」里刷新，超期未刷新时派发按 `bot_scope_unverified` 拒绝。
+- **候选与读取失败**：`GET /api/bots/scope-options` 只返回可管理小组与只所属小组的名称、板块与人数；只所属小组不在响应里带成员名单，读不到人数时 `member_count` 为 `null`，前端不显示人数。候选项读取失败时保留错误与重试入口，不把故障显示成「小组为空」。
 - **通知同意**：Plane 侧按实例记录本人接收同意，站内、邮件与 webhook 三个渠道投递前统一过滤，同意开关在 Bot 业务页头；owner 启用时自动同意，其余成员默认未同意。该改动随 Plane 仓库发布，未部署到 92 与 93。
 
 ## 工作区绑定与生命周期命令
