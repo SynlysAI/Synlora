@@ -11,7 +11,7 @@ import os
 from pathlib import Path
 
 import pytest
-from jsonschema import Draft202012Validator
+from jsonschema import Draft202012Validator, ValidationError
 from yuxi.agents.bot_manifest import parse_bot_declaration, publish_declaration
 from yuxi.services import bot_service
 from yuxi.storage.postgres.models_business import BotAutomation, BotInstance, BotItem
@@ -404,3 +404,30 @@ def test_legacy_plan_import_request_and_result_match_contract():
             "restored": False,
         },
     )
+
+
+def test_result_envelope_allows_findings_with_optional_report():
+    """findings 可以伴随可选 report 正文；data 仍与其它分支互斥，未知字段仍被拒绝。"""
+    envelope = {
+        "schema": "plane-agent-result.v1",
+        "task": "research.topic_patrol",
+        "run_id": "bot:22222222-2222-4222-8222-222222222222",
+        "summary": "巡检 3 条链，发现 1 项材料即将逾期。",
+        "findings": [
+            {
+                "title": "中期报告材料即将逾期",
+                "evidence_refs": ["stage:2f3a9c7e"],
+                "confidence": 0.82,
+                "category": "overdue_submission",
+            }
+        ],
+        "report": {"markdown": "## 巡检结论\n\n| 链 | 状态 |\n| --- | --- |\n| 链 A | 正常 |"},
+    }
+    _validate("plane-agent-result.v1", envelope)
+
+    with pytest.raises(ValidationError):
+        _validate("plane-agent-result.v1", {**envelope, "data": {"k": 1}})
+    with pytest.raises(ValidationError):
+        _validate("plane-agent-result.v1", {**envelope, "reply": "x"})
+    with pytest.raises(ValidationError):
+        _validate("plane-agent-result.v1", {**envelope, "report": {"markdown": "x", "html": "y"}})

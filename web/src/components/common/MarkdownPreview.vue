@@ -16,6 +16,12 @@ import { useThemeStore } from '@/stores/theme'
 import { useUserStore } from '@/stores/user'
 import { renderMarkdown } from '@/utils/markdown_preview'
 import { HTML_PREVIEW_MAX_HEIGHT, HTML_PREVIEW_MIN_HEIGHT } from '@/utils/htmlPreviewRenderer'
+import {
+  BOT_PREVIEW_OMITTED_TEXT,
+  botImageFallbackText,
+  botLinkFallbackText,
+  isSameOriginUrl
+} from '@/utils/botMarkdown'
 import 'katex/dist/katex.min.css'
 const props = defineProps({
   content: {
@@ -29,6 +35,10 @@ const props = defineProps({
   codeCopy: {
     type: Boolean,
     default: false
+  },
+  policy: {
+    type: String,
+    default: 'chat'
   }
 })
 
@@ -320,6 +330,41 @@ const revokeKbImageBlobUrls = () => {
   kbImageBlobUrls.clear()
 }
 
+/**
+ * Bot 正文策略：模型输出只当数据，非同源图片与链接降级为文本，可执行预览一律省略。
+ */
+const applyBotPolicy = () => {
+  const root = previewRef.value
+  if (!root || props.policy !== 'bot') return
+
+  root.querySelectorAll('img').forEach((img) => {
+    const src = img.getAttribute('src') || ''
+    if (isSameOriginUrl(src)) return
+    const text = document.createElement('span')
+    text.className = 'markdown-blocked-image'
+    text.textContent = botImageFallbackText(src)
+    img.replaceWith(text)
+  })
+
+  root.querySelectorAll('a').forEach((anchor) => {
+    const href = anchor.getAttribute('href') || ''
+    if (isSameOriginUrl(href)) return
+    const text = document.createElement('span')
+    text.className = 'markdown-blocked-link'
+    text.textContent = `${anchor.textContent || ''}${botLinkFallbackText(href)}`
+    anchor.replaceWith(text)
+  })
+
+  root
+    .querySelectorAll('.html-preview-render, .svg-inline-render, iframe, object, embed, svg')
+    .forEach((node) => {
+      const text = document.createElement('span')
+      text.className = 'markdown-blocked-preview'
+      text.textContent = BOT_PREVIEW_OMITTED_TEXT
+      node.replaceWith(text)
+    })
+}
+
 const enhanceKbImages = () => {
   const root = previewRef.value
   if (!root) return
@@ -355,6 +400,7 @@ onMounted(async () => {
 
   replaceHtmlPreservingPreviews(pendingMarkdownHtml)
   await nextTick()
+  applyBotPolicy()
   enhanceHtmlPreviews()
   enhanceKbImages()
   if (props.codeCopy) enhanceCodeBlocks()
@@ -391,6 +437,7 @@ watch(
 
       await nextTick()
       if (expired) return
+      applyBotPolicy()
       enhanceHtmlPreviews()
       enhanceKbImages()
       if (codeCopy) enhanceCodeBlocks()
@@ -584,6 +631,14 @@ const showCopiedFeedback = (btn) => {
 
   strong {
     font-weight: 500;
+  }
+
+  .markdown-blocked-image,
+  .markdown-blocked-link,
+  .markdown-blocked-preview {
+    color: var(--gray-600);
+    font-size: 12px;
+    word-break: break-all;
   }
 
   p:last-child {

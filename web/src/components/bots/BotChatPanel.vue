@@ -41,22 +41,89 @@
             <div class="assistant-copy">
               <div class="assistant-meta">
                 <span>{{ botName }}</span>
-                <span class="reply-status" :class="`reply-status--${botChatMessage(item).tone}`">
-                  {{ botChatMessage(item).label }}
+                <span class="reply-status" :class="`reply-status--${replyOf(item).tone}`">
+                  {{ replyOf(item).label }}
                 </span>
               </div>
 
               <div v-if="botChatShouldPoll([item])" class="working-line" role="status">
                 <span class="working-dots" aria-hidden="true"> <i></i><i></i><i></i> </span>
-                正在处理，过程记录可在右侧查看
+                正在处理，过程可在下方展开
               </div>
 
               <template v-else>
-                <p class="assistant-message">{{ botChatMessage(item).text }}</p>
-                <details v-if="botChatMessage(item).detail" class="reply-detail">
-                  <summary>展开完整回复</summary>
-                  <div class="detail-body">{{ botChatMessage(item).detail }}</div>
-                </details>
+                <p v-if="replyOf(item).text" class="assistant-message">{{ replyOf(item).text }}</p>
+                <p v-if="replyOf(item).conclusion" class="assistant-conclusion">
+                  {{ replyOf(item).conclusion }}
+                </p>
+
+                <div
+                  v-if="replyOf(item).body"
+                  class="reply-body"
+                  :class="{ 'is-collapsed': isBodyCollapsed(item.item_id) }"
+                >
+                  <MarkdownPreview
+                    :content="bodyOf(item).text"
+                    policy="bot"
+                    code-copy
+                    class="message-md"
+                  />
+                  <div
+                    v-if="isBodyCollapsed(item.item_id)"
+                    class="reply-fade"
+                    aria-hidden="true"
+                  ></div>
+                </div>
+                <p v-if="bodyOf(item).truncated" class="reply-truncated">
+                  内容较长，完整正文见事项与过程。
+                </p>
+
+                <ul v-if="replyOf(item).findings.length" class="finding-list">
+                  <li
+                    v-for="finding in replyOf(item).findings"
+                    :key="finding.key"
+                    class="finding-card"
+                  >
+                    <div class="finding-head">
+                      <strong>{{ finding.title }}</strong>
+                      <span v-if="finding.categoryLabel" class="finding-category">
+                        {{ finding.categoryLabel }}
+                      </span>
+                    </div>
+                    <p v-if="finding.description" class="finding-description">
+                      {{ finding.description }}
+                    </p>
+                    <ul v-if="finding.evidence.total" class="evidence-list">
+                      <li
+                        v-for="entry in finding.evidence.items"
+                        :key="entry.key"
+                        class="evidence-chip"
+                        :title="entry.ref"
+                      >
+                        <span>{{ entry.label }}</span>
+                        <span v-if="entry.shortId" class="evidence-id">{{ entry.shortId }}</span>
+                      </li>
+                    </ul>
+                  </li>
+                </ul>
+                <section
+                  v-else-if="replyOf(item).evidence?.total"
+                  class="evidence"
+                  aria-label="依据"
+                >
+                  <p class="evidence-title">依据 · {{ replyOf(item).evidence.total }}</p>
+                  <ul class="evidence-list">
+                    <li
+                      v-for="entry in replyOf(item).evidence.items"
+                      :key="entry.key"
+                      class="evidence-chip"
+                      :title="entry.ref"
+                    >
+                      <span>{{ entry.label }}</span>
+                      <span v-if="entry.shortId" class="evidence-id">{{ entry.shortId }}</span>
+                    </li>
+                  </ul>
+                </section>
               </template>
 
               <BotDecisionCard
@@ -66,7 +133,49 @@
                 @answer="submitAnswer(item, $event)"
               />
 
+              <div v-if="processState[item.item_id]?.open" class="reply-process">
+                <p v-if="processState[item.item_id].loading" class="process-note">正在读取过程…</p>
+                <p
+                  v-else-if="processState[item.item_id].error"
+                  class="process-note process-note--error"
+                >
+                  {{ processState[item.item_id].error }}
+                  <button type="button" class="text-btn" @click="loadProcess(item)">重试</button>
+                </p>
+                <BotTimeline
+                  v-else
+                  :item="item"
+                  :events="processState[item.item_id].events"
+                  :show-evidence="false"
+                  :show-technical="false"
+                />
+              </div>
+
               <div class="turn-actions">
+                <button
+                  v-if="isBodyCollapsible(item.item_id)"
+                  type="button"
+                  class="text-btn"
+                  @click="toggleBody(item.item_id)"
+                >
+                  {{ isBodyCollapsed(item.item_id) ? '展开完整回复' : '收起' }}
+                </button>
+                <button
+                  v-if="item.run?.run_id"
+                  type="button"
+                  class="text-btn"
+                  @click="toggleProcess(item)"
+                >
+                  {{ processState[item.item_id]?.open ? '收起过程' : '查看过程' }}
+                </button>
+                <button
+                  v-if="replyOf(item).text || replyOf(item).body"
+                  type="button"
+                  class="text-btn"
+                  @click="copyReply(item)"
+                >
+                  {{ copiedId === item.item_id ? '已复制' : '复制' }}
+                </button>
                 <button
                   v-if="item.run?.run_id"
                   type="button"
@@ -155,13 +264,16 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { ArrowUp, ChevronDown, Loader2 } from '@lucide/vue'
 import BotAvatar from '@/components/BotAvatar.vue'
 import BotDecisionCard from '@/components/bots/BotDecisionCard.vue'
+import BotTimeline from '@/components/bots/BotTimeline.vue'
+import MarkdownPreview from '@/components/common/MarkdownPreview.vue'
 import { botApi } from '@/apis/bot_api'
 import { useVisiblePolling } from '@/composables/useVisiblePolling'
 import { botChatComposerState, botChatMessage, botChatShouldPoll } from '@/utils/botChat'
+import { prepareBotMarkdown } from '@/utils/botMarkdown'
 import { botDispatchReceipt, botEntryHints, botIsArchived, botStatusDetail } from '@/utils/botPresentation'
 
 const props = defineProps({
@@ -200,6 +312,35 @@ const sendDisabled = computed(
 )
 const statusNote = computed(() => `${botStatusDetail(props.instance)}。`)
 
+// 正文超过这个长度才默认折叠，避免短回复被无意义的展开按钮打断阅读。
+const BODY_COLLAPSE_LENGTH = 600
+
+const expandedBodies = reactive({})
+const processState = reactive({})
+const copiedId = ref('')
+let copyTimer = null
+
+const replies = computed(() =>
+  Object.fromEntries(items.value.map((item) => [item.item_id, botChatMessage(item)]))
+)
+const preparedBodies = computed(() =>
+  Object.fromEntries(
+    items.value
+      .filter((item) => replies.value[item.item_id]?.body)
+      .map((item) => [item.item_id, prepareBotMarkdown(replies.value[item.item_id].body)])
+  )
+)
+
+const replyOf = (item) => replies.value[item.item_id] || botChatMessage(item)
+const bodyOf = (item) => preparedBodies.value[item.item_id] || { text: '', truncated: false }
+const isBodyCollapsible = (itemId) =>
+  (preparedBodies.value[itemId]?.text.length || 0) > BODY_COLLAPSE_LENGTH
+const isBodyCollapsed = (itemId) => isBodyCollapsible(itemId) && !expandedBodies[itemId]
+
+const toggleBody = (itemId) => {
+  expandedBodies[itemId] = !expandedBodies[itemId]
+}
+
 const formatTime = (value) => {
   if (!value) return ''
   const date = new Date(value)
@@ -223,6 +364,88 @@ const scrollToBottom = async ({ smooth = false } = {}) => {
     top: element.scrollHeight,
     behavior: smooth && !reducedMotion ? 'smooth' : 'auto'
   })
+}
+
+const lastEventSeq = (events) =>
+  events.reduce((max, event) => Math.max(max, Number(event?.seq) || 0), 0)
+
+const mergeEvents = (existing, incoming) => {
+  const bySeq = new Map(existing.map((event) => [String(event.seq), event]))
+  incoming.forEach((event) => bySeq.set(String(event.seq), event))
+  return [...bySeq.values()].sort((left, right) => Number(left.seq) - Number(right.seq))
+}
+
+/** 读取某一轮的事项事件；增量刷新只取已读到的最后序号之后的事件。 */
+const loadProcess = async (item, { incremental = false } = {}) => {
+  const state = processState[item.item_id]
+  if (!state) return
+  const afterSeq = incremental ? lastEventSeq(state.events) : 0
+  state.loading = !incremental
+  state.error = ''
+  try {
+    const response = await botApi.itemEvents(item.item_id, {
+      after_seq: afterSeq || undefined,
+      tail: !incremental
+    })
+    const events = Array.isArray(response?.events) ? response.events : []
+    state.events = incremental ? mergeEvents(state.events, events) : events
+  } catch (failure) {
+    state.error =
+      failure?.response?.data?.detail?.message || failure?.message || '过程暂时不可用。'
+  } finally {
+    state.loading = false
+  }
+}
+
+const toggleProcess = async (item) => {
+  const state = processState[item.item_id]
+  if (state?.open) {
+    state.open = false
+    state.auto = false
+    return
+  }
+  processState[item.item_id] = { open: true, auto: false, loading: true, error: '', events: [] }
+  await loadProcess(item)
+}
+
+/**
+ * 让过程面板跟随运行事实：进行中的轮次默认展开并增量刷新，收敛后自动收起；
+ * 用户手动展开的轮次保持不变。
+ */
+const syncProcessPanels = () => {
+  items.value.forEach((item) => {
+    const state = processState[item.item_id]
+    const active = botChatShouldPoll([item]) && Boolean(item.run?.run_id)
+    if (active) {
+      if (!state) {
+        processState[item.item_id] = { open: true, auto: true, loading: true, error: '', events: [] }
+        void loadProcess(item)
+      } else if (state.open) {
+        void loadProcess(item, { incremental: true })
+      }
+      return
+    }
+    if (state?.auto) {
+      state.open = false
+      state.auto = false
+    }
+  })
+}
+
+const copyReply = async (item) => {
+  const reply = replyOf(item)
+  const content = reply.body || reply.text
+  if (!content) return
+  try {
+    await navigator.clipboard.writeText(content)
+    copiedId.value = item.item_id
+    if (copyTimer) clearTimeout(copyTimer)
+    copyTimer = setTimeout(() => {
+      copiedId.value = ''
+    }, 1500)
+  } catch {
+    actionError.value = '复制失败，请手动选择正文复制。'
+  }
 }
 
 const stopPolling = () => {
@@ -274,7 +497,10 @@ const pollActiveItems = async () => {
         // 单次轮询失败不打断对话；下一次仍按运行事实继续读取。
       }
     }
-    if (changed) emit('changed')
+    if (changed) {
+      emit('changed')
+      syncProcessPanels()
+    }
     if (changed && !botChatShouldPoll(items.value)) {
       const last = items.value[items.value.length - 1]
       statusAnnouncement.value = last?.status === 'NEEDS_YOU' ? 'Bot 需要你处理。' : 'Bot 已回复。'
@@ -306,6 +532,7 @@ const loadChat = async ({ quiet = false } = {}) => {
     } else {
       await scrollToBottom()
     }
+    syncProcessPanels()
     schedulePolling()
   } catch (failure) {
     if (version !== requestVersion) return
@@ -370,6 +597,7 @@ const send = async () => {
       doneMeans.value.trim()
     )
     items.value = [...items.value, item]
+    syncProcessPanels()
     const receipt = botDispatchReceipt(item, botName.value)
     dispatchNotice.value = receipt
     statusAnnouncement.value = receipt.message
@@ -399,6 +627,7 @@ const submitAnswer = async (item, payload) => {
   try {
     const updated = await botApi.answer(item.item_id, payload)
     replaceItem(updated)
+    syncProcessPanels()
     emit('changed')
     statusAnnouncement.value = '回答已提交，Bot 正在继续处理。'
     schedulePolling()
@@ -429,6 +658,7 @@ onMounted(() => loadChat())
 onUnmounted(() => {
   disposed = true
   stopPolling()
+  if (copyTimer) clearTimeout(copyTimer)
 })
 
 defineExpose({
@@ -639,25 +869,154 @@ defineExpose({
   overflow-wrap: anywhere;
 }
 
-.reply-detail {
-  margin-top: 8px;
+.assistant-conclusion {
+  margin: 0 0 6px;
+  color: var(--color-text);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.6;
+}
+
+.reply-body {
+  position: relative;
+  color: var(--color-text);
+  font-size: 14px;
+  line-height: 1.7;
+
+  &.is-collapsed {
+    max-height: 420px;
+    overflow: hidden;
+  }
+
+  :deep(.yk-markdown-preview) {
+    font-size: 14px;
+    line-height: 1.7;
+  }
+
+  :deep(table) {
+    display: block;
+    max-width: 100%;
+    overflow-x: auto;
+  }
+
+  :deep(img) {
+    max-width: 100%;
+    height: auto;
+  }
+}
+
+.reply-fade {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 72px;
+  background: linear-gradient(180deg, transparent, var(--gray-0));
+  pointer-events: none;
+}
+
+.reply-truncated {
+  margin: 6px 0 0;
+  color: var(--color-text-tertiary);
+  font-size: 11px;
+}
+
+.finding-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.finding-card {
+  padding: 9px 11px;
+  border: 1px solid var(--gray-150);
+  border-radius: 8px;
+  background: var(--gray-0);
+}
+
+.finding-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.finding-head strong {
+  color: var(--color-text);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.finding-category {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--gray-100);
+  color: var(--color-text-secondary);
+  font-size: 10px;
+  line-height: 16px;
+}
+
+.finding-description {
+  margin: 4px 0 0;
   color: var(--color-text-secondary);
   font-size: 12px;
+  line-height: 1.6;
 }
 
-.reply-detail summary {
-  width: fit-content;
-  color: var(--main-color);
-  cursor: pointer;
+.evidence {
+  margin-top: 10px;
 }
 
-.detail-body {
-  margin-top: 8px;
-  padding: 10px 0 0 12px;
-  border-left: 2px solid var(--gray-150);
-  line-height: 1.7;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
+.evidence-title {
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: 11px;
+}
+
+.evidence-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.evidence-chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  max-width: 100%;
+  padding: 2px 6px;
+  border: 1px solid var(--gray-150);
+  border-radius: 5px;
+  background: var(--gray-50);
+  color: var(--color-text-secondary);
+  font-size: 10px;
+}
+
+.evidence-id {
+  color: var(--color-text-tertiary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.reply-process {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--gray-150);
+}
+
+.process-note {
+  margin: 0;
+  color: var(--color-text-tertiary);
+  font-size: 11px;
+}
+
+.process-note--error {
+  color: var(--color-error-700);
 }
 
 .working-line {
