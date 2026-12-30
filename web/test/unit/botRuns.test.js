@@ -5,6 +5,9 @@ import {
   botAutomationBoundary,
   botAutomationBoundaryNote,
   botAutomationNeedsPlane,
+  botRunErrorView,
+  botRunFacts,
+  botRunItemView,
   botRunResultView,
   botUsesPlane,
   canRerunBotRun,
@@ -127,4 +130,59 @@ test('只有声明 Plane 角色或工具档位的 Bot 才需要接入工作区',
     botUsesPlane({ bot: { capabilities: { roles: ['research.topic_patrol'], requires_tools: ['research.read'] } } }),
     true
   )
+})
+
+test('运行详情用事项时间线所需的最小视图，未知运行状态不臆测', () => {
+  assert.equal(botRunItemView(null), null)
+  const view = botRunItemView({
+    run_id: 'run-1',
+    thread_id: 'thread-1',
+    item_id: 'item-1',
+    status: 'running',
+    result: { summary: '已完成巡检' }
+  })
+  assert.equal(view.item_id, 'item-1')
+  assert.equal(view.status, 'IN_PROGRESS')
+  assert.deepEqual(view.run, { run_id: 'run-1' })
+  assert.deepEqual(view.result, { summary: '已完成巡检' })
+  assert.equal(botRunItemView({ status: 'pending' }).status, 'PLANNED')
+  assert.equal(botRunItemView({ status: 'interrupted' }).status, 'NEEDS_YOU')
+  assert.equal(botRunItemView({ status: 'completed' }).status, 'CLOSED')
+  assert.equal(botRunItemView({ status: 'failed' }).status, 'CLOSED')
+  assert.equal(botRunItemView({ status: 'cancelled' }).status, 'CLOSED')
+  assert.equal(botRunItemView({ status: 'unknown' }).status, '')
+  assert.equal(
+    botRunItemView({ status: 'failed', error: { code: 'run_failed' } }).error_code,
+    'run_failed'
+  )
+})
+
+test('运行失败先给后端说明，再给稳定错误码', () => {
+  assert.equal(botRunErrorView(null), null)
+  assert.equal(botRunErrorView({ status: 'completed' }), null)
+  assert.equal(botRunErrorView({ error: 'boom' }), null)
+  assert.deepEqual(botRunErrorView({ error: { code: 'run_failed', message: '模型调用失败' } }), {
+    message: '模型调用失败',
+    code: 'run_failed'
+  })
+  assert.deepEqual(botRunErrorView({ error: { code: 'run_failed', message: '  ' } }), {
+    message: '本次运行没有完成',
+    code: 'run_failed'
+  })
+  assert.deepEqual(botRunErrorView({ error: {} }), { message: '本次运行没有完成', code: '' })
+})
+
+test('运行标识只保留有值的原始运行事实', () => {
+  assert.deepEqual(botRunFacts(null), [])
+  assert.deepEqual(botRunFacts({}), [])
+  assert.deepEqual(
+    botRunFacts({ run_id: 'run-1', thread_id: 'thread-1', status: 'failed', item_id: 'item-1' }),
+    [
+      { label: '运行 ID', value: 'run-1' },
+      { label: '线程 ID', value: 'thread-1' },
+      { label: '运行状态', value: 'failed' },
+      { label: '事项 ID', value: 'item-1' }
+    ]
+  )
+  assert.deepEqual(botRunFacts({ run_id: 'run-1' }), [{ label: '运行 ID', value: 'run-1' }])
 })

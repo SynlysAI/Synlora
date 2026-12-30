@@ -12,6 +12,7 @@ Owner：web/src/utils/botItemState.js
 - 决策卡的过期判定用 `Date.now()` 计算却没有响应式依赖，页面停留期间到期不会翻转；提交守卫若读缓存时钟，到期与定时器之间仍会放行，只能等后端返回 `bot_decision_expired`。
 - 决策卡的本地草稿与跳过状态只按 `item_id` 重置。同一事项换一轮决策（同一问题再次提问、续期或新运行）时上一轮答案残留，`answersReady` 可能直接为真，造成静默的错误提交。
 - 事项面板按固定五组状态过滤，后端新增状态时事项在界面上凭空消失；未知状态若原样展示还会外露内部枚举。
+- 运行页签直接渲染原始事件类型（`run.started`、`item.needs_you`）、`error.code · error.message` 与 `run_id` 前 8 位，与事项页的中文时间线对同一事件流给出两种语言，违反 `docs/develop-guides/design.md` §0「内部 ID、枚举只在复制、对接或排障时按需展示」。
 
 ## 决策
 
@@ -22,6 +23,7 @@ Owner：web/src/utils/botItemState.js
 - **决策状态**（`web/src/utils/botItemState.js`）：`isDecisionExpired`、`decisionExpiryDelay` 与 `decisionFingerprint` 拥有过期与轮次判定。`BotDecisionCard.vue` 用按 `expires_at` 精确安排的定时器驱动渲染用的 `now`，到期后自动翻转为「决策已过期」并隐藏表单；提交守卫用实时时钟判定，不依赖定时器是否已触发；`watch` 键改为决策指纹（事项、种类、运行、创建与过期时间、问题标识），换轮即清空草稿与跳过状态。
 - **事项分组**（`web/src/utils/botItemState.js`）：`groupBotItems` 在固定分组之外把未知状态归入「其他」，排在「已关闭」之前；`botItemStatusDisplay` 对未知状态返回「待确认状态」，不外露内部枚举（`start_failed` 仍优先显示「运行未能启动」）。`BotItemsPanel.vue` 与 `BotOverview.vue` 改用这两个函数。
 - **工具结果取值**（`web/src/components/ToolCallingResult/toolRegistry.js`）：导出 `hasToolCallResult`，与 `parseToolCallResult` 共用同一取值口径，避免「是否有内容」与「能否解析」漂移。
+- **运行详情**（`web/src/utils/botRuns.js`）：`botRunItemView` 把 `bot-run.v1` 映射成时间线所需的最小事项视图（未知运行状态留空，不臆测成某个事项状态），`botRunErrorView` 给出「后端说明 + 稳定错误码」，`botRunFacts` 列出原始运行标识。`BotRunsPanel.vue` 始终渲染 `BotTimeline`：无事件时由它显示空态并保留「技术详情」，事件读取失败时显示错误提示；另加「运行标识」折叠块列出 `run_id`、`thread_id`、真实运行状态与事项 ID。
 - **保持不变**：后端、跨端契约、`web/src/apis/bot_api.js`、创建与设置页均不改，不新增端点与依赖；`web/src/utils/botPresentation.js` 由另一会话在途修改，本轮只读导入其既有导出。
 
 ## 替代方案
@@ -38,11 +40,16 @@ Owner：web/src/utils/botItemState.js
 - 「其他」分组不折叠且排在「已关闭」之前；后端补状态语义时需要同步更新 `BOT_ITEM_GROUPS`，否则新状态会一直落在「其他」。
 - 工具结果无法解析时不再等待，用户看到显式失败并需要到 Bot 页面确认。
 - 决策指纹包含 `expires_at`，因此续期也会清空本地草稿，用户需要重新选择。
+- 运行详情不再逐条展示无法映射成用户语言的事件；这类事件仍完整保留在「技术详情」的脱敏事件列表里。
+- 失败主文案来自后端 `error.message`，可能是原始异常串；本轮没有做错误码到中文的映射，若要隐藏原文需先把原始 message 留在技术详情。
+- 回退到 `runEvents` 时，事件类型（`messages`、`end`、`interrupt` 等）大多无法映射成用户语言，时间线会显示「暂无可读进展。」；原始事件仍在「技术详情」。
+- 「技术详情」里的 `status` 是映射后的事项状态，真实运行状态以「运行标识」为准。
+- 工具档位标签仍分散在四处并缺 `administrative.read`，本轮未收敛：`web/src/utils/botPresentation.js` 由另一会话在途修改，本轮只读使用其既有导出。
 
 ## 验证
 
-- `web` 下 `node --test test/unit/botStartReceipt.test.js test/unit/botItemState.test.js test/unit/botDecisionCardGuard.test.js test/unit/toolRegistry.test.js`：17 项通过。
-- 全量前端单测 `pnpm run test:unit`（exit 0）：558 项通过；`pnpm run lint:check`（exit 0）与 `pnpm run build`（exit 0）通过。
+- `web` 下定向单测：`botStartReceipt`、`botItemState`、`botDecisionCardGuard`、`toolRegistry` 共 17 项通过；`botRuns` 8 项通过。
+- 全量前端单测 `pnpm run test:unit`（exit 0）：561 项通过；`pnpm run lint:check`（exit 0）与 `pnpm run build`（exit 0）通过。
 - 仓库根 `python3 scripts/verify_engineering_contracts.py`（exit 0）与 `python3 -m unittest scripts.test_verify_engineering_contracts`（64 项通过）通过。
 - 负向核对：把提交守卫改回缓存时钟，`botDecisionCardGuard` 的到期用例在「真实时间已过期时不得再提交」上失败；把 `watch` 键改回 `item_id`，换轮用例在「上一轮答案不得沿用」上失败。
 - 未验证：真实浏览器走查（浅/深色、屏幕阅读器播报、后台标签页节流）留待合入 `develop` 后在现有栈执行；未在多工作区账号与 92/93 环境验证。

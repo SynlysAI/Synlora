@@ -114,3 +114,69 @@ export const botRunResultView = (run, instance = null) => {
       : String(run.result || ''))
   return summary ? { label: '结果摘要', text: summary, tone: 'neutral' } : null
 }
+
+const RUN_TO_ITEM_STATUS = {
+  pending: 'PLANNED',
+  running: 'IN_PROGRESS',
+  interrupted: 'NEEDS_YOU',
+  completed: 'CLOSED',
+  failed: 'CLOSED',
+  cancelled: 'CLOSED'
+}
+
+/**
+ * 把运行事实映射成事项时间线所需的最小视图；未知运行状态不臆测成某个事项状态。
+ *
+ * Args:
+ *   run: `bot-run.v1` 运行对象。
+ *
+ * Returns:
+ *   时间线组件可读的事项形状；没有运行时返回 null。
+ */
+export const botRunItemView = (run) => {
+  if (!run) return null
+  return {
+    item_id: String(run.item_id || ''),
+    status: RUN_TO_ITEM_STATUS[String(run.status || '')] || '',
+    result: run.result ?? null,
+    error_code: run.error?.code || null,
+    run: { run_id: String(run.run_id || '') }
+  }
+}
+
+/**
+ * 运行失败的展示文案：后端说明在前，稳定错误码在后。
+ *
+ * Args:
+ *   run: `bot-run.v1` 运行对象。
+ *
+ * Returns:
+ *   `{ message, code }`；没有失败信息时返回 null。
+ */
+export const botRunErrorView = (run) => {
+  const error = run?.error
+  if (!error || typeof error !== 'object') return null
+  return {
+    message: String(error.message || '').trim() || '本次运行没有完成',
+    code: String(error.code || '').trim()
+  }
+}
+
+/**
+ * 运行标识：排障需要的原始运行事实，只保留有值的条目。
+ *
+ * Args:
+ *   run: `bot-run.v1` 运行对象。
+ *
+ * Returns:
+ *   `{ label, value }` 数组；没有运行时返回空数组。
+ */
+export const botRunFacts = (run) => {
+  if (!run) return []
+  return [
+    { label: '运行 ID', value: String(run.run_id || '') },
+    { label: '线程 ID', value: String(run.thread_id || '') },
+    { label: '运行状态', value: String(run.status || '') },
+    { label: '事项 ID', value: String(run.item_id || '') }
+  ].filter((fact) => fact.value)
+}
