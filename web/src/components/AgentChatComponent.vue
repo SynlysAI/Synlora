@@ -155,6 +155,34 @@
               </div>
             </template>
 
+            <section
+              v-if="pendingBotDecisions.length || unconfirmedBotItemIds.length"
+              class="bot-decision-panel"
+              aria-label="待处理的 Bot 决定"
+            >
+              <p v-if="blockingBotDecisions.length" class="bot-decision-notice" role="status">
+                {{ botDecisionBlockText(blockingBotDecisions.length) }}
+              </p>
+              <p v-if="unconfirmedBotItemIds.length" class="bot-decision-notice" role="status">
+                有 {{ unconfirmedBotItemIds.length }} 项 Bot 决定状态未确认，稍后自动重试。
+                <button type="button" class="bot-decision-retry" @click="refreshBotDecisions">
+                  重试
+                </button>
+              </p>
+              <div
+                v-for="item in pendingBotDecisions"
+                :key="item.item_id"
+                class="bot-decision-row"
+              >
+                <p v-if="item.title" class="bot-decision-title">{{ item.title }}</p>
+                <BotDecisionCard
+                  :item="item"
+                  :busy="answeringBotItemId === item.item_id"
+                  @answer="answerBotDecision(item, $event)"
+                />
+              </div>
+            </section>
+
             <!-- 生成中的加载状态 - 增强条件支持主聊天和resume流程 -->
             <div class="generating-status" v-if="isReplyLoading && conversations.length > 0">
               <div class="generating-indicator">
@@ -994,6 +1022,15 @@ import { useAgentRequestQueue } from '@/composables/useAgentRequestQueue'
 import { useAgentMentionConfig } from '@/composables/useAgentMentionConfig'
 import AgentArtifactsCard from '@/components/AgentArtifactsCard.vue'
 import AgentPanel from '@/components/AgentPanel.vue'
+import BotDecisionCard from '@/components/bots/BotDecisionCard.vue'
+import { botApi } from '@/apis/bot_api'
+import { useVisiblePolling } from '@/composables/useVisiblePolling'
+import {
+  botDecisionBlockText,
+  collectBotItemIds,
+  selectBlockingBotDecisions,
+  selectPendingBotDecisions
+} from '@/utils/botThreadDecisions'
 import { useMediaQuery } from '@vueuse/core'
 import { COMPACT_VIEWPORT, PHONE_VIEWPORT } from '@/composables/useResponsiveLayout'
 import AttachmentTmpUploadModal from '@/components/AttachmentTmpUploadModal.vue'
@@ -2611,6 +2648,113 @@ const hasQueuedRequests = computed(() => queuedRequestCount.value > 0)
 const isWaitingForUserAction = computed(() =>
   isThreadWaitingForUserAction(currentThreadState.value)
 )
+
+// ==================== 主对话内的 Bot 决策 ====================
+const threadBotItemIds = computed(() => collectBotItemIds(currentThreadMessages.value))
+const botDecisionItems = ref(new Map())
+const unconfirmedBotItemIds = ref([])
+const answeringBotItemId = ref('')
+let botDecisionRefreshVersion = 0
+let botDecisionWriteEpoch = 0
+const pendingBotDecisions = computed(() =>
+  selectPendingBotDecisions([...botDecisionItems.value.values()])
+)
+const blockingBotDecisions = computed(() =>
+  selectBlockingBotDecisions([...botDecisionItems.value.values()])
+)
+const hasPendingBotDecisions = computed(
+  () => blockingBotDecisions.value.length > 0 || unconfirmedBotItemIds.value.length > 0
+)
+provide('botDecisionItems', botDecisionItems)
+provide('botDecisionSession', () => currentChatId.value)
+
+const writeBotDecisionItem = (value, sessionId) => {
+  if (!value?.item_id) return
+  if (sessionId && sessionId !== currentChatId.value) return
+  botDecisionWriteEpoch += 1
+  const next = new Map(botDecisionItems.value)
+  next.set(String(value.item_id), value)
+  botDecisionItems.value = next
+}
+provide('writeBotDecisionItem', writeBotDecisionItem)
+
+const refreshBotDecisions = async () => {
+  const requestVersion = ++botDecisionRefreshVersion
+  const writeEpoch = botDecisionWriteEpoch
+  const threadId = currentChatId.value
+  const ids = threadBotItemIds.value.slice(-20)
+  if (!ids.length) {
+    if (botDecisionItems.value.size || unconfirmedBotItemIds.value.length) {
+      botDecisionItems.value = new Map()
+      unconfirmedBotItemIds.value = []
+    }
+    return
+  }
+  const results = await Promise.all(
+    ids.map(async (id) => {
+      try {
+        return { id, item: await botApi.getItem(id) }
+      } catch (reason) {
+        return { id, status: Number(reason?.response?.status || reason?.status || 0) }
+      }
+    })
+  )
+  if (
+    requestVersion !== botDecisionRefreshVersion ||
+    threadId !== currentChatId.value ||
+    writeEpoch !== botDecisionWriteEpoch
+  ) {
+    return
+  }
+  const previous = botDecisionItems.value
+  const next = new Map()
+  const unconfirmed = []
+  results.forEach((entry) => {
+    if (entry.item?.item_id) {
+      next.set(String(entry.item.item_id), entry.item)
+      return
+    }
+    if (entry.status === 404) return
+    const known = previous.get(entry.id)
+    if (known) next.set(entry.id, known)
+    else unconfirmed.push(entry.id)
+  })
+  botDecisionItems.value = next
+  unconfirmedBotItemIds.value = unconfirmed
+}
+
+const answerBotDecision = async (item, payload) => {
+  if (answeringBotItemId.value) return
+  const threadId = currentChatId.value
+  answeringBotItemId.value = item.item_id
+  try {
+    const updated = await botApi.answer(item.item_id, payload)
+    writeBotDecisionItem(updated, threadId)
+  } catch (reason) {
+    message.error(reason?.response?.data?.detail?.message || reason?.message || '回答未提交')
+  } finally {
+    if (threadId === currentChatId.value) answeringBotItemId.value = ''
+  }
+}
+
+watch(currentChatId, () => {
+  botDecisionRefreshVersion += 1
+  botDecisionWriteEpoch += 1
+  botDecisionItems.value = new Map()
+  unconfirmedBotItemIds.value = []
+  answeringBotItemId.value = ''
+})
+watch(threadBotItemIds, () => {
+  void refreshBotDecisions()
+})
+watch(isStreaming, (streaming) => {
+  if (!streaming) void refreshBotDecisions()
+})
+useVisiblePolling(refreshBotDecisions, {
+  intervalMs: 15000,
+  enabled: () => Boolean(currentChatId.value) && threadBotItemIds.value.length > 0
+})
+
 const queuePausedMessage = computed(() =>
   currentQueueSnapshot.value.paused_reason === 'cancelled'
     ? '当前任务已停止，后续队列已暂停。'
@@ -2745,6 +2889,7 @@ const isSendButtonDisabled = computed(() => {
     sendCooldownActive.value ||
     props.sendDisabled ||
     isWaitingForUserAction.value ||
+    (hasPendingBotDecisions.value && Boolean(String(userInput.value || '').trim())) ||
     (!userInput.value && !isProcessing.value) ||
     !currentAgent.value ||
     currentThreadArchived.value
@@ -3592,6 +3737,10 @@ const handleSendMessage = async ({ images = [], queuePolicy = 'enqueue' } = {}) 
     message.warning('旧智能体会话已归档，只读查看；请新建对话再发送')
     return
   }
+  if (hasPendingBotDecisions.value) {
+    message.warning('先处理 Bot 的决定，再发送新消息')
+    return
+  }
   if (
     (!text && !imageContents.length) ||
     !currentAgent.value ||
@@ -3826,6 +3975,10 @@ const handleSendOrStop = async (payload) => {
   const threadId = currentChatId.value
   const threadState = getThreadState(threadId)
   const hasNewInput = Boolean(String(userInput.value || '').trim() || payload?.images?.length)
+  if (hasPendingBotDecisions.value && hasNewInput) {
+    message.warning('先处理 Bot 的决定，再发送新消息')
+    return
+  }
   if (threadState?.activeRunId && threadState?.isStreaming && !hasNewInput) {
     try {
       await agentApi.cancelAgentRun(threadState.activeRunId)
@@ -5175,6 +5328,46 @@ watch(currentChatId, (threadId, oldThreadId) => {
     flex-shrink: 0;
     color: var(--gray-600);
   }
+}
+
+.bot-decision-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 12px 0;
+  padding: 10px;
+  border: 1px solid var(--gray-150);
+  border-radius: 9px;
+  background: var(--gray-50);
+}
+
+.bot-decision-notice {
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+}
+
+.bot-decision-retry {
+  margin-left: 6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--main-color);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.bot-decision-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.bot-decision-title {
+  margin: 0;
+  color: var(--color-text);
+  font-size: 12px;
+  font-weight: 500;
 }
 </style>
 
