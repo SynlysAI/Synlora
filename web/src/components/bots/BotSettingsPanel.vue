@@ -164,43 +164,92 @@
 
           <template v-if="form.visibility === 'team'">
             <div class="field">
-              <span>部门</span>
+              <span>科研小组</span>
               <div class="option-grid">
                 <label
-                  v-for="department in teamOptions.departments"
-                  :key="department.id"
+                  v-for="unit in scopeOptions.units"
+                  :key="unit.org_unit_id"
                   class="option"
                 >
                   <input
-                    v-model="form.team.department_ids"
+                    v-model="form.scope.orgUnitIds"
                     type="checkbox"
-                    :value="department.id"
-                    :disabled="!canManage"
+                    :value="unit.org_unit_id"
+                    :disabled="!canManage || form.scope.allWorkspace"
                   />
-                  <span>{{ department.name }}</span>
+                  <span>{{ unit.name }}（{{ unit.member_count }} 人）</span>
+                </label>
+                <label
+                  v-for="unit in scopeOptions.requestableUnits"
+                  :key="unit.org_unit_id"
+                  class="option"
+                >
+                  <input
+                    v-model="form.scope.orgUnitIds"
+                    type="checkbox"
+                    :value="unit.org_unit_id"
+                    :disabled="!canManage || form.scope.allWorkspace"
+                  />
+                  <span>{{ unit.name }}（{{ unit.member_count }} 人，需审批）</span>
                 </label>
               </div>
-              <p v-if="!teamOptions.departments.length" class="muted small">暂无可选部门。</p>
+              <p
+                v-if="!scopeOptions.units.length && !scopeOptions.requestableUnits.length"
+                class="muted small"
+              >
+                你所在或可管理的小组为空，只能保持个人可见或申请全员可见。
+              </p>
+              <p v-if="scopeOptionsError" class="muted small">{{ scopeOptionsError }}</p>
             </div>
             <div class="field">
-              <span>成员</span>
-              <input
-                v-model="memberQuery"
-                type="search"
-                placeholder="搜索成员"
+              <label class="option">
+                <input
+                  v-model="form.scope.allWorkspace"
+                  type="checkbox"
+                  :disabled="!canManage"
+                  @change="form.scope.orgUnitIds = []"
+                />
+                <span>
+                  覆盖整个工作区{{ scopeOptions.allWorkspaceAllowed ? '' : '（需管理员审批）' }}
+                </span>
+              </label>
+            </div>
+            <div v-if="needsApproval" class="field">
+              <span>申请理由</span>
+              <textarea
+                v-model="form.scope.reason"
+                rows="2"
+                maxlength="500"
                 :disabled="!canManage"
-              />
-              <div class="option-grid option-grid--members">
-                <label v-for="member in filteredMembers" :key="member.uid" class="option">
-                  <input
-                    v-model="form.team.user_uids"
-                    type="checkbox"
-                    :value="member.uid"
-                    :disabled="!canManage"
-                  />
-                  <span>{{ member.name }}</span>
-                </label>
-              </div>
+                placeholder="说明为什么需要超出自己小组的可见范围"
+              ></textarea>
+            </div>
+            <div v-if="governance" class="readonly-box">
+              <p>
+                当前范围：{{ scopeSummary }}
+              </p>
+              <p v-if="pendingApproval" class="muted small">
+                申请中的范围：{{ pendingScopeSummary }}
+              </p>
+              <p v-if="governance.scope.pending" class="muted small">
+                范围待管理员审批，批准前只有启用者可见。
+              </p>
+              <p v-else-if="governance.scope.stale" class="muted small">
+                范围快照已超过 7 天，派发前会重新核对；也可以立即刷新。
+              </p>
+              <p v-if="governance.admin_archive" class="muted small">
+                由 {{ governance.admin_archive.actor_uid }} 代为归档：{{
+                  governance.admin_archive.reason
+                }}
+              </p>
+              <button
+                type="button"
+                class="ghost"
+                :disabled="!canManage || refreshingScope || governance.scope.pending"
+                @click="refreshScope"
+              >
+                {{ refreshingScope ? '刷新中…' : '刷新范围' }}
+              </button>
             </div>
           </template>
 
@@ -525,6 +574,7 @@ import BotAvatar from '@/components/BotAvatar.vue'
 import BotAvatarPicker from '@/components/bots/BotAvatarPicker.vue'
 import { botApi } from '@/apis/bot_api'
 import {
+  botScopeWillBeSaved,
   buildBotSettingsInstancePayload,
   cloneBotNotification,
   sanitizeBotNotification
@@ -579,8 +629,10 @@ const loadError = ref('')
 const notice = ref(null)
 const saving = ref(false)
 const avatarOpen = ref(false)
-const memberQuery = ref('')
-const teamOptions = reactive({ departments: [], users: [] })
+const scopeOptions = reactive({ units: [], requestableUnits: [], allWorkspaceAllowed: false })
+const scopeOptionsError = ref('')
+const governance = ref(null)
+const refreshingScope = ref(false)
 
 const form = reactive({
   name: '',
@@ -590,7 +642,7 @@ const form = reactive({
   resultKind: 'report',
   approvalMode: null,
   visibility: 'personal',
-  team: { department_ids: [], user_uids: [] },
+  scope: { orgUnitIds: [], allWorkspace: false, reason: '' },
   memoryEnabled: false,
   lookAroundEnabled: false,
   memoryUpkeepEnabled: false,
@@ -620,6 +672,7 @@ const snapshots = reactive({
 })
 const hydratedNotification = ref(null)
 const hydratedApprovalMode = ref('')
+const hydratedScope = ref({ orgUnitIds: [], allWorkspace: false })
 
 const name = computed(() => props.instance.display?.name || props.instance.bot_slug || 'Bot')
 const workspaceLocked = computed(() => props.instance.visibility === 'workspace')
@@ -643,15 +696,113 @@ const canEditContext = (key) =>
     definition.value.editable &&
     Object.prototype.hasOwnProperty.call(definition.value.context || {}, key)
   )
-const filteredMembers = computed(() => {
-  const needle = memberQuery.value.trim().toLowerCase()
-  if (!needle) return teamOptions.users
-  return teamOptions.users.filter((member) =>
-    String(member.name || '')
-      .toLowerCase()
-      .includes(needle)
-  )
+const manageableUnitIds = computed(
+  () => new Set(scopeOptions.units.map((item) => item.org_unit_id))
+)
+
+/** 当前选择是否超出可直接生效的范围，需要管理员审批。 */
+const needsApproval = computed(() => {
+  if (form.visibility !== 'team') return false
+  if (form.scope.allWorkspace) return !scopeOptions.allWorkspaceAllowed
+  return form.scope.orgUnitIds.some((unitId) => !manageableUnitIds.value.has(unitId))
 })
+
+const scopeSummary = computed(() => {
+  const scope = governance.value?.scope
+  if (!scope) return '尚未读取'
+  if (scope.pending) return '待管理员审批'
+  if (scope.all_workspace) return `覆盖整个工作区（${scope.member_count} 人）`
+  if (scope.org_unit_ids.length) {
+    return `${scope.org_unit_ids.length} 个科研小组（${scope.member_count} 人）`
+  }
+  return '未设置'
+})
+
+/** 待裁决的申请；已裁决后不再当作「申请中」的目标范围。 */
+const pendingApproval = computed(() => {
+  const approval = governance.value?.approval
+  if (!governance.value?.scope?.pending || approval?.status !== 'PENDING') return null
+  return approval
+})
+
+const unitNameById = computed(() => {
+  const names = new Map()
+  for (const unit of [...scopeOptions.units, ...scopeOptions.requestableUnits]) {
+    names.set(String(unit.org_unit_id), String(unit.name || unit.org_unit_id))
+  }
+  return names
+})
+
+const pendingScopeSummary = computed(() => {
+  const approval = pendingApproval.value
+  if (!approval) return ''
+  if (approval.requested_all_workspace) return '覆盖整个工作区'
+  const ids = (approval.requested_org_unit_ids || []).map(String)
+  if (!ids.length) return '未指定小组'
+  return ids.map((id) => unitNameById.value.get(id) || id).join('、')
+})
+
+/** 表单与基线共用的范围：待审批时取申请中的目标范围，否则取生效范围。 */
+const scopeFormValue = () => {
+  const approval = pendingApproval.value
+  if (approval) {
+    return {
+      orgUnitIds: (approval.requested_org_unit_ids || []).map(String),
+      allWorkspace: Boolean(approval.requested_all_workspace)
+    }
+  }
+  return {
+    orgUnitIds: (governance.value?.scope?.org_unit_ids || []).map(String),
+    allWorkspace: Boolean(governance.value?.scope?.all_workspace)
+  }
+}
+
+/** 归一化范围字段，保证表单与基线的 JSON 快照键序一致。 */
+const normalizedScope = (scope) => ({
+  orgUnitIds: (scope?.orgUnitIds || []).map(String),
+  allWorkspace: Boolean(scope?.allWorkspace),
+  reason: String(scope?.reason || '')
+})
+
+/** 本次保存是否会提交范围；只有这时才要求至少一个小组与申请理由。 */
+const scopeWillBeSaved = computed(() =>
+  botScopeWillBeSaved({
+    instance: props.instance,
+    form,
+    scopeBaseline: hydratedScope.value,
+    workspaceLocked: workspaceLocked.value
+  })
+)
+
+/** 只替换访问快照里的范围基线，保留审批方式与可见性的原基线。 */
+const replaceAccessScopeBaseline = (scope) => {
+  const baseline = snapshots.access ? JSON.parse(snapshots.access) : {}
+  snapshots.access = JSON.stringify({ ...baseline, scope: normalizedScope(scope) })
+}
+
+/** 按当前 Plane 组织成员显式刷新范围快照。 */
+const refreshScope = async () => {
+  if (refreshingScope.value) return
+  refreshingScope.value = true
+  notice.value = null
+  try {
+    governance.value = await botApi.refreshScope(props.instance.instance_id)
+    // 刷新只更新范围相关的基线与表单；审批方式与可见性的基线和未保存改动保持原样。
+    const scope = scopeFormValue()
+    const scopeDirty = scopeWillBeSaved.value
+    hydratedScope.value = scope
+    if (!scopeDirty) form.scope = { ...scope, reason: form.scope.reason }
+    replaceAccessScopeBaseline(scope)
+    notice.value = { kind: 'success', text: '可见范围已按当前组织成员刷新。' }
+  } catch (failure) {
+    notice.value = {
+      kind: 'error',
+      text: failure?.response?.data?.detail?.message || failure?.message || '刷新范围失败'
+    }
+  } finally {
+    refreshingScope.value = false
+  }
+}
 const sourceBot = () =>
   definition.value.editable_bot || definition.value.bot || props.instance.bot || {}
 const sourceContext = () => definition.value.context || {}
@@ -679,7 +830,7 @@ const currentSnapshotFor = (section) => {
     return JSON.stringify({
       approvalMode: form.approvalMode,
       visibility: form.visibility,
-      team: form.team
+      scope: normalizedScope(form.scope)
     })
   }
   if (section === 'automation') {
@@ -805,12 +956,9 @@ const hydrateSection = (section) => {
       ? 'default'
       : instance.approval_mode || bot.approval || 'default'
     form.visibility = instance.visibility || 'personal'
-    form.team = {
-      department_ids: Array.isArray(instance.team?.department_ids)
-        ? [...instance.team.department_ids]
-        : [],
-      user_uids: Array.isArray(instance.team?.user_uids) ? [...instance.team.user_uids] : []
-    }
+    const scope = scopeFormValue()
+    form.scope = { ...scope, reason: '' }
+    hydratedScope.value = scope
     hydratedApprovalMode.value = form.approvalMode
   } else if (section === 'automation') {
     form.memoryEnabled = Boolean(instance.memory_enabled)
@@ -844,15 +992,26 @@ const load = async () => {
   loading.value = true
   loadError.value = ''
   try {
-    const [definitionResponse, teamResponse] = await Promise.all([
+    const [definitionResponse, scopeResponse, governanceResponse] = await Promise.all([
       botApi.getDefinition(props.instance.instance_id),
-      botApi.listTeamOptions().catch(() => ({ departments: [], users: [] }))
+      botApi
+        .listScopeOptions(props.instance.plane_workspace?.workspace_id || '')
+        .catch((error) => {
+          scopeOptionsError.value =
+            error?.response?.data?.detail?.message ||
+            error?.message ||
+            '可见范围候选项暂时无法读取'
+          return { units: [], requestable_units: [], all_workspace_allowed: false }
+        }),
+      botApi.getGovernance(props.instance.instance_id).catch(() => null)
     ])
     definition.value = definitionResponse || definition.value
-    teamOptions.departments = Array.isArray(teamResponse?.departments)
-      ? teamResponse.departments
+    scopeOptions.units = Array.isArray(scopeResponse?.units) ? scopeResponse.units : []
+    scopeOptions.requestableUnits = Array.isArray(scopeResponse?.requestable_units)
+      ? scopeResponse.requestable_units
       : []
-    teamOptions.users = Array.isArray(teamResponse?.users) ? teamResponse.users : []
+    scopeOptions.allWorkspaceAllowed = Boolean(scopeResponse?.all_workspace_allowed)
+    governance.value = governanceResponse
     hydrateForm()
   } catch (failure) {
     loadError.value = failure?.response?.data?.detail?.message || failure?.message || '无法读取设置'
@@ -912,6 +1071,7 @@ const saveAccess = () => {
       form,
       approvalBaseline: hydratedApprovalMode.value,
       notificationBaseline: hydratedNotification.value,
+      scopeBaseline: hydratedScope.value,
       workspaceLocked: workspaceLocked.value,
       approvalLocked: weeklyReportLocked.value
     })
@@ -967,17 +1127,23 @@ const saveAdvanced = async () => {
 
 const save = async () => {
   if (!props.canManage || saving.value || !hasChanges.value) return
-  if (
-    props.section === 'access' &&
-    form.visibility === 'team' &&
-    !form.team.department_ids.length &&
-    !form.team.user_uids.length
-  ) {
-    notice.value = {
-      kind: 'error',
-      text: '团队实例至少选择一个部门或成员。'
+  // 只有真的要提交范围时才校验小组与申请理由，范围无关的改动不被拦下。
+  const submittedScope = props.section === 'access' && scopeWillBeSaved.value
+  if (submittedScope) {
+    if (!form.scope.orgUnitIds.length && !form.scope.allWorkspace) {
+      notice.value = {
+        kind: 'error',
+        text: '团队范围至少选择一个科研小组，或勾选覆盖整个工作区。'
+      }
+      return
     }
-    return
+    if (needsApproval.value && !form.scope.reason.trim()) {
+      notice.value = {
+        kind: 'error',
+        text: '超出自己小组的可见范围需要填写申请理由。'
+      }
+      return
+    }
   }
   if (
     props.section === 'profile' &&
@@ -1008,8 +1174,27 @@ const save = async () => {
     if (activeSection === 'notifications') {
       Object.assign(form.notification, sanitizeBotNotification(form.notification))
     }
-    if (activeSection === 'access' && form.visibility !== 'team') {
-      form.team = { department_ids: [], user_uids: [] }
+    let scopeFactsKnown = true
+    if (activeSection === 'access') {
+      if (form.visibility !== 'team') {
+        form.scope = { orgUnitIds: [], allWorkspace: false, reason: '' }
+        hydratedScope.value = { orgUnitIds: [], allWorkspace: false }
+      } else {
+        // 保存后以服务端治理事实为准重设范围基线；读不到时以已提交的选择为基线。
+        const refreshed = await botApi
+          .getGovernance(props.instance.instance_id)
+          .catch(() => null)
+        scopeFactsKnown = Boolean(refreshed)
+        if (refreshed) governance.value = refreshed
+        const scope = refreshed
+          ? scopeFormValue()
+          : {
+              orgUnitIds: form.scope.orgUnitIds.map(String),
+              allWorkspace: Boolean(form.scope.allWorkspace)
+            }
+        form.scope = { ...scope, reason: '' }
+        hydratedScope.value = scope
+      }
     }
     snapshots[activeSection] = currentSnapshotFor(activeSection)
     if (activeSection === 'notifications') {
@@ -1018,12 +1203,19 @@ const save = async () => {
     if (activeSection === 'access') {
       hydratedApprovalMode.value = form.approvalMode
     }
+    const pendingScope =
+      activeSection === 'access' && Boolean(governance.value?.scope?.pending)
     notice.value = {
       kind: 'success',
-      text:
-        activeSection === 'access' &&
-        approvalChanged.value &&
-        Number(props.instance.counts?.in_progress || 0) > 0
+      text: submittedScope && !scopeFactsKnown
+        ? '设置已保存；可见范围是否需要审批暂时无法确认，请刷新后核对。'
+        : pendingScope
+        ? submittedScope
+          ? '已提交审批，批准前只有启用者可见。'
+          : '设置已保存；可见范围仍在审批中，批准前只有启用者可见。'
+        : activeSection === 'access' &&
+            approvalChanged.value &&
+            Number(props.instance.counts?.in_progress || 0) > 0
           ? '设置已保存。当前运行仍按启动时的审批模式，新事项生效。'
           : `${sectionLabels[activeSection] || '设置'}已保存，后续运行会使用新配置。`
     }

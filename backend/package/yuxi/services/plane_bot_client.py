@@ -49,6 +49,14 @@ def _service_root_url() -> str:
     return f"{base}/api/research/synlora/bots"
 
 
+def _bot_scopes_url(workspace_id: str) -> str:
+    """构造 Plane 组织范围端点地址。"""
+    base = (plane_config.plane_base_url or "").rstrip("/")
+    if not base:
+        raise BotError("plane_unavailable", "Plane 集成未配置")
+    return f"{base}/api/research/workspaces/{workspace_id}/synlora/bot-scopes/"
+
+
 def _service_token() -> str:
     """读取 Plane 服务间调用凭据，未配置时按不可用处理。"""
     token = (plane_config.plane_service_token or "").strip()
@@ -447,3 +455,71 @@ async def sync_subscriptions(
 def log_call_failure(kind: str, error: Exception) -> None:
     """记录对 Plane 调用失败的稳定摘要（不含凭据）。"""
     logger.warning("bot plane call failed: kind=%s error=%s", kind, type(error).__name__)
+
+
+BOT_SCOPES_SCHEMA_VERSION = "research-bot-scopes.v1"
+
+
+def _bot_scopes_error(response: httpx.Response) -> BotError:
+    """把组织范围端点的错误映射成可判定的范围错误码。
+
+    Args:
+        response: Plane 的错误响应。
+
+    Returns:
+        区分小组引用错误与其余上游错误的 ``BotError``；权限类错误一律按越权处理，
+        不再推断成「小组无管理权」。
+    """
+    body = _json_body(response)
+    code = str(body.get("code") or body.get("error_code") or "")
+    message = str(body.get("message") or "Plane 拒绝读取组织范围")
+    if code == "org_unit_not_found":
+        return BotError(
+            "bot_scope_invalid",
+            "小组不存在或不在当前工作区",
+            details={"missing": [str(item) for item in body.get("missing") or []]},
+            status_code=422,
+        )
+    if code in {"org_unit_id_invalid", "org_unit_ids_too_many"}:
+        return BotError("bot_scope_invalid", message, status_code=422)
+    return _command_error(response)
+
+
+async def fetch_bot_scopes(
+    db: AsyncSession,
+    *,
+    user: User,
+    workspace_id: str,
+    org_unit_ids: list[str] | None = None,
+) -> dict[str, Any]:
+    """读取调用者在 Plane 工作区的组织身份、可管理小组与主 PI 判定。
+
+    Args:
+        db: 调用方事务的数据库会话。
+        user: 已绑定该工作区的 Synlora 用户。
+        workspace_id: Plane 工作区 ID。
+        org_unit_ids: 需要一并读取成员的小组；仅可管理的小组会被返回。
+
+    Returns:
+        ``research-bot-scopes.v1`` 响应体。
+
+    Raises:
+        BotError: 没有该工作区绑定、Plane 不可达或响应不完整。
+    """
+    plane_user_id = await resolve_plane_user_id(db, user, workspace_id)
+    headers = {
+        "Authorization": f"Bearer {_service_token()}",
+        "X-Plane-User-ID": plane_user_id,
+    }
+    params = {"org_unit_ids": ",".join(str(item) for item in org_unit_ids)} if org_unit_ids else None
+    try:
+        async with httpx.AsyncClient(timeout=PLANE_BOT_TIMEOUT_SECONDS, follow_redirects=False) as client:
+            response = await client.get(_bot_scopes_url(workspace_id), headers=headers, params=params)
+    except httpx.HTTPError as exc:
+        raise BotError("plane_unavailable", "Plane 服务不可达") from exc
+    if response.status_code >= 400:
+        raise _bot_scopes_error(response)
+    body = _json_body(response)
+    if body.get("schema_version") != BOT_SCOPES_SCHEMA_VERSION or not isinstance(body.get("authority"), dict):
+        raise BotError("plane_unavailable", "Plane 组织范围响应不完整")
+    return body

@@ -1,0 +1,489 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { after, before, test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+
+import { createRenderer, h, nextTick } from 'vue'
+import { createServer } from 'vite'
+import { compileScript, parse } from 'vue/compiler-sfc'
+
+import {
+  botScopeWillBeSaved,
+  buildBotSettingsInstancePayload
+} from '../../src/utils/botSettings.js'
+
+// v-model 在值变化时会读取 getRootNode 并与 Document/ShadowRoot 比较；node 下没有 DOM 全局。
+if (!globalThis.Document) globalThis.Document = class Document {}
+if (!globalThis.ShadowRoot) globalThis.ShadowRoot = class ShadowRoot {}
+
+const makeNode = (type) => {
+  const node = {
+    type,
+    children: [],
+    props: {},
+    style: {},
+    parent: null,
+    text: '',
+    value: '',
+    listeners: {}
+  }
+  node.addEventListener = (eventName, handler) => {
+    node.listeners[eventName] = handler
+  }
+  node.getRootNode = () => ({})
+  // v-model 的 select 指令会读取 options；自定义 renderer 下补一个空集合。
+  if (type === 'select') node.options = []
+  return node
+}
+
+const renderer = createRenderer({
+  createElement: makeNode,
+  createText(text) {
+    return { ...makeNode('text'), text }
+  },
+  createComment(text) {
+    return { ...makeNode('comment'), text }
+  },
+  insert(child, parent, anchor = null) {
+    child.parent = parent
+    const index = anchor ? parent.children.indexOf(anchor) : -1
+    if (index < 0) parent.children.push(child)
+    else parent.children.splice(index, 0, child)
+  },
+  remove(child) {
+    const index = child.parent?.children.indexOf(child) ?? -1
+    if (index >= 0) child.parent.children.splice(index, 1)
+  },
+  setText(node, text) {
+    node.text = text
+  },
+  setElementText(node, text) {
+    node.text = text
+    node.children = []
+  },
+  parentNode: (node) => node.parent,
+  nextSibling: (node) => node.parent?.children[node.parent.children.indexOf(node) + 1] || null,
+  patchProp(node, key, _oldValue, value) {
+    node.props[key] = value
+  }
+})
+
+const find = (node, predicate) => {
+  if (predicate(node)) return node
+  for (const child of node.children || []) {
+    const match = find(child, predicate)
+    if (match) return match
+  }
+  return undefined
+}
+
+const textContent = (node) =>
+  [node.text, ...(node.children || []).map((child) => textContent(child))].join('')
+
+const buttonWith = (node, label) =>
+  find(node, (item) => item.type === 'button' && textContent(item).includes(label))
+
+const backendError = (status, code, message) =>
+  Object.assign(new Error(message), {
+    status,
+    response: { status, data: { detail: { code, message } } }
+  })
+
+const panelSource = readFileSync(
+  new URL('../../src/components/bots/BotSettingsPanel.vue', import.meta.url),
+  'utf8'
+)
+const panelModule = compileScript(parse(panelSource).descriptor, {
+  id: 'bot-settings-scope-test',
+  inlineTemplate: true
+}).content
+
+const slotStub = `import { h } from 'vue'
+export default {
+  name: 'BotAvatarPickerStub',
+  setup(_props, { slots }) {
+    return () => h('div', { class: 'stub' }, slots.default ? slots.default() : [])
+  }
+}
+`
+
+let server
+let Panel
+let botApi
+
+before(async () => {
+  server = await createServer({
+    root: fileURLToPath(new URL('../..', import.meta.url)),
+    server: { middlewareMode: true, hmr: false },
+    appType: 'custom',
+    plugins: [
+      {
+        name: 'bot-settings-scope-api-mock',
+        enforce: 'pre',
+        resolveId(id) {
+          if (
+            id === 'virtual:bot-api-mock' ||
+            id === '@/apis/bot_api' ||
+            /\/src\/apis\/bot_api(\.js)?$/.test(id)
+          ) {
+            return '\0virtual:bot-api-mock'
+          }
+          if (/\/src\/components\/bots\/BotAvatarPicker(\.vue)?$/.test(id)) {
+            return '\0stub:bot-avatar-picker'
+          }
+          return null
+        },
+        load(id) {
+          if (id === '\0virtual:bot-api-mock') return 'export const botApi = {}'
+          if (id === '\0stub:bot-avatar-picker') return slotStub
+          return null
+        }
+      },
+      {
+        name: 'bot-settings-scope-sfc',
+        enforce: 'pre',
+        resolveId(id) {
+          if (id === 'virtual:bot-settings-scope-test') return `\0${id}`
+          return null
+        },
+        load(id) {
+          if (id === '\0virtual:bot-settings-scope-test') return panelModule
+          return null
+        }
+      }
+    ]
+  })
+  ;({ default: Panel } = await server.ssrLoadModule('virtual:bot-settings-scope-test'))
+  ;({ botApi } = await server.ssrLoadModule('virtual:bot-api-mock'))
+})
+
+after(async () => {
+  await server?.close()
+})
+
+const settle = async () => {
+  await nextTick()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  await nextTick()
+}
+
+const instance = (overrides = {}) => ({
+  instance_id: 'bot-1',
+  revision: 3,
+  visibility: 'team',
+  approval_mode: 'default',
+  can_manage: true,
+  counts: { in_progress: 0 },
+  bot: { capabilities: { roles: [] } },
+  plane_workspace: {
+    workspace_id: 'ws-9',
+    workspace_slug: 'lab',
+    ask_scope: 'members',
+    ask_user_ids: []
+  },
+  ...overrides
+})
+
+const definition = {
+  editable: false,
+  origin: 'preset',
+  bot: { capabilities: { roles: [] } },
+  context: {},
+  automation_state: 'none'
+}
+
+const scopeOptions = {
+  units: [{ org_unit_id: 'unit-1', name: '基因组学组', member_count: 3 }],
+  requestable_units: [{ org_unit_id: 'unit-2', name: '蛋白组学组', member_count: 5 }],
+  all_workspace_allowed: false
+}
+
+const pendingGovernance = {
+  scope: {
+    org_unit_ids: [],
+    all_workspace: false,
+    member_count: 0,
+    pending: true,
+    stale: false,
+    legacy_roster: { department_ids: [], user_uid_count: 0 }
+  },
+  approval: {
+    approval_id: 'approval-1',
+    status: 'PENDING',
+    requested_org_unit_ids: ['unit-2'],
+    requested_all_workspace: false,
+    reason: '需要跨组协作'
+  },
+  admin_archive: null
+}
+
+const effectiveGovernance = {
+  scope: {
+    org_unit_ids: ['unit-1'],
+    all_workspace: false,
+    member_count: 3,
+    pending: false,
+    stale: true,
+    legacy_roster: { department_ids: [], user_uid_count: 0 }
+  },
+  approval: null,
+  admin_archive: null
+}
+
+const mountPanel = async ({ instanceValue, governanceValue }) => {
+  const calls = { scopeOptionArgs: [], updates: [], refresh: 0, governance: 0 }
+  botApi.getDefinition = async () => definition
+  botApi.listScopeOptions = async (...args) => {
+    calls.scopeOptionArgs.push(args)
+    return scopeOptions
+  }
+  botApi.getGovernance = async () => {
+    calls.governance += 1
+    return governanceValue
+  }
+  botApi.refreshScope = async () => {
+    calls.refresh += 1
+    return governanceValue
+  }
+  botApi.updateInstance = async (instanceId, payload) => {
+    calls.updates.push({ instanceId, payload })
+    return { ...instanceValue, revision: instanceValue.revision + 1 }
+  }
+
+  const host = makeNode('root')
+  const app = renderer.createApp(() =>
+    h(Panel, { instance: instanceValue, canManage: true, section: 'access' })
+  )
+  app.mount(host)
+  await settle()
+  return { host, calls, unmount: () => app.unmount() }
+}
+
+/** 模拟用户切换默认审批模式；自定义 renderer 下需要显式提供 option。 */
+const selectApprovalMode = async (host, value) => {
+  const select = find(host, (node) => node.type === 'select')
+  assert.ok(select, '未找到审批模式下拉框')
+  select.options = [{ value, selected: true }]
+  select.listeners.change()
+  await settle()
+}
+
+/** 模拟用户勾选或取消一个科研小组。 */
+const toggleUnit = async (host, unitId, checked) => {
+  const box = find(host, (node) => node.type === 'input' && node.props.value === unitId)
+  assert.ok(box, `未找到小组复选框：${unitId}`)
+  box.value = unitId
+  box.checked = checked
+  box.listeners.change()
+  await settle()
+}
+
+const fillReason = async (host, text) => {
+  const field = find(host, (node) => node.type === 'textarea')
+  assert.ok(field, '未找到申请理由输入框')
+  // 后端对 scope_reason 限长 500，超长会 422。
+  assert.equal(field.props.maxlength, '500')
+  field.value = text
+  field.listeners.input({ target: field })
+  await settle()
+}
+
+/** 保存走表单提交；自定义 renderer 下需要显式提供 preventDefault。 */
+const submitSave = async (host) => {
+  const saveButton = buttonWith(host, '保存')
+  assert.ok(saveButton, '未找到保存按钮')
+  assert.equal(saveButton.props.disabled, false, '保存按钮应可用')
+  const form = find(host, (node) => node.type === 'form')
+  assert.ok(form, '未找到表单')
+  form.props.onSubmit({ preventDefault() {} })
+  await settle()
+}
+
+test('未改动的范围不进 payload，待审批实例才能保存审批方式', () => {
+  const payload = buildBotSettingsInstancePayload({
+    section: 'access',
+    instance: instance(),
+    form: {
+      approvalMode: 'always_trust',
+      visibility: 'team',
+      scope: { orgUnitIds: ['unit-2'], allWorkspace: false, reason: '' }
+    },
+    approvalBaseline: 'default',
+    notificationBaseline: null,
+    scopeBaseline: { orgUnitIds: ['unit-2'], allWorkspace: false }
+  })
+  assert.deepEqual(payload, { revision: 3, approval_mode: 'always_trust' })
+})
+
+test('范围被改动时才带 scope 与申请理由', () => {
+  const payload = buildBotSettingsInstancePayload({
+    section: 'access',
+    instance: instance(),
+    form: {
+      approvalMode: 'default',
+      visibility: 'team',
+      scope: { orgUnitIds: ['unit-1', 'unit-2'], allWorkspace: false, reason: '需要跨组协作' }
+    },
+    approvalBaseline: 'default',
+    notificationBaseline: null,
+    scopeBaseline: { orgUnitIds: ['unit-1'], allWorkspace: false }
+  })
+  assert.deepEqual(payload, {
+    revision: 3,
+    scope: { org_unit_ids: ['unit-1', 'unit-2'], all_workspace: false },
+    scope_reason: '需要跨组协作'
+  })
+})
+
+test('小组顺序变化不算范围改动', () => {
+  assert.equal(
+    botScopeWillBeSaved({
+      instance: instance(),
+      form: { visibility: 'team', scope: { orgUnitIds: ['unit-2', 'unit-1'], allWorkspace: false } },
+      scopeBaseline: { orgUnitIds: ['unit-1', 'unit-2'], allWorkspace: false }
+    }),
+    false
+  )
+})
+
+test('个人切团队必须带范围，团队切个人不带范围', () => {
+  assert.equal(
+    botScopeWillBeSaved({
+      instance: instance({ visibility: 'personal' }),
+      form: { visibility: 'team', scope: { orgUnitIds: ['unit-1'], allWorkspace: false } },
+      scopeBaseline: { orgUnitIds: [], allWorkspace: false }
+    }),
+    true
+  )
+  assert.equal(
+    botScopeWillBeSaved({
+      instance: instance(),
+      form: { visibility: 'personal', scope: { orgUnitIds: ['unit-1'], allWorkspace: false } },
+      scopeBaseline: { orgUnitIds: ['unit-1'], allWorkspace: false }
+    }),
+    false
+  )
+})
+
+test('工作区锁定实例与缺省基线保持原有行为', () => {
+  assert.equal(
+    botScopeWillBeSaved({
+      instance: instance({ visibility: 'workspace' }),
+      form: { visibility: 'team', scope: { orgUnitIds: ['unit-1'], allWorkspace: false } },
+      scopeBaseline: { orgUnitIds: [], allWorkspace: false },
+      workspaceLocked: true
+    }),
+    false
+  )
+  assert.equal(
+    botScopeWillBeSaved({
+      instance: instance(),
+      form: { visibility: 'team', scope: { orgUnitIds: [], allWorkspace: false } }
+    }),
+    true
+  )
+})
+
+test('待审批实例按申请中的范围 hydrate 并展示，范围候选项带实例工作区', async () => {
+  const { host, calls, unmount } = await mountPanel({
+    instanceValue: instance(),
+    governanceValue: pendingGovernance
+  })
+  assert.deepEqual(calls.scopeOptionArgs, [['ws-9']])
+  assert.match(textContent(host), /申请中的范围：蛋白组学组/)
+  const requested = find(host, (node) => node.type === 'input' && node.props.value === 'unit-2')
+  assert.equal(requested.checked, true)
+  assert.match(textContent(host), /当前模块已保存/)
+  unmount()
+})
+
+test('待审批实例只改审批方式也能保存，payload 不带范围且提示不声称已生效', async () => {
+  const { host, calls, unmount } = await mountPanel({
+    instanceValue: instance(),
+    governanceValue: pendingGovernance
+  })
+  await selectApprovalMode(host, 'always_trust')
+  assert.match(textContent(host), /有未保存更改/)
+  await submitSave(host)
+  assert.deepEqual(calls.updates, [
+    { instanceId: 'bot-1', payload: { revision: 3, approval_mode: 'always_trust' } }
+  ])
+  const text = textContent(host)
+  assert.match(text, /批准前只有启用者可见/)
+  assert.doesNotMatch(text, /后续运行会使用新配置/)
+  unmount()
+})
+
+test('刷新范围保留未保存的审批方式改动，且不会把改动标记为已保存', async () => {
+  const { host, calls, unmount } = await mountPanel({
+    instanceValue: instance(),
+    governanceValue: effectiveGovernance
+  })
+  await selectApprovalMode(host, 'always_trust')
+  assert.match(textContent(host), /有未保存更改/)
+  buttonWith(host, '刷新范围').props.onClick()
+  await settle()
+  assert.equal(calls.refresh, 1)
+  assert.match(textContent(host), /可见范围已按当前组织成员刷新/)
+  assert.match(textContent(host), /有未保存更改/)
+  await submitSave(host)
+  assert.deepEqual(calls.updates, [
+    { instanceId: 'bot-1', payload: { revision: 3, approval_mode: 'always_trust' } }
+  ])
+  unmount()
+})
+
+test('刷新范围不覆盖未保存的范围改动，保存时按用户选择提交', async () => {
+  const { host, calls, unmount } = await mountPanel({
+    instanceValue: instance(),
+    governanceValue: effectiveGovernance
+  })
+  await toggleUnit(host, 'unit-2', true)
+  await fillReason(host, '需要跨组协作')
+  buttonWith(host, '刷新范围').props.onClick()
+  await settle()
+  const requested = find(host, (node) => node.type === 'input' && node.props.value === 'unit-2')
+  assert.equal(requested.checked, true)
+  await submitSave(host)
+  assert.deepEqual(calls.updates, [
+    {
+      instanceId: 'bot-1',
+      payload: {
+        revision: 3,
+        scope: { org_unit_ids: ['unit-1', 'unit-2'], all_workspace: false },
+        scope_reason: '需要跨组协作'
+      }
+    }
+  ])
+  unmount()
+})
+
+test('真的提交范围时才拦截空范围与缺失的申请理由', async () => {
+  const { host, calls, unmount } = await mountPanel({
+    instanceValue: instance(),
+    governanceValue: effectiveGovernance
+  })
+  await toggleUnit(host, 'unit-1', false)
+  await submitSave(host)
+  assert.match(textContent(host), /团队范围至少选择一个科研小组/)
+  assert.deepEqual(calls.updates, [])
+  unmount()
+})
+
+test('提交范围后读不到治理事实时不声称新配置已生效', async () => {
+  const { host, calls, unmount } = await mountPanel({
+    instanceValue: instance(),
+    governanceValue: effectiveGovernance
+  })
+  await toggleUnit(host, 'unit-2', true)
+  await fillReason(host, '需要跨组协作')
+  botApi.getGovernance = async () => {
+    throw backendError(503, 'bot_scope_unverified', '无法确认组织身份')
+  }
+  await submitSave(host)
+  assert.equal(calls.updates.length, 1)
+  const text = textContent(host)
+  assert.match(text, /是否需要审批暂时无法确认/)
+  assert.doesNotMatch(text, /后续运行会使用新配置/)
+  unmount()
+})

@@ -912,6 +912,20 @@ async def test_business_v15_upgrades_to_current_with_bot_and_market_tables() -> 
         await manager.upgrade_bot_workspace_operation_schema()
         await manager.upgrade_market_schema()
         await manager.upgrade_market_schema()
+        # 先把范围治理的列与表删掉，证明它们确实由本次迁移补齐而不是由当前 ORM 预建。
+        async with scoped_engine.begin() as connection:
+            await connection.execute(text("DROP TABLE IF EXISTS bot_scope_approval_requests CASCADE"))
+            for column in (
+                "team_org_unit_ids",
+                "team_all_workspace",
+                "team_member_uids",
+                "scope_revision",
+                "scope_refreshed_at",
+                "scope_pending",
+            ):
+                await connection.execute(text(f"ALTER TABLE bot_instances DROP COLUMN IF EXISTS {column}"))
+        await manager.upgrade_bot_scope_governance_schema()
+        await manager.upgrade_bot_scope_governance_schema()
 
         async with scoped_engine.connect() as connection:
             tables = {
@@ -947,7 +961,30 @@ async def test_business_v15_upgrades_to_current_with_bot_and_market_tables() -> 
             )
             assert (
                 await connection.scalar(text("SELECT version FROM yuxi_schema_migrations WHERE domain = 'business'"))
-                == 24
+                == BUSINESS_SCHEMA_VERSION
+            )
+            assert (
+                await connection.scalar(
+                    text(
+                        "SELECT count(*) FROM information_schema.columns "
+                        "WHERE table_schema = current_schema() "
+                        "AND table_name = 'bot_instances' "
+                        "AND column_name IN ('team_org_unit_ids', 'team_all_workspace', 'team_member_uids', "
+                        "'scope_revision', 'scope_refreshed_at', 'scope_pending')"
+                    )
+                )
+                == 6
+            )
+            assert "bot_scope_approval_requests" in tables
+            assert (
+                await connection.scalar(
+                    text(
+                        "SELECT count(*) FROM pg_indexes "
+                        "WHERE schemaname = current_schema() "
+                        "AND indexname = 'uq_bot_scope_approval_requests_pending'"
+                    )
+                )
+                == 1
             )
             assert MARKET_TABLES[0] in tables and MARKET_TABLES[1] in tables
             assert await connection.scalar(text("SELECT count(*) FROM agents")) == 1

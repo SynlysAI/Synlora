@@ -199,7 +199,7 @@ async def _execute_call(db, call: BotOutboxCall) -> None:
             db,
             user=user,
             workspace_id=workspace_id,
-            payload=bot_service.bind_payload(instance),
+            payload=await bot_service.effective_bind_payload(db, instance=instance),
         )
         became_active = instance.status == "PENDING_BINDING" and instance.visibility != "workspace"
         if became_active:

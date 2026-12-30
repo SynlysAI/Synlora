@@ -23,7 +23,7 @@ from yuxi.utils import logger
 from yuxi.utils.singleton import SingletonMeta
 
 AGENT_RUN_TERMINAL_STATUS_SQL = ", ".join(f"'{status}'" for status in AGENT_RUN_TERMINAL_STATUSES)
-BUSINESS_SCHEMA_VERSION = 24
+BUSINESS_SCHEMA_VERSION = 25
 KNOWLEDGE_SCHEMA_VERSION = 2
 SCHEMA_VERSION_TABLE = "yuxi_schema_migrations"
 # 常驻 Bot 账本表：迁移时按模型定义创建，避免手写 DDL 与模型漂移。
@@ -45,6 +45,26 @@ BOT_M5_TABLES = (
 )
 BOT_DEFINITION_TABLES = ("bot_definition_revisions",)
 MARKET_TABLES = ("market_listings", "market_revisions")
+# 常驻 Bot 可见范围治理：范围字段与快照元数据，按模型定义补列。
+BOT_SCOPE_GOVERNANCE_SCHEMA_STATEMENTS = (
+    "ALTER TABLE IF EXISTS bot_instances "
+    "ADD COLUMN IF NOT EXISTS team_org_unit_ids JSONB NOT NULL DEFAULT '[]'::jsonb",
+    "ALTER TABLE IF EXISTS bot_instances "
+    "ADD COLUMN IF NOT EXISTS team_all_workspace BOOLEAN NOT NULL DEFAULT FALSE",
+    "ALTER TABLE IF EXISTS bot_instances "
+    "ADD COLUMN IF NOT EXISTS team_member_uids JSONB NOT NULL DEFAULT '[]'::jsonb",
+    "ALTER TABLE IF EXISTS bot_instances "
+    "ADD COLUMN IF NOT EXISTS scope_revision INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE IF EXISTS bot_instances "
+    "ADD COLUMN IF NOT EXISTS scope_refreshed_at TIMESTAMP WITHOUT TIME ZONE",
+    "ALTER TABLE IF EXISTS bot_instances "
+    "ADD COLUMN IF NOT EXISTS scope_pending BOOLEAN NOT NULL DEFAULT FALSE",
+)
+# 同一实例只允许一份待裁决申请；create_all 之后补建，保证已存在的表也能幂等收敛。
+BOT_SCOPE_APPROVAL_INDEX_STATEMENTS = (
+    "CREATE UNIQUE INDEX IF NOT EXISTS uq_bot_scope_approval_requests_pending "
+    "ON bot_scope_approval_requests (instance_id) WHERE status = 'PENDING'",
+)
 AGENT_RUN_LEASE_SCHEMA_STATEMENTS = (
     "ALTER TABLE IF EXISTS agent_runs ADD COLUMN IF NOT EXISTS worker_id VARCHAR(128)",
     "ALTER TABLE IF EXISTS agent_runs ADD COLUMN IF NOT EXISTS heartbeat_at TIMESTAMP WITHOUT TIME ZONE",
@@ -925,6 +945,34 @@ class PostgresManager(metaclass=SingletonMeta):
                     VALUES ('business', 24, CURRENT_TIMESTAMP)
                     ON CONFLICT (domain) DO UPDATE
                     SET version = 24, applied_at = EXCLUDED.applied_at
+                """)
+            )
+
+    async def upgrade_bot_scope_governance_schema(self) -> None:
+        """为常驻 Bot 增加可见范围字段与审批申请表，并原子记录 business v25。"""
+        self._check_initialized()
+        async with self.async_engine.begin() as conn:
+            version = await conn.scalar(
+                text(f"SELECT version FROM {SCHEMA_VERSION_TABLE} WHERE domain = 'business' FOR UPDATE")
+            )
+            if version == 25:
+                return
+            if version not in (None, 24):
+                raise RuntimeError(f"Unsupported business schema version: {version}")
+            for statement in BOT_SCOPE_GOVERNANCE_SCHEMA_STATEMENTS:
+                await conn.execute(text(statement))
+            tables = [BusinessBase.metadata.tables["bot_scope_approval_requests"]]
+            await conn.run_sync(
+                lambda sync_conn: BusinessBase.metadata.create_all(sync_conn, tables=tables, checkfirst=True)
+            )
+            for statement in BOT_SCOPE_APPROVAL_INDEX_STATEMENTS:
+                await conn.execute(text(statement))
+            await conn.execute(
+                text(f"""
+                    INSERT INTO {SCHEMA_VERSION_TABLE} (domain, version, applied_at)
+                    VALUES ('business', 25, CURRENT_TIMESTAMP)
+                    ON CONFLICT (domain) DO UPDATE
+                    SET version = 25, applied_at = EXCLUDED.applied_at
                 """)
             )
 

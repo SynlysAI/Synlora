@@ -389,7 +389,7 @@ def _draft_apply_fields(draft: dict[str, Any], payload: dict[str, Any]) -> tuple
         "concurrency_limit": payload.get("concurrency_limit"),
         "daily_unattended_limit": payload.get("daily_unattended_limit"),
     }
-    for key in ("team", "notification"):
+    for key in ("team", "scope", "scope_reason", "notification"):
         if key in payload:
             instance_payload[key] = payload[key]
     return name, declaration, instance_payload

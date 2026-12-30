@@ -39,7 +39,7 @@ from yuxi.repositories.agent_repository import (
 from yuxi.repositories.bot_repository import BotRepository, decode_cursor, encode_cursor
 from yuxi.repositories.department_repository import DepartmentRepository
 from yuxi.repositories.user_repository import UserRepository
-from yuxi.services import plane_bot_client
+from yuxi.services import bot_scope_service, plane_bot_client
 from yuxi.services.agent_config_service import prepare_agent_config_write
 from yuxi.services.bot_avatar_service import validate_avatar
 from yuxi.services.bot_config import (
@@ -65,6 +65,7 @@ from yuxi.services.bot_config import (
     bots_enabled,
 )
 from yuxi.services.bot_errors import BotError, BotStartFailed
+from yuxi.services.operation_log_service import log_operation
 from yuxi.storage.postgres.models_business import (
     Agent,
     BotAutomation,
@@ -704,7 +705,26 @@ def in_synlora_scope(instance: BotInstance, user: User) -> bool:
     """Synlora 自身作用域：个人实例的 owner 与团队实例的成员。"""
     if instance.visibility == "personal":
         return is_owner(instance, user)
+    if instance.visibility != "team":
+        return False
+    # 范围待审批时只对 owner 可见；生效范围一律按快照判定，全员范围也只覆盖
+    # 快照里与该 Plane 工作区关联的账号。
+    if getattr(instance, "scope_pending", False):
+        return is_owner(instance, user)
+    if list(getattr(instance, "team_org_unit_ids", None) or []) or getattr(
+        instance, "team_all_workspace", False
+    ):
+        return str(user.uid) in {str(uid) for uid in (instance.team_member_uids or [])}
     return _team_matches(instance, user)
+
+
+def _has_team_scope(instance: BotInstance) -> bool:
+    """判断实例是否已有可沿用的团队范围（生效范围、待审批或存量名单）。"""
+    if list(getattr(instance, "team_org_unit_ids", None) or []):
+        return True
+    if getattr(instance, "team_all_workspace", False) or getattr(instance, "scope_pending", False):
+        return True
+    return bool(instance.team_department_ids or instance.team_user_uids)
 
 
 async def _plane_ask_allowed(db: AsyncSession, *, user: User, instance: BotInstance, strict: bool) -> bool:
@@ -795,6 +815,15 @@ async def require_askable(db: AsyncSession, *, user: User, instance: BotInstance
         if not await _plane_ask_allowed(db, user=user, instance=instance, strict=True):
             raise BotError("bot_not_askable", "当前用户不在谁能问的范围内")
         return
+    if instance.visibility == "team" and bot_scope_service.scope_is_stale(instance):
+        # 快照过期时按 owner 身份实时复核；无人能复核时拒绝派发，不静默放行。
+        owner = await db.scalar(select(User).where(User.uid == str(instance.owner_uid), User.is_deleted == 0))
+        if owner is None:
+            raise BotError("bot_scope_unverified", "可见范围已过期且无法复核，请刷新范围后重试")
+        try:
+            await bot_scope_service.refresh_instance_scope(db, instance=instance, user=owner, commit=False)
+        except BotError as exc:
+            raise BotError("bot_scope_unverified", "可见范围已过期且无法复核，请刷新范围后重试") from exc
     if not in_synlora_scope(instance, user):
         raise BotError("bot_not_askable", "当前用户不在谁能问的范围内")
 
@@ -876,6 +905,227 @@ async def get_instance(db: AsyncSession, *, user: User, instance_id: str, for_ma
     if not await can_view_instance(db, user=user, instance=instance):
         raise BotError("bot_instance_not_found", "实例不存在或不可见")
     return instance
+
+
+async def _instance_for_governance(db: AsyncSession, *, user: User, instance_id: str) -> BotInstance:
+    """读取实例并确认调用者是 owner 或平台权限持有者。
+
+    Args:
+        db: 调用方事务的数据库会话。
+        user: 当前用户。
+        instance_id: 实例标识。
+
+    Returns:
+        实例。
+
+    Raises:
+        BotError: 实例不存在或调用者既不是 owner 也没有平台权限。
+    """
+    instance = await BotRepository(db).get_instance(str(instance_id))
+    if instance is None:
+        raise BotError("bot_instance_not_found", "实例不存在或不可见")
+    if not is_owner(instance, user):
+        await bot_scope_service.require_platform_authority(
+            db, user=user, workspace_id=str(instance.plane_workspace_id or "")
+        )
+    return instance
+
+
+async def get_instance_governance(db: AsyncSession, *, user: User, instance_id: str) -> dict[str, Any]:
+    """读取实例的范围治理事实：生效范围、最近申请与最近一次代归档。
+
+    Args:
+        db: 调用方事务的数据库会话。
+        user: owner 或平台权限持有者。
+        instance_id: 实例标识。
+
+    Returns:
+        ``bot_scope_service.governance_state`` 的结果。
+    """
+    require_enabled()
+    instance = await _instance_for_governance(db, user=user, instance_id=instance_id)
+    return await bot_scope_service.governance_state(db, instance=instance)
+
+
+async def refresh_instance_scope_now(db: AsyncSession, *, user: User, instance_id: str) -> dict[str, Any]:
+    """按当前 Plane 组织成员显式刷新实例范围快照。
+
+    Args:
+        db: 调用方事务的数据库会话。
+        user: owner 或平台权限持有者。
+        instance_id: 实例标识。
+
+    Returns:
+        刷新后的治理事实。
+
+    Raises:
+        BotError: 实例没有可刷新的小组范围、调用者已无权管理该小组或 Plane 不可达。
+    """
+    require_enabled()
+    instance = await _instance_for_governance(db, user=user, instance_id=instance_id)
+    await bot_scope_service.refresh_instance_scope(db, instance=instance, user=user, commit=True)
+    await bind_instance_now(db, instance=instance)
+    return await bot_scope_service.governance_state(db, instance=instance)
+
+
+async def decide_instance_scope_approval(
+    db: AsyncSession, *, user: User, instance_id: str, payload: dict[str, Any]
+) -> dict[str, Any]:
+    """裁决一条范围审批申请；裁决人必须具备平台级范围权限。
+
+    Args:
+        db: 调用方事务的数据库会话。
+        user: 裁决人。
+        instance_id: 实例标识。
+        payload: 请求体，含 ``approval_id``、``approve`` 与可选 ``note``。
+
+    Returns:
+        裁决后的治理事实。
+
+    Raises:
+        BotError: 申请不存在或已裁决、裁决人越权、实例已归档或批准时范围不可解析。
+    """
+    require_enabled()
+    instance = await BotRepository(db).get_instance(str(instance_id))
+    if instance is None:
+        raise BotError("bot_instance_not_found", "实例不存在或不可见")
+    approval_id = _require_text(payload.get("approval_id"), "approval_id", 64)
+    approve = payload.get("approve")
+    if not isinstance(approve, bool):
+        raise BotError("bot_invalid_request", "approve 必须是布尔值")
+    approval = await bot_scope_service.decide_scope_approval(
+        db,
+        instance=instance,
+        reviewer=user,
+        approval_id=approval_id,
+        approve=approve,
+        note=_require_text(payload.get("note"), "note", 500, required=False),
+    )
+    if approval.status == "APPROVED":
+        # 范围生效后通知受众变化，需要把新的谁能问名单同步给 Plane。
+        await bind_instance_now(db, instance=instance)
+    return await bot_scope_service.governance_state(db, instance=instance)
+
+
+async def _linked_plane_workspace_ids(db: AsyncSession, *, user: User) -> list[str]:
+    """按账号关联记录列出 Plane 工作区标识，去重并保持原有顺序。
+
+    Args:
+        db: 调用方事务的数据库会话。
+        user: 目标用户。
+
+    Returns:
+        该账号已关联的 Plane 工作区标识；未关联时为空列表。
+    """
+    from yuxi.repositories.plane_account_link_repository import PlaneAccountLinkRepository
+
+    links = await PlaneAccountLinkRepository(db).list_for_synlora_user(int(user.id))
+    return [item for item in dict.fromkeys(str(link.plane_workspace_id or "") for link in links) if item]
+
+
+async def list_scope_approvals(
+    db: AsyncSession, *, user: User, workspace_id: str = "", limit: int = 50
+) -> list[dict[str, Any]]:
+    """列出待裁决的范围申请；调用者必须具备对应工作区的平台级范围权限。
+
+    Args:
+        db: 调用方事务的数据库会话。
+        user: 审批人。
+        workspace_id: 限定的工作区；为空时按账号已关联的工作区逐个判定权限，
+            Synlora 超级管理员不限定工作区。
+        limit: 最多返回条数。
+
+    Returns:
+        待裁决申请摘要；多个有权限的工作区按申请时间升序合并后截断。
+
+    Raises:
+        BotError: 账号没有关联工作区、任何工作区都没有平台权限，或组织身份不可判定。
+    """
+    require_enabled()
+    target = str(workspace_id or "").strip()
+    if target:
+        await bot_scope_service.require_platform_authority(db, user=user, workspace_id=target)
+        return await bot_scope_service.list_pending_approvals(db, plane_workspace_id=target, limit=limit)
+    if str(getattr(user, "role", "")) == "superadmin":
+        return await bot_scope_service.list_pending_approvals(db, plane_workspace_id="", limit=limit)
+    workspace_ids = await _linked_plane_workspace_ids(db, user=user)
+    if not workspace_ids:
+        raise BotError("plane_workspace_required", "请先关联 Plane 工作区，再审批可见范围")
+    authorized: list[str] = []
+    for candidate in workspace_ids:
+        try:
+            await bot_scope_service.require_platform_authority(db, user=user, workspace_id=candidate)
+        except BotError as exc:
+            # 组织身份不可判定时显式失败，不把上游故障当成「无权限」。
+            if exc.code != "bot_forbidden":
+                raise
+            continue
+        authorized.append(candidate)
+    if not authorized:
+        raise BotError("bot_forbidden", "只有主 PI 或管理员可以执行该操作")
+    approvals: list[dict[str, Any]] = []
+    for candidate in authorized:
+        approvals.extend(
+            await bot_scope_service.list_pending_approvals(db, plane_workspace_id=candidate, limit=limit)
+        )
+    approvals.sort(key=lambda item: str(item.get("created_at") or ""))
+    return approvals[: max(1, min(int(limit), 200))]
+
+
+async def list_scope_options(db: AsyncSession, *, user: User, workspace_id: str = "") -> dict[str, Any]:
+    """读取当前用户可用的范围候选项：可管理科研小组与全员可见资格。
+
+    Args:
+        db: 调用方事务的数据库会话。
+        user: 当前用户。
+        workspace_id: 目标 Plane 工作区；为空时解析账号唯一绑定的工作区。
+
+    Returns:
+        ``{"workspace_id", "authority", "units", "requestable_units", "all_workspace_allowed"}``；
+        ``units`` 是可直接生效的小组，``requestable_units`` 是只属于调用者、需要审批的小组。
+        两者只含小组标识、名称、板块与成员数，不含成员名单。
+
+    Raises:
+        BotError: 没有可用工作区绑定或 Plane 不可达。
+    """
+    require_enabled()
+    target = str(workspace_id or "").strip()
+    if not target:
+        default = await resolve_default_plane_workspace(db, user=user)
+        if not default:
+            raise BotError("plane_workspace_required", "请先关联 Plane 工作区，再选择可见范围")
+        target = str(default["workspace_id"])
+    scopes = await plane_bot_client.fetch_bot_scopes(db, user=user, workspace_id=target)
+
+    def summarize(item: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "org_unit_id": str(item.get("org_unit_id") or ""),
+            "name": str(item.get("name") or ""),
+            "business_category": str(item.get("business_category") or ""),
+            "member_count": len(item.get("member_plane_user_ids") or []),
+        }
+
+    def team_units(items: Any) -> list[dict[str, Any]]:
+        return [
+            summarize(item)
+            for item in items or []
+            if isinstance(item, dict) and str(item.get("unit_type")) == bot_scope_service.SCOPE_UNIT_TYPE
+        ]
+
+    units = team_units(scopes.get("manageable_units"))
+    manageable_ids = {item["org_unit_id"] for item in units}
+    requestable_units = [
+        item
+        for item in team_units(scopes.get("memberships"))
+        if item["org_unit_id"] not in manageable_ids
+    ]
+    return {
+        "workspace_id": str(scopes.get("workspace_id") or target),
+        "authority": scopes.get("authority") or {},
+        "units": units,
+        "requestable_units": requestable_units,
+        "all_workspace_allowed": bot_scope_service.has_platform_authority(user, scopes),
+    }
 
 
 async def list_team_options(db: AsyncSession) -> dict[str, Any]:
@@ -1066,16 +1316,36 @@ async def _askable_instances(
 # ---------------------------------------------------------------------------
 
 
-def _scope_key(*, visibility: str, owner_uid: str, team: dict[str, Any] | None) -> str:
-    if visibility == "personal":
-        return f"user:{owner_uid}"
-    if visibility == "team":
-        roster = {
-            "department_ids": sorted({int(item) for item in (team or {}).get("department_ids", [])}),
-            "user_uids": sorted({str(item) for item in (team or {}).get("user_uids", [])}),
-        }
-        return f"team:{_intent_hash(roster)[:32]}"
-    return "workspace"
+def _scope_key(
+    *,
+    visibility: str,
+    owner_uid: str,
+    team: dict[str, Any] | None,
+    org_unit_ids: list[str] | None = None,
+    all_workspace: bool = False,
+    pending: bool = False,
+) -> str:
+    """派生实例唯一作用域键：个人按 owner，团队按范围内容，工作区固定。
+
+    Args:
+        visibility: 实例可见性。
+        owner_uid: 实例所有者标识。
+        team: 历史部门与成员名单范围，仅用于兼容存量实例。
+        org_unit_ids: 引用的 Plane 科研小组。
+        all_workspace: 是否覆盖工作区全部活跃用户。
+        pending: 范围是否尚未生效。
+
+    Returns:
+        唯一作用域键。
+    """
+    return bot_scope_service.scope_key_for(
+        visibility=visibility,
+        owner_uid=owner_uid,
+        team=team,
+        org_unit_ids=org_unit_ids,
+        all_workspace=all_workspace,
+        pending=pending,
+    )
 
 
 def _validate_plane_workspace(value: Any, *, visibility: str) -> dict[str, Any] | None:
@@ -1246,18 +1516,6 @@ async def attach_plane_workspace(
     return instance
 
 
-def _validate_team(value: Any, *, visibility: str) -> dict[str, Any]:
-    if visibility != "team":
-        return {"department_ids": [], "user_uids": []}
-    if not isinstance(value, dict):
-        raise BotError("bot_invalid_request", "团队实例必须提供 team")
-    department_ids = list(dict.fromkeys(int(item) for item in (value.get("department_ids") or [])))
-    user_uids = list(dict.fromkeys(str(item) for item in (value.get("user_uids") or [])))
-    if not department_ids and not user_uids:
-        raise BotError("bot_invalid_request", "team 至少需要部门或成员之一")
-    return {"department_ids": department_ids[:50], "user_uids": user_uids[:200]}
-
-
 def _validate_notification(value: Any) -> dict[str, Any]:
     """校验实例通知配置覆盖值，返回规范化 JSON。"""
     try:
@@ -1364,7 +1622,8 @@ async def create_instance(
     visibility = str(payload.get("visibility") or "personal")
     if visibility not in ("personal", "team", "workspace"):
         raise BotError("bot_invalid_request", "visibility 只能是 personal、team 或 workspace")
-    team = _validate_team(payload.get("team"), visibility=visibility)
+    scope_request = bot_scope_service.parse_scope(payload, visibility=visibility)
+    team = {"department_ids": [], "user_uids": []}
     plane_workspace = _validate_plane_workspace(payload.get("plane_workspace"), visibility=visibility)
     explicit_plane_workspace = plane_workspace is not None
     approval_mode = payload.get("approval_mode")
@@ -1396,6 +1655,7 @@ async def create_instance(
         "bot_slug": bot_slug,
         "visibility": visibility,
         "team": team,
+        "scope": scope_request,
         "plane_workspace": plane_workspace,
         "approval_mode": approval_mode,
         "display": {
@@ -1436,8 +1696,16 @@ async def create_instance(
         and has_plane_capabilities(published)
     ):
         plane_workspace = await resolve_default_plane_workspace(db, user=user)
-    scope_key = _scope_key(visibility=visibility, owner_uid=str(user.uid), team=team)
-    archived_scope = await repo.list_archived_instances_for_scope(bot_slug=bot_slug, scope_key=scope_key)
+    effective_scope_key = _scope_key(
+        visibility=visibility,
+        owner_uid=str(user.uid),
+        team=team,
+        org_unit_ids=scope_request["org_unit_ids"],
+        all_workspace=scope_request["all_workspace"],
+    )
+    archived_scope = await repo.list_archived_instances_for_scope(
+        bot_slug=bot_slug, scope_key=effective_scope_key
+    )
     if plane_workspace is None and archived_scope:
         archived = archived_scope[0]
         if archived.plane_workspace_id:
@@ -1463,6 +1731,26 @@ async def create_instance(
     now = utc_now_naive()
     if plane_workspace is not None and explicit_plane_workspace:
         await _require_plane_account_link(db, user=user, workspace_id=workspace_key)
+    resolution: dict[str, Any] | None = None
+    scope_reason = ""
+    if visibility == "team":
+        resolution = await bot_scope_service.resolve_scope(
+            db, user=user, workspace_id=workspace_key, scope=scope_request
+        )
+        if resolution["pending"]:
+            scope_reason = _require_text(payload.get("scope_reason"), "scope_reason", 500)
+    scope_key = (
+        effective_scope_key
+        if resolution is None or not resolution["pending"]
+        else _scope_key(
+            visibility=visibility,
+            owner_uid=str(user.uid),
+            team=team,
+            org_unit_ids=scope_request["org_unit_ids"],
+            all_workspace=scope_request["all_workspace"],
+            pending=True,
+        )
+    )
     scoped = await repo.get_instance_by_scope(bot_slug=bot_slug, scope_key=scope_key, plane_workspace_key=workspace_key)
     if scoped is None and plane_workspace is None and archived_scope:
         if archived_scope[0].plane_workspace_id:
@@ -1626,6 +1914,28 @@ async def create_instance(
             updated_at=now,
         )
         await repo.add_instance(instance)
+    if resolution is not None:
+        if resolution["pending"]:
+            bot_scope_service.mark_scope_pending(instance)
+        else:
+            bot_scope_service.apply_scope(instance, resolution=resolution)
+        await bot_scope_service.supersede_pending_approvals(
+            db, instance_id=str(instance.id), note="范围已变更"
+        )
+    else:
+        bot_scope_service.reset_scope(instance)
+        await bot_scope_service.supersede_pending_approvals(
+            db, instance_id=str(instance.id), note="实例已不是团队范围"
+        )
+    if resolution is not None and resolution["pending"]:
+        await bot_scope_service.create_scope_approval(
+            db,
+            instance=instance,
+            user=user,
+            scope=scope_request,
+            reason=scope_reason,
+            request_id=request_id,
+        )
     if enabled_toggle_kinds:
         await _ensure_toggle_automations(db, instance=instance, kinds=enabled_toggle_kinds, now=now)
     if commit:
@@ -1657,6 +1967,45 @@ def bind_payload(instance: BotInstance) -> dict[str, Any]:
     return payload
 
 
+async def effective_bind_payload(db: AsyncSession, *, instance: BotInstance) -> dict[str, Any]:
+    """按生效范围解析绑定请求体，让 Plane 的可见与通知受众收敛到范围内成员。
+
+    Args:
+        db: 调用方事务的数据库会话。
+        instance: 目标实例。
+
+    Returns:
+        ``bind_payload`` 的结果；团队实例的 ``ask_scope`` 收敛为 ``users`` 并带名单：
+        待审批实例只带启用者本人，生效范围带快照成员，存量名单实例沿用自身声明。
+
+    Raises:
+        BotError: 团队实例的 Plane 身份无法解析时以 ``bot_scope_unverified`` 拒绝绑定，
+            不回落成工作区全员。
+    """
+    payload = bind_payload(instance)
+    if instance.visibility != "team":
+        return payload
+    from yuxi.repositories.plane_account_link_repository import PlaneAccountLinkRepository
+
+    if getattr(instance, "scope_pending", False):
+        # 批准前只有 owner 可见：名单收敛为启用者本人，避免 Plane 按工作区全员放行。
+        member_uids = [str(instance.owner_uid)]
+    elif list(instance.team_org_unit_ids or []) or instance.team_all_workspace:
+        member_uids = [str(uid) for uid in (instance.team_member_uids or [])]
+    else:
+        # 存量部门与成员名单实例沿用自身声明。
+        return payload
+    plane_user_ids = await PlaneAccountLinkRepository(db).list_plane_user_ids_for_synlora_uids(
+        member_uids,
+        plane_workspace_id=str(instance.plane_workspace_id or ""),
+    )
+    if not plane_user_ids:
+        raise BotError("bot_scope_unverified", "无法解析范围成员的 Plane 身份，绑定已拒绝")
+    payload["ask_scope"] = "users"
+    payload["ask_user_ids"] = plane_user_ids
+    return payload
+
+
 async def bind_instance_now(db: AsyncSession, *, instance: BotInstance) -> bool:
     """立即尝试写入工作区绑定；失败进入重试队列，不假装成功。"""
     if not instance.plane_workspace_id:
@@ -1678,7 +2027,7 @@ async def bind_instance_now(db: AsyncSession, *, instance: BotInstance) -> bool:
             db,
             user=owner,
             workspace_id=workspace_id,
-            payload=bind_payload(instance),
+            payload=await effective_bind_payload(db, instance=instance),
         )
     except BotError as exc:
         instance.binding_error = (
@@ -1799,11 +2148,24 @@ async def update_instance(
         requested_visibility = str(payload.get("visibility") or "")
         if requested_visibility not in ("personal", "team"):
             raise BotError("bot_invalid_request", "visibility 只能改为 personal 或 team")
-    if "team" in payload:
-        team = _validate_team(payload.get("team"), visibility=requested_visibility)
-    elif requested_visibility == "team":
-        if not old_team["department_ids"] and not old_team["user_uids"]:
-            raise BotError("bot_invalid_request", "团队实例必须提供 team")
+    scope_request: dict[str, Any] | None = None
+    if requested_visibility == "team":
+        legacy_roster = payload.get("team")
+        legacy_non_empty = isinstance(legacy_roster, dict) and (
+            legacy_roster.get("department_ids") or legacy_roster.get("user_uids")
+        )
+        if "scope" in payload or legacy_non_empty or requested_visibility != old_visibility:
+            scope_request = bot_scope_service.parse_scope(payload, visibility="team")
+        elif not _has_team_scope(instance):
+            raise BotError("bot_scope_invalid", "团队实例必须提供 scope")
+        # 空的 team 名单不携带范围，按「不改范围」处理，兼容仍在提交旧字段的调用方。
+    else:
+        # 非团队实例不接受范围字段，避免调用方误以为范围已经生效。
+        bot_scope_service.parse_scope(payload, visibility=requested_visibility)
+    if requested_visibility != "team":
+        team = {"department_ids": [], "user_uids": []}
+    elif scope_request is None:
+        # 存量部门与成员名单范围保持不变，不再接受扩大。
         team = old_team
     else:
         team = {"department_ids": [], "user_uids": []}
@@ -1820,7 +2182,25 @@ async def update_instance(
     new_plane_ws = str((plane_workspace or {}).get("workspace_id") or "")
     new_ask_scope = str((plane_workspace or {}).get("ask_scope") or "members")
     new_ask_users = list((plane_workspace or {}).get("ask_user_ids") or [])
-    scope_key = _scope_key(visibility=requested_visibility, owner_uid=str(instance.owner_uid), team=team)
+    resolution: dict[str, Any] | None = None
+    scope_reason = ""
+    if scope_request is not None:
+        resolution = await bot_scope_service.resolve_scope(
+            db, user=user, workspace_id=new_plane_ws, scope=scope_request
+        )
+        if resolution["pending"]:
+            scope_reason = _require_text(payload.get("scope_reason"), "scope_reason", 500)
+    if scope_request is None and requested_visibility == old_visibility:
+        scope_key = instance.scope_key
+    else:
+        scope_key = _scope_key(
+            visibility=requested_visibility,
+            owner_uid=str(instance.owner_uid),
+            team=team,
+            org_unit_ids=(scope_request or {}).get("org_unit_ids"),
+            all_workspace=bool((scope_request or {}).get("all_workspace")),
+            pending=bool(resolution and resolution["pending"]),
+        )
     scoped = await BotRepository(db).get_instance_by_scope(
         bot_slug=instance.bot_slug,
         scope_key=scope_key,
@@ -1912,6 +2292,19 @@ async def update_instance(
     instance.scope_key = scope_key
     instance.team_department_ids = team["department_ids"]
     instance.team_user_uids = team["user_uids"]
+    if resolution is not None:
+        if resolution["pending"]:
+            bot_scope_service.mark_scope_pending(instance)
+        else:
+            bot_scope_service.apply_scope(instance, resolution=resolution)
+        await bot_scope_service.supersede_pending_approvals(
+            db, instance_id=str(instance.id), note="范围已变更"
+        )
+    elif requested_visibility != "team":
+        bot_scope_service.reset_scope(instance)
+        await bot_scope_service.supersede_pending_approvals(
+            db, instance_id=str(instance.id), note="实例已不是团队范围"
+        )
     instance.plane_workspace_id = new_plane_ws or None
     instance.plane_workspace_key = new_plane_ws
     instance.plane_workspace_slug = str((plane_workspace or {}).get("workspace_slug") or "")
@@ -1926,6 +2319,15 @@ async def update_instance(
     instance.last_intent_hash = intent_hash
     instance.updated_at = utc_now_naive()
     await _ensure_toggle_automations(db, instance=instance, kinds=newly_enabled, now=instance.updated_at)
+    if resolution is not None and resolution["pending"]:
+        await bot_scope_service.create_scope_approval(
+            db,
+            instance=instance,
+            user=user,
+            scope=scope_request or {},
+            reason=scope_reason,
+            request_id=request_id,
+        )
     await db.commit()
 
     if old_plane_ws and (visibility_changed or new_plane_ws != old_plane_ws):
@@ -1961,8 +2363,35 @@ async def archive_instance(
         raise BotError("bot_forbidden", "工作区实例请在 Plane「工作区设置 › Bot」中下架")
     if not is_owner(instance, user):
         raise BotError("bot_forbidden", "只有启用者可以移除该 Bot")
+    return await _apply_archive(
+        db, instance=instance, payload=payload, action="archive", actor_uid=str(user.uid)
+    )
+
+
+async def _apply_archive(
+    db: AsyncSession,
+    *,
+    instance: BotInstance,
+    payload: dict[str, Any],
+    action: str,
+    actor_uid: str,
+    before_commit=None,
+) -> BotInstance:
+    """执行归档写入与 Plane 撤绑；owner 归档与代归档共用同一写入路径。
+
+    Args:
+        db: 调用方事务的数据库会话。
+        instance: 目标实例。
+        payload: 归档请求体，含幂等键与可选版本。
+        action: 幂等意图动作名（``archive`` 或 ``admin_archive``）。
+        actor_uid: 执行者标识，仅用于日志。
+        before_commit: 可选的异步回调，在提交前写入强制审计事实。
+
+    Returns:
+        归档后的实例。
+    """
     request_id = _require_request_id(payload.get("request_id"))
-    intent_hash = _intent_hash({"action": "archive", "revision": payload.get("revision")})
+    intent_hash = _intent_hash({"action": action, "revision": payload.get("revision")})
     if instance.last_request_id == request_id:
         if instance.last_intent_hash != intent_hash:
             raise BotError("bot_request_conflict", "request_id 已被不同载荷复用")
@@ -1991,11 +2420,14 @@ async def archive_instance(
     instance.last_request_id = request_id
     instance.last_intent_hash = intent_hash
     instance.updated_at = now
+    if before_commit is not None:
+        await before_commit()
     await db.commit()
     logger.info(
-        "bot instance archived: instance=%s owner=%s revision=%s",
+        "bot instance archived: instance=%s actor=%s action=%s revision=%s",
         instance.id,
-        user.uid,
+        actor_uid,
+        action,
         instance.revision,
     )
 
@@ -2011,6 +2443,75 @@ async def archive_instance(
         await BotRepository(db).delete_call(f"bind:{instance.id}")
         await db.commit()
     return instance
+
+
+async def archive_instance_as_superadmin(
+    db: AsyncSession,
+    *,
+    user: User,
+    instance_id: str,
+    payload: dict[str, Any],
+    request=None,
+) -> BotInstance:
+    """主 PI 与管理员代 owner 归档实例：必填原因、回显 owner 并写强制审计。
+
+    Args:
+        db: 调用方事务的数据库会话。
+        user: 执行代归档的平台权限持有者。
+        instance_id: 显式实例标识。
+        payload: 请求体，含 ``request_id``、``reason``、``owner_uid`` 与可选 ``revision``。
+        request: 可选的 HTTP 请求，用于记录来源 IP。
+
+    Returns:
+        归档后的实例。
+
+    Raises:
+        BotError: 实例不存在、工作区实例、越权、缺少原因、owner 回显不一致或实例已归档。
+    """
+    require_enabled()
+    instance = await BotRepository(db).get_instance(str(instance_id))
+    if instance is None:
+        raise BotError("bot_instance_not_found", "实例不存在或不可见")
+    if instance.visibility == "workspace":
+        raise BotError("bot_forbidden", "工作区实例请在 Plane「工作区设置 › Bot」中下架")
+    await bot_scope_service.require_platform_authority(
+        db, user=user, workspace_id=str(instance.plane_workspace_id or "")
+    )
+    reason = str(payload.get("reason") or "").strip()
+    if not reason:
+        raise BotError("bot_invalid_request", "代归档必须填写原因")
+    if str(payload.get("owner_uid") or "") != str(instance.owner_uid):
+        raise BotError("bot_invalid_request", "owner_uid 与实例所有者不一致")
+    if instance.archived_at and str(payload.get("request_id") or "") != str(instance.last_request_id or ""):
+        # 同键重放保持幂等；新的代归档请求不能静默成功并丢掉原因。
+        raise BotError("bot_instance_archived", "该 Bot 已移除，不能重复代归档")
+
+    async def write_audit() -> None:
+        await log_operation(
+            db,
+            int(user.id),
+            bot_scope_service.ADMIN_ARCHIVE_OPERATION,
+            json.dumps(
+                {
+                    "instance_id": str(instance.id),
+                    "owner_uid": str(instance.owner_uid),
+                    "actor_uid": str(user.uid),
+                    "reason": reason,
+                },
+                ensure_ascii=False,
+                sort_keys=True,
+            ),
+            request,
+        )
+
+    return await _apply_archive(
+        db,
+        instance=instance,
+        payload=payload,
+        action="admin_archive",
+        actor_uid=str(user.uid),
+        before_commit=write_audit,
+    )
 
 
 async def reactivate_instance(
@@ -4413,6 +4914,7 @@ __all__ = [
     "answer_item",
     "append_item_event",
     "archive_instance",
+    "archive_instance_as_superadmin",
     "bot_metadata_for_instances",
     "build_task_envelope",
     "can_manage_instance",
@@ -4422,12 +4924,14 @@ __all__ = [
     "create_automation",
     "create_instance",
     "create_item",
+    "decide_instance_scope_approval",
     "decision_expired",
     "delete_automation",
     "dispatch",
     "expire_decision",
     "fail_item",
     "get_instance",
+    "get_instance_governance",
     "get_bot_definition",
     "get_item_for_user",
     "import_plans",
@@ -4438,6 +4942,8 @@ __all__ = [
     "list_overview_items",
     "list_run_events",
     "list_runs",
+    "list_scope_approvals",
+    "list_scope_options",
     "list_team_options",
     "list_visible_instances",
     "mark_item_in_progress",
@@ -4448,6 +4954,7 @@ __all__ = [
     "project_item",
     "reactivate_instance",
     "recent_dedup_exists",
+    "refresh_instance_scope_now",
     "render_run_prompt",
     "require_askable",
     "require_enabled",
@@ -4471,6 +4978,7 @@ __all__ = [
     "workspace_subscriptions",
     "bind_instance_now",
     "bind_payload",
+    "effective_bind_payload",
     "cancel_run",
     "get_run",
 ]

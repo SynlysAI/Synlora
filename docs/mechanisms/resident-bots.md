@@ -75,13 +75,20 @@ Plane 导出的每项旧计划带稳定 `plan_id`、`legacy-plan-<plan_id>` 幂�
 
 ## 生命周期与可见性
 
-个人实例只对 owner 可见，团队实例对指定部门或成员可见；Synlora 平台管理员不会因角色获得查看或管理他人个人、团队实例的权限。工作区实例由当前 Plane 工作区管理员按工作区管理，平台观测仍只读聚合指标，不返回个人实例内容。
+个人实例只对 owner 可见；团队实例按可见范围快照判定，范围只能引用 Plane 科研小组或「全员可见」，部门与成员名单载荷已停用。Synlora 平台管理员不会因角色获得查看或管理他人个人、团队实例的权限，主 PI、Plane 研究管理员与超级管理员只通过审批与代归档两个受控入口介入。工作区实例由当前 Plane 工作区管理员按工作区管理，平台观测仍只读聚合指标，不返回个人实例内容。
 
 显式带 `plane_workspace` 启用或接入工作区前，服务先确认当前 Synlora 用户已有该工作区的 `plane_account_links` 映射；缺少映射返回 `plane_account_not_linked`，不先创建空实例。自动继承唯一工作区时映射已经由查询确认。临时绑定失败保持 `PENDING_BINDING` 并写入 `binding_error=binding_failed`；映射在重试期间消失时写入 `plane_account_not_linked`。绑定或撤绑 outbox 重试耗尽只记录失败，不再把实例改成 `INVALID(binding_revoked)`。
 
 个人与团队实例的 owner 可通过 `POST /api/bots/{instance_id}/archive` 移除实例：停止新派发、接受建议、重跑与调度，撤销 Plane 绑定、写入 `archived_at` 并把状态置为 `PAUSED`。归档实例保留只读历史；定义修改、记忆写入/撤销/审阅、自动化修改/删除以及归档后新产生的整理结果都按 `bot_instance_archived` 拒绝，已有事项仍可查看和关闭。`GET /api/bots` 与 `/api/v1/bots` 默认 `archived=exclude`，owner 可用 `include` 或 `only` 读取归档历史。再次调用 `POST /api/bots/{instance_id}/reactivate`（或同作用域重新启用）复用原实例并恢复历史，不创建同名副本；原实例带 Plane 工作区但账号映射已失效时拒绝恢复并保留归档状态。工作区实例不下架到个人作用域，仍由 Plane 工作区设置管理上下架。接口不提供物理删除，事项、运行、记忆与审计全部保留。
 
 归档后即使绑定或订阅同步仍有失败重试，列表可见性、调度领取、事件匹配、任务订阅和派发校验都会先排除 `archived_at`。数据库迁移 business schema v21 增加 `archived_at` 与 `binding_error`；历史 `INVALID(binding_revoked)` 仅作为旧数据保留并按接入失败展示，不再生成新记录。
+
+### 可见范围、审批与代归档
+
+- **范围快照**：创建、变更与批准时按 Plane 组织成员解析并写入 `team_member_uids`，读取与派发只用本地快照。`POST /api/bots/{instance_id}/scope/refresh` 显式刷新；快照超过 7 天在派发前按 owner 身份实时复核，失败以 `bot_scope_unverified` 拒绝派发。全员范围的快照是该 Plane 工作区已关联的 Synlora 账号，同一 Plane 账号关联多个 Synlora 账号时显式失败。存量部门与成员名单实例仍按旧语义可见，但不能再创建或扩大。
+- **创建与审批**：普通成员只能直接生效自己担任 `OWNER`、`PI` 或 `UNIT_ADMIN` 的小组；超出范围与全员可见先落成 team 实例并标记 `scope_pending`，可见性收敛为 owner，同时写一条 `bot_scope_approval_requests`。待审批实例使用独立 `scope_key`，不阻塞同范围可直接生效的创建；同一实例只保留一份待裁决申请，范围变更时旧申请置为 `SUPERSEDED`。`GET /api/bots/scope-approvals` 只对主 PI、Plane 研究管理员与超级管理员开放，不带 `workspace_id` 时按账号已关联的 Plane 工作区逐个判定权限；`POST /api/bots/{instance_id}/scope-approval/decide` 批准时重新解析成员并写审计，解析结果仍是待审批或实例已不是团队可见性时拒绝。
+- **代归档**：`POST /api/bots/{instance_id}/admin-archive` 只接受个人与团队实例，必填原因并回显 `owner_uid`，归档与 `operation_logs` 审计在同一事务提交；已归档实例上的新请求以 `bot_instance_archived` 拒绝，同 `request_id` 重放保持幂等；不提供代为重新启用。owner 从 `GET /api/bots/{instance_id}/governance` 读到归档人与原因。
+- **通知同意**：Plane 侧按实例记录本人接收同意，站内、邮件与 webhook 三个渠道投递前统一过滤，同意开关在 Bot 业务页头；owner 启用时自动同意，其余成员默认未同意。该改动随 Plane 仓库发布，未部署到 92 与 93。
 
 ## 工作区绑定与生命周期命令
 

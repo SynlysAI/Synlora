@@ -12,12 +12,43 @@ from sqlalchemy import select
 
 from test_plane_agent_manifest_api import PLANE_USER, WORKSPACE, integration  # noqa: F401
 from yuxi.repositories.bot_repository import BotRepository
-from yuxi.services import bot_service
+from yuxi.services import bot_service, plane_bot_client
 from yuxi.services.bot_errors import BotError
 from yuxi.services.plane_auth_service import issue_plane_delegated_token
 from yuxi.storage.postgres.models_business import AgentRun, BotInstance, PlaneAccountLink, User
 
 pytestmark = pytest.mark.integration
+
+# 概览用例只关心可见性聚合；小组范围成员由各用例登记，判定仍走真实范围解析。
+SCOPE_UNITS: dict[str, list[str]] = {}
+
+
+@pytest.fixture(autouse=True)
+def _bot_scope_stub(monkeypatch):
+    """把 Plane 组织范围读取换成按登记成员返回的替身。"""
+
+    async def fake_fetch_bot_scopes(db, *, user, workspace_id, org_unit_ids=None):
+        units = [
+            {
+                "org_unit_id": str(unit_id),
+                "name": f"小组 {str(unit_id)[:8]}",
+                "unit_type": "TEAM",
+                "business_category": "BASIC_RESEARCH",
+                "depth": 2,
+                "member_plane_user_ids": list(SCOPE_UNITS.get(str(unit_id), [])),
+            }
+            for unit_id in SCOPE_UNITS
+        ]
+        return {
+            "schema_version": plane_bot_client.BOT_SCOPES_SCHEMA_VERSION,
+            "authority": {"is_main_pi": False, "is_research_admin": False, "is_workspace_admin": False},
+            "memberships": [{**unit, "org_role": "OWNER", "is_primary": True} for unit in units],
+            "manageable_units": units,
+            "requested_units": units,
+        }
+
+    monkeypatch.setattr(plane_bot_client, "fetch_bot_scopes", fake_fetch_bot_scopes)
+    SCOPE_UNITS.clear()
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -40,7 +71,14 @@ async def _member(integration):
         return await db.scalar(select(User).where(User.uid == "manifest-member"))
 
 
-async def _add_instance(integration, *, owner: User, slug: str = "plane-topic-patrol", **overrides) -> BotInstance:
+async def _add_instance(
+    integration,
+    *,
+    owner: User,
+    slug: str = "plane-topic-patrol",
+    scope_members: list[str] | None = None,
+    **overrides,
+) -> BotInstance:
     """直接建一个不经过 Plane 绑定的实例，供概览过滤测试使用。"""
     async with integration.db() as db:
         payload = {
@@ -51,6 +89,31 @@ async def _add_instance(integration, *, owner: User, slug: str = "plane-topic-pa
             "concurrency_limit": 2,
         }
         payload.update(overrides)
+        if scope_members is not None:
+            # 新范围模型：团队实例引用一个科研小组，成员快照来自真实账号映射。
+            workspace_id = str(uuid.uuid4())
+            unit_id = str(uuid.uuid4())
+            plane_user_ids: list[str] = []
+            for uid in scope_members:
+                member = await db.scalar(select(User).where(User.uid == uid))
+                link = PlaneAccountLink(
+                    account_link_id=f"overview-scope-link-{uuid.uuid4().hex[:12]}",
+                    plane_workspace_id=workspace_id,
+                    plane_user_id=f"overview-scope-user-{uuid.uuid4().hex[:12]}",
+                    synlora_user_id=int(member.id),
+                    synlora_username=member.username,
+                )
+                db.add(link)
+                await db.flush()
+                plane_user_ids.append(str(link.plane_user_id))
+            SCOPE_UNITS[unit_id] = plane_user_ids
+            payload["visibility"] = "team"
+            payload["scope"] = {"org_unit_ids": [unit_id]}
+            payload["plane_workspace"] = {
+                "workspace_id": workspace_id,
+                "workspace_slug": "lab",
+                "ask_scope": "members",
+            }
         has_workspace = bool(payload.get("plane_workspace"))
         if has_workspace:
             workspace_id = str(payload["plane_workspace"].get("workspace_id") or "")
@@ -162,12 +225,7 @@ async def _add_item(
 async def test_overview_items_aggregate_askable_instances_with_stable_pagination(integration):
     member = await _member(integration)
     personal = await _add_instance(integration, owner=member)
-    team = await _add_instance(
-        integration,
-        owner=member,
-        visibility="team",
-        team={"department_ids": [member.department_id], "user_uids": [member.uid]},
-    )
+    team = await _add_instance(integration, owner=member, scope_members=[member.uid])
     paused = await _add_instance(integration, owner=member, slug="plane-experiment-watch")
     async with integration.db() as db:
         paused_row = await db.get(BotInstance, paused.id)
@@ -248,10 +306,7 @@ async def test_decision_payload_answer_overview_and_run_events_follow_effective_
     async with integration.db() as db:
         superadmin = await db.scalar(select(User).where(User.uid == "manifest-superadmin"))
     team = await _add_instance(
-        integration,
-        owner=member,
-        visibility="team",
-        team={"department_ids": [], "user_uids": [member.uid, superadmin.uid]},
+        integration, owner=member, scope_members=[member.uid, superadmin.uid]
     )
     item_id = await _add_item(
         integration,

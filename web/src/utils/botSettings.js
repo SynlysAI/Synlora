@@ -44,6 +44,41 @@ export const buildBotNotificationPatch = (notification, baseline = {}) => {
   return Object.keys(patch).length ? patch : null
 }
 
+/** 比较两次范围选择是否一致；申请理由不算范围改动。 */
+const sameScopeSelection = (left, right) => {
+  const leftIds = [...(left?.orgUnitIds || [])].map(String).sort()
+  const rightIds = [...(right?.orgUnitIds || [])].map(String).sort()
+  return (
+    Boolean(left?.allWorkspace) === Boolean(right?.allWorkspace) &&
+    leftIds.length === rightIds.length &&
+    leftIds.every((id, index) => id === rightIds[index])
+  )
+}
+
+/**
+ * 判断本次保存是否会提交可见范围；未改动的范围不进 payload，
+ * 待审批与存量名单实例才能保存与范围无关的设置。
+ *
+ * @param {object} options
+ * @param {object} options.instance 当前实例，提供已保存的可见性。
+ * @param {object} options.form 当前表单。
+ * @param {object | null} [options.scopeBaseline] 已保存或已申请的范围；缺省时视为需要提交。
+ * @param {boolean} [options.workspaceLocked] 工作区实例不允许改范围。
+ * @returns {boolean} 是否会在 payload 中带上 scope。
+ */
+export const botScopeWillBeSaved = ({
+  instance,
+  form,
+  scopeBaseline = null,
+  workspaceLocked = false
+}) => {
+  if (workspaceLocked || form.visibility !== 'team') return false
+  // 从非团队切到团队时后端要求必须带范围。
+  if (instance?.visibility !== 'team') return true
+  if (!scopeBaseline) return true
+  return !sameScopeSelection(form.scope, scopeBaseline)
+}
+
 /** 按当前设置模块构造实例 PATCH，保证一次保存不会带上其他模块的草稿。 */
 export const buildBotSettingsInstancePayload = ({
   section,
@@ -51,6 +86,7 @@ export const buildBotSettingsInstancePayload = ({
   form,
   approvalBaseline,
   notificationBaseline,
+  scopeBaseline = null,
   workspaceLocked = false,
   approvalLocked = false
 }) => {
@@ -62,7 +98,14 @@ export const buildBotSettingsInstancePayload = ({
     if (!workspaceLocked && form.visibility !== instance.visibility) {
       payload.visibility = form.visibility
     }
-    if (!workspaceLocked && form.visibility === 'team') payload.team = form.team
+    if (botScopeWillBeSaved({ instance, form, scopeBaseline, workspaceLocked })) {
+      // 可见范围只走科研小组与全员标记；旧的部门与成员名单已停用。
+      payload.scope = {
+        org_unit_ids: [...(form.scope?.orgUnitIds || [])],
+        all_workspace: Boolean(form.scope?.allWorkspace)
+      }
+      if (form.scope?.reason) payload.scope_reason = form.scope.reason
+    }
   } else if (section === 'automation') {
     payload.memory_enabled = form.memoryEnabled
     payload.look_around_enabled = form.lookAroundEnabled

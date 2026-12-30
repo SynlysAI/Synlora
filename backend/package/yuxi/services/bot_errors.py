@@ -50,6 +50,11 @@ ERROR_STATUS: dict[str, int] = {
     "bot_plane_binding_required": 409,
     "bot_plane_context_missing": 409,
     "plane_workspace_required": 422,
+    # 可见范围治理：范围请求非法、需审批、审批不存在或已裁决、快照过期且无法复核。
+    "bot_scope_invalid": 422,
+    "bot_scope_approval_not_found": 404,
+    "bot_scope_approval_decided": 409,
+    "bot_scope_unverified": 503,
 }
 
 

@@ -65,36 +65,35 @@
       </div>
 
       <div v-if="form.visibility === 'team'" class="field">
-        <span>团队成员</span>
-        <div v-if="teamOptions.departments.length" class="member-list">
-          <label v-for="department in teamOptions.departments" :key="department.id" class="option">
+        <span>科研小组</span>
+        <div v-if="scopeUnits.length" class="member-list">
+          <label v-for="unit in scopeUnits" :key="unit.org_unit_id" class="option">
             <input
-              v-model="form.team.department_ids"
+              v-model="form.scope.org_unit_ids"
               type="checkbox"
-              :value="department.id"
+              :value="unit.org_unit_id"
             />
-            <span>{{ department.name }}</span>
+            <span>{{ unit.name }}（{{ unit.member_count }} 人）</span>
           </label>
         </div>
-        <input
-          v-if="teamOptions.users.length"
-          v-model="memberQuery"
-          type="search"
-          placeholder="搜索成员"
-          aria-label="搜索团队成员"
-        />
-        <div v-if="filteredTeamMembers.length" class="member-list">
-          <label v-for="member in filteredTeamMembers" :key="member.uid" class="option">
-            <input
-              v-model="form.team.user_uids"
-              type="checkbox"
-              :value="member.uid"
-            />
-            <span>{{ member.name }}</span>
-          </label>
-        </div>
-        <p v-else-if="!teamOptions.users.length" class="muted small">没有可选成员，可先用个人可见性创建。</p>
-        <p v-else class="muted small">没有匹配的成员。</p>
+        <template v-else>
+          <p v-if="scopeOptionsLoading" class="muted small">正在读取科研小组…</p>
+          <p v-else-if="scopeOptionsError" class="muted small">
+            {{ scopeOptionsError }}
+            <button type="button" class="text-btn" @click="loadScopeOptions">重试</button>
+          </p>
+          <p v-else class="muted small">
+            你所在或可管理的小组为空，可先用个人可见性创建。
+          </p>
+        </template>
+        <label class="option">
+          <input v-model="form.scope.all_workspace" type="checkbox" />
+          <span>
+            覆盖整个工作区{{
+              scopeOptions.allWorkspaceAllowed ? '（可直接生效）' : '（需管理员审批）'
+            }}
+          </span>
+        </label>
       </div>
 
       <label class="check-row">
@@ -160,15 +159,16 @@ const draft = ref(null)
 const parsingError = ref('')
 const error = ref('')
 const avatarOpen = ref(false)
-const memberQuery = ref('')
-const teamOptions = reactive({ departments: [], users: [] })
+const scopeOptions = reactive({ units: [], requestableUnits: [], allWorkspaceAllowed: false })
+const scopeOptionsError = ref('')
+const scopeOptionsLoading = ref(false)
 const form = reactive({
   name: '',
   purpose: '',
   avatar: { kind: 'builtin', key: 'general-bot' },
   visibility: 'personal',
   memory_enabled: false,
-  team: { department_ids: [], user_uids: [] }
+  scope: { org_unit_ids: [], all_workspace: false }
 })
 
 const rawResult = computed(
@@ -188,13 +188,27 @@ const capabilityText = computed(() => {
   return parts.join(' · ')
 })
 
-const filteredTeamMembers = computed(() => {
-  const query = memberQuery.value.trim().toLowerCase()
-  if (!query) return teamOptions.users
-  return teamOptions.users.filter((member) =>
-    `${member.name || ''} ${member.uid || ''}`.toLowerCase().includes(query)
-  )
-})
+const scopeUnits = computed(() => [...scopeOptions.units, ...scopeOptions.requestableUnits])
+
+/** 读取可见范围候选项；失败时保留错误并允许重试，不伪装成「小组为空」。 */
+const loadScopeOptions = async () => {
+  if (scopeOptionsLoading.value) return
+  scopeOptionsLoading.value = true
+  scopeOptionsError.value = ''
+  try {
+    const response = await botApi.listScopeOptions()
+    scopeOptions.units = Array.isArray(response?.units) ? response.units : []
+    scopeOptions.requestableUnits = Array.isArray(response?.requestable_units)
+      ? response.requestable_units
+      : []
+    scopeOptions.allWorkspaceAllowed = Boolean(response?.all_workspace_allowed)
+  } catch (failure) {
+    scopeOptionsError.value =
+      failure?.response?.data?.detail?.message || failure?.message || '可见范围候选项暂时无法读取'
+  } finally {
+    scopeOptionsLoading.value = false
+  }
+}
 
 const parseResult = (raw) => {
   if (raw == null || raw === '') return null
@@ -230,7 +244,7 @@ const applyDraft = (value) => {
   form.avatar = { ...(payload.avatar || payload.declaration?.avatar || { kind: 'builtin', key: 'general-bot' }) }
   form.visibility = payload.visibility === 'team' ? 'team' : 'personal'
   form.memory_enabled = Boolean(payload.memory_enabled)
-  form.team = { department_ids: [], user_uids: [] }
+  form.scope = { org_unit_ids: [], all_workspace: false }
 }
 
 watch(
@@ -243,23 +257,20 @@ watch(
 
 watch(
   () => form.visibility,
-  async (visibility) => {
-    if (visibility !== 'team' || teamOptions.users.length) return
-    try {
-      const response = await botApi.listTeamOptions()
-      teamOptions.departments = Array.isArray(response?.departments) ? response.departments : []
-      teamOptions.users = Array.isArray(response?.users) ? response.users : []
-    } catch {
-      teamOptions.users = []
-      teamOptions.departments = []
-    }
+  (visibility) => {
+    if (visibility !== 'team' || scopeUnits.value.length) return
+    void loadScopeOptions()
   }
 )
 
 const continueConfiguration = async () => {
   if (!draft.value) return
-  if (form.visibility === 'team' && !form.team.user_uids.length && !form.team.department_ids.length) {
-    error.value = '团队可见性至少选择一个部门或成员'
+  if (
+    form.visibility === 'team' &&
+    !form.scope.org_unit_ids.length &&
+    !form.scope.all_workspace
+  ) {
+    error.value = '团队可见性至少选择一个科研小组，或勾选覆盖整个工作区'
     return
   }
   error.value = ''
@@ -280,7 +291,7 @@ const continueConfiguration = async () => {
     avatar: { ...form.avatar },
     visibility: form.visibility,
     memory_enabled: form.memory_enabled,
-    team: { ...form.team }
+    scope: { ...form.scope }
   }
   try {
     sessionStorage.setItem(
@@ -522,6 +533,15 @@ const continueConfiguration = async () => {
 
 .muted {
   color: var(--color-text-tertiary);
+}
+
+.text-btn {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--main-color);
+  font-size: 10px;
+  cursor: pointer;
 }
 
 .small {

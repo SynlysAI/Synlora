@@ -134,6 +134,28 @@ export const botApi = {
 
   listTeamOptions: () => apiGet('/api/bots/team-options'),
 
+  /** 可见范围候选项：可直接生效的小组、需审批的小组与全员可见资格。 */
+  listScopeOptions: (workspaceId = '') =>
+    apiGet(`/api/bots/scope-options${queryString({ workspace_id: workspaceId })}`),
+
+  /** 待裁决的可见范围申请；只有主 PI、管理员与超级管理员可读。 */
+  listScopeApprovals: (workspaceId = '', limit = 200) =>
+    apiGet(`/api/bots/scope-approvals${queryString({ workspace_id: workspaceId, limit })}`),
+
+  /** 实例的范围治理事实：生效范围、最近申请与最近一次代归档。 */
+  getGovernance: (instanceId) => apiGet(`/api/bots/${encodeURIComponent(instanceId)}/governance`),
+
+  /** 按当前 Plane 组织成员显式刷新范围快照。 */
+  refreshScope: (instanceId) => apiPost(`/api/bots/${encodeURIComponent(instanceId)}/scope/refresh`, {}),
+
+  /** 批准或驳回一条可见范围申请。 */
+  decideScopeApproval: (instanceId, payload) =>
+    apiPost(`/api/bots/${encodeURIComponent(instanceId)}/scope-approval/decide`, payload),
+
+  /** 主 PI 与管理员按显式实例标识代 owner 归档。 */
+  adminArchiveInstance: (instanceId, payload) =>
+    apiPost(`/api/bots/${encodeURIComponent(instanceId)}/admin-archive`, payload),
+
   createDraft: (payload) => apiPost('/api/bots/drafts', payload),
 
   getDraft: (draftId) => apiGet(`/api/bots/drafts/${encodeURIComponent(draftId)}`),
