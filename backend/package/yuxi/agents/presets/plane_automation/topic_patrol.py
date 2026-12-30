@@ -63,6 +63,22 @@ max_stages_per_chain（每条链最多读取的阶段数）和 grace_hours（逾
 - 不要在结果里写级别、收件人或处置动作，这些由 Plane 决定。
 - 巡检语言使用中文，标识保留原文。"""
 
+_ENVELOPE_RULE_OLD = "结果信封的顶层字段恰好是 schema、task、run_id、summary、findings 五个，不得增减："
+_ENVELOPE_RULE_NEW = "结果信封的顶层字段是 schema、task、run_id、summary、findings；只有运行规则明确允许时才附带 report，不得增减其它字段："
+_SUMMARY_RULE = "- summary 一两句话：巡检了几条链、覆盖了哪些阶段、未覆盖什么；无发现时说明依据。"
+_BODY_RULE = (
+    "- 默认不写 report：只有运行规则明确允许正文时才写 report.markdown，用 markdown 分段、列表或表格，"
+    "结论先行；不写图片与外链，不写提示词、令牌或工具参数。"
+)
+
+# 上一版人设就是当前字面量：仍使用它的预置在下次 ensure_preset 时升级，更早的历史版本未登记。
+if SYSTEM_PROMPT.count(_ENVELOPE_RULE_OLD) != 1 or SYSTEM_PROMPT.count(_SUMMARY_RULE) != 1:
+    raise ValueError("人设锚点必须恰好出现一次，避免静默不升级")
+PREVIOUS_SYSTEM_PROMPT = SYSTEM_PROMPT
+SYSTEM_PROMPT = SYSTEM_PROMPT.replace(_ENVELOPE_RULE_OLD, _ENVELOPE_RULE_NEW).replace(
+    _SUMMARY_RULE, f"{_SUMMARY_RULE}\n{_BODY_RULE}"
+)
+
 PRESET = AgentPreset(
     slug="plane-topic-patrol",
     name="课题巡检",
@@ -71,6 +87,7 @@ PRESET = AgentPreset(
         "使用运行时注入的只读 Plane 工具，不执行写操作。"
     ),
     backend_id="ChatbotAgent",
+    superseded_system_prompts=(PREVIOUS_SYSTEM_PROMPT,),
     context={
         "system_prompt": SYSTEM_PROMPT,
         "tools": [],

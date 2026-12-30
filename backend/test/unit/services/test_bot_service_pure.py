@@ -764,3 +764,28 @@ def test_build_decision_combines_parallel_approval_requests():
     assert decision["tool"]["name"] == "execute ×2"
     assert "result-a.json" in decision["tool"]["args_preview"]
     assert "result-b.json" in decision["tool"]["args_preview"]
+
+
+def test_strip_optional_body_only_drops_report_next_to_findings():
+    """非人工派发运行剥离 findings 附带的正文；人工派发与 report 分支原样保留。"""
+    envelope = {
+        "schema": "plane-agent-result.v1",
+        "task": "research.topic_patrol",
+        "run_id": "bot:1",
+        "summary": "巡检完成",
+        "findings": [{"title": "阶段停滞", "evidence_refs": ["stage:2"], "confidence": 0.8}],
+        "report": {"markdown": "## 结论\n正文"},
+    }
+
+    for source in ("SCHEDULE", "EVENT", "LOOK_AROUND", "MEMORY_UPKEEP"):
+        trimmed = bot_run_service.strip_optional_body(envelope, source=source)
+        assert "report" not in trimmed
+        assert trimmed["findings"] == envelope["findings"]
+        assert trimmed["summary"] == "巡检完成"
+        assert "report" in envelope
+
+    assert bot_run_service.strip_optional_body(envelope, source="DISPATCH") is envelope
+
+    report_only = {key: value for key, value in envelope.items() if key != "findings"}
+    assert bot_run_service.strip_optional_body(report_only, source="SCHEDULE") is report_only
+    assert bot_run_service.strip_optional_body(None, source="SCHEDULE") is None

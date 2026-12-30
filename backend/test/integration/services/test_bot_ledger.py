@@ -505,6 +505,88 @@ async def test_workspace_reenable_rebinds_existing_instance(env, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_unattended_run_drops_optional_body_and_dispatch_keeps_it(env, monkeypatch):
+    """非人工派发运行剥离 findings 附带的正文，人工派发保留正文。"""
+    async with env.factory() as db:
+        instance = await _create_instance(db, env, concurrency_limit=2)
+        _attach_test_workspace(instance)
+        user = await _user(db, env)
+
+        async def fake_authorize(*args, **kwargs):
+            return {
+                "run_grant_id": "grant-optional-body",
+                "expires_at": utc_now_naive() + timedelta(minutes=5),
+                "context": {"changed_chains": []},
+            }
+
+        monkeypatch.setattr(bot_service.plane_bot_client, "authorize_run", fake_authorize)
+        automation = await bot_service.create_automation(
+            db,
+            user=user,
+            instance=instance,
+            payload={
+                "request_id": f"auto-body-{uuid.uuid4().hex[:12]}",
+                "kind": "SCHEDULE",
+                "schedule": {"every": "daily", "at": "08:00", "timezone": "Asia/Shanghai"},
+                "params": {"lookback_days": 3},
+                "enabled": True,
+            },
+        )
+        scheduled = await bot_service.run_automation_now(
+            db,
+            user=user,
+            instance=instance,
+            automation=automation,
+            request_id=f"now-body-{uuid.uuid4().hex[:12]}",
+        )
+        dispatched = await bot_service.dispatch(
+            db,
+            user=user,
+            instance=instance,
+            intent="巡检本课题的进度风险",
+            request_id=f"dispatch-body-{uuid.uuid4().hex[:12]}",
+        )
+
+        for item in (scheduled, dispatched):
+            run = await db.scalar(select(AgentRun).where(AgentRun.id == item.run_id))
+            output = Message(
+                conversation_id=run.conversation_id,
+                role="assistant",
+                content=json.dumps(
+                    {
+                        "schema": "plane-agent-result.v1",
+                        "task": "research.topic_patrol",
+                        "run_id": f"bot:{item.id}",
+                        "summary": "巡检了 1 条链。",
+                        "findings": [{"title": "阶段停滞", "evidence_refs": ["stage:2"], "confidence": 0.8}],
+                        "report": {"markdown": "## 结论\n阶段停滞。"},
+                    },
+                    ensure_ascii=False,
+                ),
+                message_type="text",
+                run_id=run.id,
+            )
+            db.add(output)
+            await db.flush()
+            run.status = "completed"
+            run.output_message_id = output.id
+            run.finished_at = utc_now_naive()
+        await db.commit()
+
+        for item in (scheduled, dispatched):
+            await bot_run_service.project_bot_run(db, item=item)
+            await db.refresh(item)
+
+        assert scheduled.source == "SCHEDULE"
+        assert scheduled.closed_reason == "completed"
+        assert "report" not in scheduled.result["envelope"]
+        assert scheduled.result["envelope"]["findings"][0]["title"] == "阶段停滞"
+        assert scheduled.evidence_refs == ["stage:2"]
+        assert dispatched.source == "DISPATCH"
+        assert dispatched.result["envelope"]["report"]["markdown"] == "## 结论\n阶段停滞。"
+
+
+@pytest.mark.asyncio
 async def test_successive_notification_deltas_merge_overrides(env):
     """连续提交通知增量时保留先前覆盖，而不是整对象替换。"""
     async with env.factory() as db:

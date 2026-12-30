@@ -435,6 +435,27 @@ def extract_result_envelope(text: str) -> dict[str, Any] | None:
     return payload
 
 
+def strip_optional_body(envelope: dict[str, Any] | None, *, source: str) -> dict[str, Any] | None:
+    """非人工派发运行剥离 findings 附带的可选正文。
+
+    定时与无值守运行的结果由 Plane 的严格读取方消费，findings 伴随 report 会被判非法并丢掉结果
+    摘要与通知；正文只是可选能力，剥离后事项仍按声明分支收敛。声明为 report 的分支不含
+    findings，不受影响。
+
+    Args:
+        envelope: 模型输出的结果信封；没有信封时为 None。
+        source: 事项来源，人工派发为 ``DISPATCH``。
+
+    Returns:
+        需要剥离时返回不含 ``report`` 的新信封，否则原样返回。
+    """
+    if not isinstance(envelope, dict) or source == "DISPATCH":
+        return envelope
+    if "findings" not in envelope or "report" not in envelope:
+        return envelope
+    return {key: value for key, value in envelope.items() if key != "report"}
+
+
 def valid_weekly_report_envelope(envelope: dict[str, Any] | None, *, item: BotItem) -> bool:
     """校验专用周报 Bot 的最终信封，避免缺报告仍收敛为完成。"""
     if not isinstance(envelope, dict):
@@ -527,6 +548,10 @@ async def project_bot_run(db: AsyncSession, *, item: BotItem) -> None:
         if run.status == "completed":
             text = await _load_output_text(db, run)
             envelope = extract_result_envelope(text)
+            trimmed = strip_optional_body(envelope, source=str(item.source or ""))
+            if trimmed is not envelope:
+                logger.warning("bot optional body dropped: item=%s source=%s", item.id, item.source)
+            envelope = trimmed
             roles = (instance.manifest_snapshot or {}).get("capabilities", {}).get("roles") or []
             if "research.weekly_report" in roles:
                 if not valid_weekly_report_envelope(envelope, item=item):

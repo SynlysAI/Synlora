@@ -104,7 +104,21 @@ def test_preset_discovery_includes_shipping_roles():
     assert experiment.bot.capabilities.roles == ["research.experiment_watch"]
     assert experiment.bot.notification_defaults is not None
     assert experiment.bot.notification_defaults.recipients.roles == ["mentor", "main_pi"]
-    assert all(not preset.superseded_system_prompts for slug, preset in found.items() if slug != "plane-alert-judge")
+    # 三个巡检预置默认不写正文，只由派发运行规则放开；旧人设登记在 superseded 列表用于升级。
+    for slug in ("plane-topic-patrol", "plane-experiment-watch", "plane-gfz-patrol"):
+        preset = found[slug]
+        prompt = preset.context["system_prompt"]
+        assert "默认不写 report" in prompt
+        assert "只有运行规则明确允许时才附带 report" in prompt
+        assert len(preset.superseded_system_prompts) == 1
+        assert preset.superseded_system_prompts[0] != prompt
+        assert "顶层字段恰好是 schema、task、run_id、summary、findings 五个" in preset.superseded_system_prompts[0]
+    assert all(
+        not preset.superseded_system_prompts
+        for slug, preset in found.items()
+        if slug
+        not in {"plane-alert-judge", "plane-topic-patrol", "plane-experiment-watch", "plane-gfz-patrol"}
+    )
     gfz = found["plane-gfz-patrol"]
     assert gfz.bot is not None
     assert gfz.bot.capabilities is not None
