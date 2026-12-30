@@ -17,7 +17,7 @@ Owner：web/src/components/bots/BotChatPanel.vue
 契约与读取方（Plane 拥有 schema，Synlora 存快照）：
 
 - `plane-agent-result.v1` 的分支约束从 `oneOf` 改为 `anyOf`，并用 `not` 保持 `data` 与其它分支互斥；顶层属性集、`additionalProperties: false`、`report` 仅 `{markdown}`、`summary` 上限全部不变。
-- `parse_result_envelope` 增加 `allow_report_with_findings` 开关，默认关闭；只有常驻 Bot 事项流打开，定时计划读取方保持严格，避免正文进入 `plan.last_result`。
+- 常驻 Bot 事项流读取方接受 `findings`+`report`，但在校验前丢弃正文，`parse_result_envelope` 保持严格；定时计划读取方同样严格，避免正文进入 `plan.last_result`。
 - 事项流仍只写 `result_summary` 与 `landed_refs`，Plane 镜像与通知不保存正文；Synlora 事项结果仍保存整封信封。
 
 Synlora Bot 页：
@@ -42,7 +42,7 @@ Plane Dock：
 
 | 验收主张 | 失败面 | 语义 Owner | 直接证据 / 命令 | 负向案例 | 当前结果 |
 | --- | --- | --- | --- | --- | --- |
-| findings 结果可携带可选 report 正文 | 读取方拒绝新组合，事项结果被丢弃 | Plane 的 plane-agent-result.v1.json 与 parse_result_envelope | Plane pytest plane/tests/unit/research/test_agent_task_result_envelope.py 与 plane/tests/contract/app/test_agent_task_schema_contracts.py，Synlora pytest test/unit/services/test_bot_contract_schemas.py | 未知字段、data 共存与默认严格参数仍被拒绝 | Passed |
+| findings 结果可携带可选 report 正文 | 读取方拒绝新组合，事项结果被丢弃 | Plane 的 plane-agent-result.v1.json 与 bot_items 的信封校验 | Plane pytest plane/tests/unit/research/test_bot_items_envelope.py 与 plane/tests/contract/app/test_agent_task_schema_contracts.py，Synlora pytest test/unit/services/test_bot_contract_schemas.py | 未知字段与 data 共存仍被拒绝；去掉丢弃正文后用例会失败在整条结果被丢弃 | Passed |
 | 对话正文按 markdown 渲染且不产生外链或自动加载 | 模型输出被当作可信导航地址 | web/src/utils/botMarkdown.js 与 web/src/components/common/MarkdownPreview.vue | node --test test/unit/botMarkdown.test.js | 跨源图片与链接降级为文本，data 与 javascript 协议被拒绝 | Passed |
 | 发现卡片与依据不暴露模型内部信号 | 置信度等内部字段进入用户界面 | web/src/utils/botChat.js | node --test test/unit/botChat.test.js | 断言发现不含 confidence，未知分类不显示标签 | Passed |
 | 对话内过程只读本人可见的事项事件 | 越权读取他人事项过程 | backend/package/yuxi/services/bot_service.py | 待重跑 test/integration/api/test_bot_chat_api.py 与事项事件隔离用例 | 另一成员读取同一实例返回 404 | Not run |

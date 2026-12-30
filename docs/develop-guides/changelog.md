@@ -8,7 +8,7 @@
 
 ### 常驻 Bot 对话的结构化回复与阅读体验
 
-- `plane-agent-result.v1` 允许 `findings` 结果额外携带可选 `report.markdown` 正文；Plane 常驻 Bot 事项流接受该组合，定时计划读取方保持严格；Plane 镜像与通知不保存正文，Synlora 事项结果仍保存整封信封。
+- `plane-agent-result.v1` 允许 `findings` 结果额外携带可选 `report.markdown` 正文；Plane 常驻 Bot 事项流接受该组合并在校验前丢弃正文，定时计划读取方保持严格；Plane 镜像与通知不保存正文，Synlora 事项结果仍保存整封信封。
 - Synlora Bot 页与 Plane Dock 的对话回复改为「结论 + markdown 正文 + 发现卡片 + 依据 + 可展开过程」；正文超过 20000 字符截断并提示，跨源图片与链接降级为文本，可执行预览省略。
 - 课题巡检、实验记录巡检与 GFZ 巡检三个预置的人设默认不写正文，只有派发运行规则放开可选 `report.markdown`，旧人设会在下次启动时升级；非人工派发运行在投影终态时剥离 `findings` 附带的正文，`plane-alert-judge` 与声明为 `report` 的分支不受影响；真实页面验证待补。
 - 决策见 [常驻 Bot 对话的结构化回复与阅读体验](./decisions/proposed/2026-12-30-bot-chat-structured-reply.md)。
