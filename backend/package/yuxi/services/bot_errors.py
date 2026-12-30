@@ -19,6 +19,8 @@ ERROR_STATUS: dict[str, int] = {
     "bot_decision_expired": 409,
     "bot_decision_already_answered": 409,
     "bot_run_busy": 429,
+    # Plane 实例并发授权超限：瞬时冲突，可重试，不把事项收敛为 failed。
+    "bot_grant_in_flight": 409,
     "bot_run_not_found": 404,
     "bot_unattended_not_approved": 403,
     "bot_quota_exceeded": 429,

@@ -121,6 +121,8 @@ CHAT_HISTORY_ITEMS = 6
 CHAT_HISTORY_TEXT_LIMIT = 1200
 TOPIC_PATROL_ROLE = "research.topic_patrol"
 PLANE_AUTOMATION_KINDS = frozenset({"SCHEDULE", "EVENT", "LOOK_AROUND"})
+# 授权失败里属于瞬时冲突、可原样重试的错误码；其余授权失败按 failed 收敛。
+RETRYABLE_AUTHORIZE_CODES = frozenset({"bot_grant_in_flight"})
 
 
 def _bot_run_service():
@@ -3400,7 +3402,11 @@ async def _start_run_for_item(
     envelope: dict[str, Any] | None = None,
     intent: str | None = None,
 ) -> None:
-    """取授权（需要 Plane 数据时）并起跑；授权失败即不运行。"""
+    """取授权（需要 Plane 数据时）并起跑；授权失败即不运行。
+
+    并发授权超限是瞬时冲突：回滚本次未提交的事项、状态与幂等源键后原样抛出，事项保持可重试；
+    其余授权失败把事项收敛为 ``failed`` 并提交。
+    """
     if prompt is None and envelope is None:
         raise BotError("bot_invalid_request", "运行缺少任务输入")
     authorize_params = (
@@ -3427,7 +3433,10 @@ async def _start_run_for_item(
                 target=target,
                 params=authorize_params,
             )
-        except BotError:
+        except BotError as exc:
+            if exc.code in RETRYABLE_AUTHORIZE_CODES:
+                await db.rollback()
+                raise
             await _close(db, item=item, reason="failed", summary="授权失败，本次没有运行")
             await db.commit()
             raise

@@ -651,6 +651,102 @@ async def test_start_run_merges_plane_context_and_passes_params(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_start_run_rolls_back_on_retryable_authorize_failure(monkeypatch):
+    """并发授权超限是瞬时冲突：回滚本次改动，不关闭事项、不提交。"""
+    captured: dict = {}
+
+    async def busy_authorize_run(*args, **kwargs):
+        raise BotError("bot_grant_in_flight", "该实例的并发授权已达上限，请稍后再试")
+
+    async def fake_close(*args, **kwargs):
+        captured["closed"] = True
+
+    class FakeDB:
+        async def scalar(self, stmt):
+            return SimpleNamespace(uid="u1")
+
+        async def commit(self):
+            captured["committed"] = True
+
+        async def rollback(self):
+            captured["rolled_back"] = True
+
+    monkeypatch.setattr(bot_service.plane_bot_client, "authorize_run", busy_authorize_run)
+    monkeypatch.setattr(bot_service, "_close", fake_close)
+    envelope = bot_service.build_task_envelope(
+        task="research.topic_patrol",
+        run_id="bot:item",
+        scope={"workspace_id": "w1", "target_type": "WORKSPACE", "target_id": "w1"},
+        params={},
+        context={"source": "dispatch"},
+    )
+
+    with pytest.raises(BotError) as failure:
+        await bot_service._start_run_for_item(
+            FakeDB(),
+            instance=_instance(plane_workspace_id="w1"),
+            item=_item(),
+            agent=SimpleNamespace(),
+            run_uid="u1",
+            kind="dispatch",
+            request_id="req-retryable",
+            envelope=envelope,
+            intent="巡检本课题",
+        )
+
+    assert failure.value.code == "bot_grant_in_flight"
+    assert captured == {"rolled_back": True}
+
+
+@pytest.mark.asyncio
+async def test_start_run_closes_item_on_terminal_authorize_failure(monkeypatch):
+    """终态授权失败仍把事项收敛为 failed 并提交，不回滚。"""
+    captured: dict = {}
+
+    async def denied_authorize_run(*args, **kwargs):
+        raise BotError("plane_authorize_denied", "Plane 拒绝了本次运行授权", details={"reason": "not_member"})
+
+    async def fake_close(*args, **kwargs):
+        captured["closed"] = True
+
+    class FakeDB:
+        async def scalar(self, stmt):
+            return SimpleNamespace(uid="u1")
+
+        async def commit(self):
+            captured["committed"] = True
+
+        async def rollback(self):
+            captured["rolled_back"] = True
+
+    monkeypatch.setattr(bot_service.plane_bot_client, "authorize_run", denied_authorize_run)
+    monkeypatch.setattr(bot_service, "_close", fake_close)
+    envelope = bot_service.build_task_envelope(
+        task="research.topic_patrol",
+        run_id="bot:item",
+        scope={"workspace_id": "w1", "target_type": "WORKSPACE", "target_id": "w1"},
+        params={},
+        context={"source": "dispatch"},
+    )
+
+    with pytest.raises(BotError) as failure:
+        await bot_service._start_run_for_item(
+            FakeDB(),
+            instance=_instance(plane_workspace_id="w1"),
+            item=_item(),
+            agent=SimpleNamespace(),
+            run_uid="u1",
+            kind="dispatch",
+            request_id="req-terminal",
+            envelope=envelope,
+            intent="巡检本课题",
+        )
+
+    assert failure.value.code == "plane_authorize_denied"
+    assert captured == {"closed": True, "committed": True}
+
+
+@pytest.mark.asyncio
 async def test_plane_authorize_forwards_manifest_params_and_returns_context(monkeypatch):
     captured = {}
 
@@ -683,6 +779,49 @@ async def test_plane_authorize_forwards_manifest_params_and_returns_context(monk
 
     assert captured["payload"]["params"] == {"lookback_days": 7}
     assert grant["context"]["changed_chains"][0]["ref"]["id"] == "chain-1"
+
+
+@pytest.mark.asyncio
+async def test_plane_authorize_run_maps_409_by_plane_code(monkeypatch):
+    """409 按 Plane 的 code 分派：并发超限可重试、请求冲突显式冲突、未知 409 仍是本地并发语义。"""
+    monkeypatch.setattr(plane_bot_client, "resolve_plane_user_id", lambda *args, **kwargs: _async_value("plane-user-1"))
+    monkeypatch.setattr(plane_bot_client, "_base_url", lambda workspace_id: "http://plane.test")
+
+    async def authorize_with(status_code: int, body: dict) -> BotError:
+        async def fake_post(**kwargs):
+            return httpx.Response(status_code, json=body)
+
+        monkeypatch.setattr(plane_bot_client, "_post", fake_post)
+        with pytest.raises(BotError) as failure:
+            await plane_bot_client.authorize_run(
+                object(),
+                user=SimpleNamespace(uid="u1"),
+                workspace_id="workspace-1",
+                instance_id="instance-1",
+                bot_slug="plane-topic-patrol",
+                kind="dispatch",
+                request_id="request-1",
+            )
+        return failure.value
+
+    in_flight = await authorize_with(409, {"code": "grant_in_flight", "message": "grant_in_flight"})
+    assert in_flight.code == "bot_grant_in_flight"
+    assert in_flight.status_code == 409
+    assert in_flight.details == {}
+
+    conflict = await authorize_with(409, {"code": "bot_request_conflict", "message": "bot_request_conflict"})
+    assert conflict.code == "bot_request_conflict"
+    assert conflict.status_code == 409
+    assert conflict.details == {}
+
+    unknown = await authorize_with(409, {"message": "conflict"})
+    assert unknown.code == "bot_run_busy"
+    assert unknown.status_code == 429
+    assert unknown.message == "Plane 返回未知冲突，本次未运行"
+
+    denied = await authorize_with(403, {"code": "plane_authorize_denied", "reason": "not_member"})
+    assert denied.code == "plane_authorize_denied"
+    assert denied.details == {"reason": "not_member"}
 
 
 @pytest.mark.asyncio

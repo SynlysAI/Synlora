@@ -35,7 +35,7 @@
 
 派发、定时、事件和四处看看先解析可见实例并创建事项；需要 Plane 数据的运行在起跑前调用 `authorize-run`，按提问者或启用者身份取得短时 grant。夜间整理不取 grant，也不装配本地工具或 Plane 工具。接受建议、重跑与自动化立即运行遵守实例和用户并发上限；人工派发、重跑与立即运行在容量锁后再次读取幂等事项，重放不会恢复终态或重复起跑。
 
-运行复用 AgentRun 的状态、lease 与输出事实，以 `run_type=bot` 隔离会话和 Workdir。终态写结果信封、关闭事项并调用 `settle`；授权失败、Plane 不可达、实例失效或并发额度不足均记录稳定错误码，不创建半成品运行。回答、接受建议与关闭先锁定并刷新事项行；同一人工动作重放按调用方、载荷与事项事件幂等，跨调用方或换载荷返回 `bot_request_conflict`。
+运行复用 AgentRun 的状态、lease 与输出事实，以 `run_type=bot` 隔离会话和 Workdir。终态写结果信封、关闭事项并调用 `settle`；授权失败、Plane 不可达、实例失效或并发额度不足均记录稳定错误码，不创建半成品运行。其中 Plane 实例并发授权超限（`bot_grant_in_flight`，HTTP 409）是瞬时冲突：回滚本次未提交的事项、状态与幂等源键后原样抛出，事项保持可重试，不写 `item.closed`；其余授权失败仍把事项收敛为 `failed` 并提交。已关闭事项不再进入 Plane 统一待办，失败只在 Bot 面板与通知渠道可见（待 Plane 侧发布后生效）。回答、接受建议与关闭先锁定并刷新事项行；同一人工动作重放按调用方、载荷与事项事件幂等，跨调用方或换载荷返回 `bot_request_conflict`。接受建议的 Plane 授权幂等键由 `botgrant:{item.id}` 派生，客户端换新 `request_id` 不会改变它，因此授权段的 `bot_request_conflict` 不能靠换键规避，当前不可达。人工 `run-now`（`run_automation_now`）遇可重试授权失败时不更新自动化 `last_*`（既有行为），调度与触发路径会记 `last_status=bot_grant_in_flight`。无值守 `SCHEDULE` 的可重试要等下一次调度（`next_run_at` 已提前推进并提交，回滚后既无事项也无立即重试）；`EVENT` 触发因去重记录被回滚可重投递重试。
 
 终态信封仍按 `plane-agent-result.v1` 校验 schema 字段；`findings` 类结果可以额外携带 `report.markdown` 作为给请求者阅读的正文，`summary` 保持一两句话并继续用于通知、列表与下一轮历史。读取方可以按场景更严格：Plane 常驻 Bot 事项流接受该组合，Plane 定时计划仍只接受声明分支，正文不进入 Plane 的镜像与通知。
 

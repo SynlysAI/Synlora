@@ -32,6 +32,7 @@ from yuxi.services.bot_errors import BotError
 from yuxi.storage.postgres.models_business import (
     Agent,
     AgentRun,
+    BotAutomation,
     BotInstance,
     BotItem,
     BotOutboxCall,
@@ -4938,6 +4939,557 @@ async def test_accept_and_rerun_respect_instance_concurrency(env):
         assert accept_busy.value.code == "bot_run_busy"
         await db.refresh(suggestion)
         assert suggestion.status == "SUGGESTED"
+
+
+@pytest.mark.asyncio
+async def test_accept_keeps_suggestion_when_grant_in_flight_and_retries(env, monkeypatch):
+    """接受建议遇到并发授权超限时保持可重试：无关闭与接受事件，换新请求可再次接受。"""
+    async with env.factory() as db:
+        user = await _user(db, env)
+        instance = await _create_instance(db, env, concurrency_limit=2)
+        _attach_test_workspace(instance)
+        await db.commit()
+        item = await bot_service.create_item(
+            db,
+            instance=instance,
+            source="LOOK_AROUND",
+            status="SUGGESTED",
+            title="补充巡检",
+            intent="补充巡检",
+            requester={"kind": "user", "uid": str(user.uid), "label": user.username},
+            request_id=f"suggestion-{uuid.uuid4().hex[:12]}",
+        )
+        await db.commit()
+        item_id = str(item.id)
+        instance_id = str(instance.id)
+        accept_request_id = f"accept-{uuid.uuid4().hex[:12]}"
+
+        async def busy_authorize(*args, **kwargs):
+            raise BotError("bot_grant_in_flight", "该实例的并发授权已达上限，请稍后再试")
+
+        monkeypatch.setattr(bot_service.plane_bot_client, "authorize_run", busy_authorize)
+        with pytest.raises(BotError) as failure:
+            await bot_service.accept_suggestion(db, user=user, item=item, request_id=accept_request_id)
+        assert failure.value.code == "bot_grant_in_flight"
+        assert failure.value.status_code == 409
+        # 模拟调用方捕获后仍然提交：回滚必须已撤销本次状态与幂等源键。
+        await db.commit()
+
+    async with env.factory() as db:
+        stored = await BotRepository(db).get_item(item_id)
+        assert stored is not None
+        assert stored.status == "SUGGESTED"
+        assert stored.closed_reason is None
+        assert "item.closed" not in await _events(db, item_id)
+        assert await BotRepository(db).get_event_by_source_key(f"bot-accept:{item_id}:{accept_request_id}") is None
+
+    async with env.factory() as db:
+        async def grant_authorize(*args, **kwargs):
+            return {
+                "run_grant_id": "grant-retry",
+                "expires_at": utc_now_naive() + timedelta(minutes=5),
+                "context": {"changed_chains": []},
+            }
+
+        monkeypatch.setattr(bot_service.plane_bot_client, "authorize_run", grant_authorize)
+        user = await _user(db, env)
+        instance = await BotRepository(db).get_instance(instance_id)
+        item = await BotRepository(db).get_item(item_id)
+        accepted = await bot_service.accept_suggestion(
+            db,
+            user=user,
+            item=item,
+            request_id=f"accept-{uuid.uuid4().hex[:12]}",
+        )
+        assert accepted.status == "IN_PROGRESS"
+        assert accepted.run_id is not None
+
+
+@pytest.mark.asyncio
+async def test_dispatch_leaves_no_item_when_grant_in_flight(env, monkeypatch):
+    """派发遇到并发授权超限时不留事项行与事件，同一请求可以重新派发。"""
+
+    async def busy_authorize(*args, **kwargs):
+        raise BotError("bot_grant_in_flight", "该实例的并发授权已达上限，请稍后再试")
+
+    monkeypatch.setattr(bot_service.plane_bot_client, "authorize_run", busy_authorize)
+    async with env.factory() as db:
+        user = await _user(db, env)
+        instance = await _create_instance(db, env)
+        _attach_test_workspace(instance)
+        await db.commit()
+        instance_id = str(instance.id)
+        request_id = f"dispatch-{uuid.uuid4().hex[:12]}"
+        with pytest.raises(BotError) as failure:
+            await bot_service.dispatch(
+                db,
+                user=user,
+                instance=instance,
+                intent="巡检本课题",
+                request_id=request_id,
+            )
+        assert failure.value.code == "bot_grant_in_flight"
+        # 模拟调用方捕获后仍然提交：回滚必须已撤销本次新建的事项行。
+        await db.commit()
+
+    async with env.factory() as db:
+        assert await BotRepository(db).get_item_by_creation_request(request_id) is None
+        assert await BotRepository(db).list_items(instance_ids=[instance_id], limit=50) == []
+
+
+@pytest.mark.asyncio
+async def test_terminal_authorize_failure_still_closes_dispatch_item(env, monkeypatch):
+    """终态授权失败仍把事项收敛为 failed 并留下关闭事件，不回滚。"""
+
+    async def denied_authorize(*args, **kwargs):
+        raise BotError("plane_authorize_denied", "Plane 拒绝了本次运行授权", details={"reason": "not_member"})
+
+    monkeypatch.setattr(bot_service.plane_bot_client, "authorize_run", denied_authorize)
+    async with env.factory() as db:
+        user = await _user(db, env)
+        instance = await _create_instance(db, env)
+        _attach_test_workspace(instance)
+        await db.commit()
+        request_id = f"dispatch-{uuid.uuid4().hex[:12]}"
+        with pytest.raises(BotError) as failure:
+            await bot_service.dispatch(
+                db,
+                user=user,
+                instance=instance,
+                intent="巡检本课题",
+                request_id=request_id,
+            )
+        assert failure.value.code == "plane_authorize_denied"
+
+    async with env.factory() as db:
+        item = await BotRepository(db).get_item_by_creation_request(request_id)
+        assert item is not None
+        assert item.status == "CLOSED"
+        assert item.closed_reason == "failed"
+        assert "授权失败" in (item.summary or "")
+        assert "item.closed" in await _events(db, str(item.id))
+
+
+@pytest.mark.asyncio
+async def test_trigger_continues_after_retryable_grant_conflict(env, monkeypatch):
+    """同一事件触发里首个实例遇到并发授权超限后，其他实例仍能起跑并各自记账。"""
+    async with env.factory() as db:
+        user = await _user(db, env)
+        workspace_id = str(uuid.uuid4())
+        second_slug = f"bot-agent-{uuid.uuid4().hex[:8]}"
+
+        async def noop_subscriptions(*args, **kwargs):
+            return None
+
+        async def fake_bind(*args, **kwargs):
+            return False
+
+        async def fake_admin(*args, **kwargs):
+            return True
+
+        async def fake_management(_db, *, user, workspace_id, instance_id=None):
+            del user
+            return _management_view(workspace_id, instance_id or "", can_manage=False)
+
+        calls = {"count": 0}
+
+        async def flaky_authorize(*args, **kwargs):
+            calls["count"] += 1
+            if calls["count"] == 1:
+                raise BotError("bot_grant_in_flight", "该实例的并发授权已达上限，请稍后再试")
+            return {
+                "run_grant_id": f"grant-{calls['count']}",
+                "expires_at": utc_now_naive() + timedelta(minutes=5),
+                "context": {"changed_chains": []},
+            }
+
+        monkeypatch.setattr(bot_service, "sync_instance_subscriptions", noop_subscriptions)
+        monkeypatch.setattr(bot_service, "bind_instance_now", fake_bind)
+        monkeypatch.setattr(bot_service, "_is_live_workspace_admin", fake_admin)
+        monkeypatch.setattr(bot_service.plane_bot_client, "workspace_management", fake_management)
+        monkeypatch.setattr(bot_service.plane_bot_client, "authorize_run", flaky_authorize)
+        db.add(
+            Agent(
+                slug=second_slug,
+                backend_id="ChatbotAgent",
+                name="巡检 Bot 2",
+                description="测试用 Bot",
+                config_json={"context": {}, "bot": DECLARATION},
+                share_config={
+                    "version": 2,
+                    "read_scope": {"access_level": "user", "department_ids": [], "user_uids": [env.uid]},
+                    "manage_scope": None,
+                },
+                is_default=False,
+                is_subagent=False,
+                created_by=env.uid,
+                updated_by=env.uid,
+            )
+        )
+        await db.commit()
+
+        instance_ids: list[str] = []
+        for bot_slug in (env.slug, second_slug):
+            instance = await _create_instance(
+                db,
+                env,
+                bot_slug=bot_slug,
+                visibility="workspace",
+                plane_workspace={
+                    "workspace_id": workspace_id,
+                    "workspace_slug": "grant-retry",
+                    "ask_scope": "members",
+                },
+                concurrency_limit=2,
+                daily_unattended_limit=20,
+            )
+            instance.status = "ACTIVE"
+            await db.commit()
+            await bot_service.create_automation(
+                db,
+                user=user,
+                instance=instance,
+                payload={
+                    "request_id": f"trigger-auto-{uuid.uuid4().hex[:12]}",
+                    "kind": "EVENT",
+                    "events": [{"event_key": "work_item.status_changed", "filters": {}}],
+                },
+            )
+            instance_ids.append(str(instance.id))
+        await db.commit()
+
+        trigger = {
+            "trigger_id": str(uuid.uuid4()),
+            "plane_workspace_id": workspace_id,
+            "event_key": "work_item.status_changed",
+            "target": {"type": "issue", "id": str(uuid.uuid4())},
+            "occurred_at": utc_now_naive().isoformat(),
+            "payload": {"status": "Done"},
+            "dedup_key": f"work_item.status_changed:issue:grant-retry:{uuid.uuid4().hex}",
+        }
+        result = await bot_scheduler.process_bot_trigger(db, trigger=trigger)
+        assert result["matched"] == 2
+        assert result["started"] == 1
+        assert result["skipped"] == 1
+
+    async with env.factory() as db:
+        outcomes = []
+        for instance_id in instance_ids:
+            items = await BotRepository(db).list_items(instance_ids=[instance_id], limit=50)
+            automation = (await BotRepository(db).list_automations(instance_id))[0]
+            outcomes.append((len(items), automation.last_status))
+        assert sorted(outcomes) == [(0, "bot_grant_in_flight"), (1, "started")]
+
+
+@pytest.mark.asyncio
+async def test_trigger_skips_vanished_automations_without_aborting_batch(env, monkeypatch):
+    """当前迭代与未处理匹配的自动化行都被并发删除时，整批触发只跳过、不中断。"""
+    async with env.factory() as db:
+        user = await _user(db, env)
+        workspace_id = str(uuid.uuid4())
+        second_slug = f"bot-agent-{uuid.uuid4().hex[:8]}"
+
+        async def noop_subscriptions(*args, **kwargs):
+            return None
+
+        async def fake_bind(*args, **kwargs):
+            return False
+
+        async def fake_admin(*args, **kwargs):
+            return True
+
+        async def fake_management(_db, *, user, workspace_id, instance_id=None):
+            del user
+            return _management_view(workspace_id, instance_id or "", can_manage=False)
+
+        calls = {"count": 0}
+        automation_ids: list[str] = []
+
+        async def vanishing_authorize(*args, **kwargs):
+            calls["count"] += 1
+            if calls["count"] == 1:
+                # 模拟并发删除：当前与尚未处理的自动化行都已消失。
+                async with env.factory() as other:
+                    await other.execute(delete(BotAutomation).where(BotAutomation.id.in_(automation_ids)))
+                    await other.commit()
+                raise BotError("bot_grant_in_flight", "该实例的并发授权已达上限，请稍后再试")
+            return {
+                "run_grant_id": f"grant-{calls['count']}",
+                "expires_at": utc_now_naive() + timedelta(minutes=5),
+                "context": {"changed_chains": []},
+            }
+
+        monkeypatch.setattr(bot_service, "sync_instance_subscriptions", noop_subscriptions)
+        monkeypatch.setattr(bot_service, "bind_instance_now", fake_bind)
+        monkeypatch.setattr(bot_service, "_is_live_workspace_admin", fake_admin)
+        monkeypatch.setattr(bot_service.plane_bot_client, "workspace_management", fake_management)
+        monkeypatch.setattr(bot_service.plane_bot_client, "authorize_run", vanishing_authorize)
+        db.add(
+            Agent(
+                slug=second_slug,
+                backend_id="ChatbotAgent",
+                name="巡检 Bot 2",
+                description="测试用 Bot",
+                config_json={"context": {}, "bot": DECLARATION},
+                share_config={
+                    "version": 2,
+                    "read_scope": {"access_level": "user", "department_ids": [], "user_uids": [env.uid]},
+                    "manage_scope": None,
+                },
+                is_default=False,
+                is_subagent=False,
+                created_by=env.uid,
+                updated_by=env.uid,
+            )
+        )
+        await db.commit()
+
+        instance_ids: list[str] = []
+        for bot_slug in (env.slug, second_slug):
+            instance = await _create_instance(
+                db,
+                env,
+                bot_slug=bot_slug,
+                visibility="workspace",
+                plane_workspace={
+                    "workspace_id": workspace_id,
+                    "workspace_slug": "grant-retry",
+                    "ask_scope": "members",
+                },
+                concurrency_limit=2,
+                daily_unattended_limit=20,
+            )
+            instance.status = "ACTIVE"
+            await db.commit()
+            automation = await bot_service.create_automation(
+                db,
+                user=user,
+                instance=instance,
+                payload={
+                    "request_id": f"vanish-auto-{uuid.uuid4().hex[:12]}",
+                    "kind": "EVENT",
+                    "events": [{"event_key": "work_item.status_changed", "filters": {}}],
+                },
+            )
+            automation_ids.append(str(automation.id))
+            instance_ids.append(str(instance.id))
+        await db.commit()
+
+        trigger = {
+            "trigger_id": str(uuid.uuid4()),
+            "plane_workspace_id": workspace_id,
+            "event_key": "work_item.status_changed",
+            "target": {"type": "issue", "id": str(uuid.uuid4())},
+            "occurred_at": utc_now_naive().isoformat(),
+            "payload": {"status": "Done"},
+            "dedup_key": f"work_item.status_changed:issue:vanish:{uuid.uuid4().hex}",
+        }
+        result = await bot_scheduler.process_bot_trigger(db, trigger=trigger)
+
+    assert result["matched"] == 2
+    assert result["started"] == 0
+    assert result["skipped"] == 2
+    async with env.factory() as db:
+        for instance_id in instance_ids:
+            assert await BotRepository(db).list_items(instance_ids=[instance_id], limit=50) == []
+
+
+@pytest.mark.asyncio
+async def test_retryable_grant_rollback_survives_caller_commit(env, monkeypatch):
+    """调用方捕获异常后仍然提交时，回滚必须已撤销本次事项与幂等源键，不能留下半成品。"""
+
+    async def busy_authorize(*args, **kwargs):
+        raise BotError("bot_grant_in_flight", "该实例的并发授权已达上限，请稍后再试")
+
+    monkeypatch.setattr(bot_service.plane_bot_client, "authorize_run", busy_authorize)
+    async with env.factory() as db:
+        user = await _user(db, env)
+        instance = await _create_instance(db, env, concurrency_limit=2)
+        _attach_test_workspace(instance)
+        await db.commit()
+        instance_id = str(instance.id)
+        suggestion = await bot_service.create_item(
+            db,
+            instance=instance,
+            source="LOOK_AROUND",
+            status="SUGGESTED",
+            title="补充巡检",
+            intent="补充巡检",
+            requester={"kind": "user", "uid": str(user.uid), "label": user.username},
+            request_id=f"suggestion-{uuid.uuid4().hex[:12]}",
+        )
+        await db.commit()
+        item_id = str(suggestion.id)
+        accept_request_id = f"accept-{uuid.uuid4().hex[:12]}"
+
+        with pytest.raises(BotError) as accept_failure:
+            await bot_service.accept_suggestion(db, user=user, item=suggestion, request_id=accept_request_id)
+        assert accept_failure.value.code == "bot_grant_in_flight"
+        # 模拟 bot_task 中间件：捕获异常后外层会话仍然提交。
+        await db.commit()
+
+    async with env.factory() as db:
+        stored = await BotRepository(db).get_item(item_id)
+        assert stored is not None
+        assert stored.status == "SUGGESTED"
+        assert stored.closed_reason is None
+        assert "item.closed" not in await _events(db, item_id)
+        assert await BotRepository(db).get_event_by_source_key(f"bot-accept:{item_id}:{accept_request_id}") is None
+
+        user = await _user(db, env)
+        instance = await BotRepository(db).get_instance(instance_id)
+        dispatch_request_id = f"dispatch-{uuid.uuid4().hex[:12]}"
+        with pytest.raises(BotError) as dispatch_failure:
+            await bot_service.dispatch(
+                db,
+                user=user,
+                instance=instance,
+                intent="巡检本课题",
+                request_id=dispatch_request_id,
+            )
+        assert dispatch_failure.value.code == "bot_grant_in_flight"
+        await db.commit()
+
+    async with env.factory() as db:
+        assert await BotRepository(db).get_item_by_creation_request(dispatch_request_id) is None
+
+
+@pytest.mark.asyncio
+async def test_due_automation_leaves_no_item_when_grant_in_flight(env, monkeypatch):
+    """到期领取遇到并发授权超限时不留事项行，自动化只记可重试错误码。"""
+
+    async def busy_authorize(*args, **kwargs):
+        raise BotError("bot_grant_in_flight", "该实例的并发授权已达上限，请稍后再试")
+
+    monkeypatch.setattr(bot_service.plane_bot_client, "authorize_run", busy_authorize)
+    async with env.factory() as db:
+        user = await _user(db, env)
+        instance = await _create_instance(db, env, concurrency_limit=2, daily_unattended_limit=20)
+        _attach_test_workspace(instance)
+        instance.status = "ACTIVE"
+        await db.commit()
+        instance_id = str(instance.id)
+        automation = await bot_service.create_automation(
+            db,
+            user=user,
+            instance=instance,
+            payload={
+                "request_id": f"due-auto-{uuid.uuid4().hex[:12]}",
+                "kind": "SCHEDULE",
+                "schedule": {"every": "daily", "at": "08:00", "timezone": "Asia/Shanghai"},
+                "params": {"lookback_days": 3},
+            },
+        )
+        automation.next_run_at = utc_now_naive() - timedelta(minutes=1)
+        await db.commit()
+        automation_id = str(automation.id)
+
+        summary = await bot_scheduler.claim_and_run_due_automations(limit=5)
+
+    assert summary["failed"] == 1
+    async with env.factory() as db:
+        assert await BotRepository(db).list_items(instance_ids=[instance_id], limit=50) == []
+        stored = await BotRepository(db).get_automation(automation_id)
+        assert stored is not None
+        assert stored.last_status == "bot_grant_in_flight"
+        assert stored.last_item_id is None
+
+
+@pytest.mark.asyncio
+async def test_accept_replay_same_request_id_reauthorizes_after_grant_in_flight(env, monkeypatch):
+    """回滚后同 request_id 重放会重新授权，而不是命中幂等返回旧结果。"""
+    calls = {"count": 0}
+
+    async def flaky_authorize(*args, **kwargs):
+        calls["count"] += 1
+        if calls["count"] == 1:
+            raise BotError("bot_grant_in_flight", "该实例的并发授权已达上限，请稍后再试")
+        return {
+            "run_grant_id": f"grant-{calls['count']}",
+            "expires_at": utc_now_naive() + timedelta(minutes=5),
+            "context": {"changed_chains": []},
+        }
+
+    monkeypatch.setattr(bot_service.plane_bot_client, "authorize_run", flaky_authorize)
+    async with env.factory() as db:
+        user = await _user(db, env)
+        instance = await _create_instance(db, env, concurrency_limit=2)
+        _attach_test_workspace(instance)
+        await db.commit()
+        item = await bot_service.create_item(
+            db,
+            instance=instance,
+            source="LOOK_AROUND",
+            status="SUGGESTED",
+            title="补充巡检",
+            intent="补充巡检",
+            requester={"kind": "user", "uid": str(user.uid), "label": user.username},
+            request_id=f"suggestion-{uuid.uuid4().hex[:12]}",
+        )
+        await db.commit()
+        item_id = str(item.id)
+        accept_request_id = f"accept-{uuid.uuid4().hex[:12]}"
+
+        with pytest.raises(BotError) as failure:
+            await bot_service.accept_suggestion(db, user=user, item=item, request_id=accept_request_id)
+        assert failure.value.code == "bot_grant_in_flight"
+        assert calls["count"] == 1
+        # 模拟调用方捕获后仍然提交：回滚必须已撤销本次状态与幂等源键。
+        await db.commit()
+
+    async with env.factory() as db:
+        user = await _user(db, env)
+        item = await BotRepository(db).get_item(item_id)
+        accepted = await bot_service.accept_suggestion(db, user=user, item=item, request_id=accept_request_id)
+        assert accepted.status == "IN_PROGRESS"
+        assert accepted.run_id is not None
+        assert calls["count"] == 2
+        assert await BotRepository(db).get_event_by_source_key(f"bot-accept:{item_id}:{accept_request_id}") is not None
+
+
+@pytest.mark.asyncio
+async def test_rerun_leaves_no_item_when_grant_in_flight(env, monkeypatch):
+    """重跑遇到并发授权超限时不留新事项行，原已关闭事项保持不变。"""
+
+    async def busy_authorize(*args, **kwargs):
+        raise BotError("bot_grant_in_flight", "该实例的并发授权已达上限，请稍后再试")
+
+    monkeypatch.setattr(bot_service.plane_bot_client, "authorize_run", busy_authorize)
+    async with env.factory() as db:
+        user = await _user(db, env)
+        instance = await _create_instance(db, env, concurrency_limit=2)
+        _attach_test_workspace(instance)
+        await db.commit()
+        instance_id = str(instance.id)
+        closed = await bot_service.create_item(
+            db,
+            instance=instance,
+            source="DISPATCH",
+            status="CLOSED",
+            title="等待重跑",
+            intent="等待重跑",
+            requester={"kind": "user", "uid": str(user.uid), "label": user.username},
+            request_id=f"closed-{uuid.uuid4().hex[:12]}",
+        )
+        closed.closed_reason = "completed"
+        await db.commit()
+        closed_id = str(closed.id)
+        rerun_request_id = f"rerun-{uuid.uuid4().hex[:12]}"
+
+        with pytest.raises(BotError) as failure:
+            await bot_service.rerun_item(db, user=user, item=closed, request_id=rerun_request_id)
+        assert failure.value.code == "bot_grant_in_flight"
+        # 模拟调用方捕获后仍然提交：回滚必须已撤销本次新建的事项行。
+        await db.commit()
+
+    async with env.factory() as db:
+        assert await BotRepository(db).get_item_by_creation_request(rerun_request_id) is None
+        items = await BotRepository(db).list_items(instance_ids=[instance_id], limit=50)
+        assert [str(item.id) for item in items] == [closed_id]
+        stored = await BotRepository(db).get_item(closed_id)
+        assert stored is not None
+        assert stored.status == "CLOSED"
+        assert stored.closed_reason == "completed"
 
 
 @pytest.mark.asyncio

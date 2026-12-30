@@ -29,6 +29,8 @@ Plane 调用 `POST /api/v1/bots/import-plans`。每个计划带稳定 `plan_id`�
 
 运行创建失败时，派发、接受建议、重跑与自动化 `run-now` 返回已关闭的失败事项，并在响应与事项读取上带 `start_failed: true` 与稳定 `error_code`；同一调用者对同一动作和载荷重放 `request_id` 时返回同一事项，不重新起跑或追加运行事件，跨调用方或换载荷返回 `409 bot_request_conflict`。模型错误保留上游 code（如 `chat_model_not_found`），未知内部错误使用 `bot_run_start_failed`。对已关闭事项发起新的关闭请求返回 `409 bot_item_already_closed`，首次 `close_note` 不被覆盖；同一 `request_id` 的重放仍返回原事项。接受建议与重跑同样受实例和用户并发上限约束。
 
+授权阶段的 Plane 实例并发授权超限不走这条收敛：返回 `409 bot_grant_in_flight`，回滚本次未提交的事项、状态与幂等源键，事项保持可重试（接受建议回到 `SUGGESTED`，派发、重跑与无值守不留事项），同 `request_id` 重放或换新 `request_id` 都会重新授权；其余授权失败仍按 `failed` 收敛并提交。
+
 ## 观测与告警
 
 平台管理员可读取 `GET /api/bots/observability`，服务端可用 GET `/api/v1/bots/observability`。报告包含事项状态、运行失败率、决策响应时长、`PENDING_BINDING`、人工派发抽检和按实例、来源及是否无值守分类的模型用量。

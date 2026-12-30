@@ -351,8 +351,8 @@ async def authorize_run(
         ``research_context``、``plane_mcp``、``expires_at``。
 
     Raises:
-        BotError: ``plane_authorize_denied``（带 reason）、``bot_run_busy``（并发授权超限）
-            或 ``plane_unavailable``。
+        BotError: ``plane_authorize_denied``（带 reason）、``bot_grant_in_flight``（并发授权超限，
+            可重试）、``bot_request_conflict``、``bot_run_busy``（未知 409）或 ``plane_unavailable``。
     """
     plane_user_id = await resolve_plane_user_id(db, user, workspace_id)
     payload: dict[str, Any] = {
@@ -378,7 +378,19 @@ async def authorize_run(
             details={"reason": str(body.get("reason") or "not_member")},
         )
     if response.status_code == 409:
-        raise BotError("bot_run_busy", "该实例的并发授权已达上限")
+        # Plane 用 code 区分并发授权超限与请求冲突；未知 409 仍按 bot_run_busy 处理，不可重试。
+        plane_code = str(body.get("code") or "")
+        if plane_code == "grant_in_flight":
+            raise BotError(
+                "bot_grant_in_flight",
+                "该实例的并发授权已达上限，请稍后再试",
+            )
+        if plane_code == "bot_request_conflict":
+            raise BotError(
+                "bot_request_conflict",
+                "Plane 授权请求与已有授权冲突",
+            )
+        raise BotError("bot_run_busy", "Plane 返回未知冲突，本次未运行")
     if response.status_code >= 400:
         raise BotError("plane_unavailable", "Plane 授权服务不可用")
     grant = body.get("grant") if isinstance(body.get("grant"), dict) else body
