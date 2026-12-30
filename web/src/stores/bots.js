@@ -16,8 +16,9 @@ export const useBotsStore = defineStore('bots', () => {
   )
 
   const loadInstances = async ({ force = false } = {}) => {
-    if (isLoading.value) return instances.value
-    if (hasLoaded.value && !force) return instances.value
+    // 非强制调用保留在途与已加载去重；强制刷新必须发出新请求，
+    // 并发结果由 requestVersion 仲裁，最新请求决定 instances、error 与 isLoading。
+    if (!force && (isLoading.value || hasLoaded.value)) return instances.value
     const currentVersion = ++requestVersion
     isLoading.value = true
     error.value = ''

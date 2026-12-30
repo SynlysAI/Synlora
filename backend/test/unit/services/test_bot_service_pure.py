@@ -561,8 +561,126 @@ def test_task_envelope_and_prompt():
 
     prompt = bot_service.render_run_prompt(envelope, intent="巡检本课题")
     assert prompt.startswith("{")
-    assert prompt.endswith("用户意图：巡检本课题")
+    assert prompt.endswith("用户意图（本次运行）：\n巡检本课题")
     assert bot_service.render_run_prompt(envelope).count("用户意图") == 0
+
+
+def test_task_key_uses_query_role_only_for_dispatch():
+    """声明 administrative.query 的巡检实例把人工派发当查询任务，自动化仍用主角色。"""
+    instance = _instance(
+        bot_slug="plane-gfz-patrol",
+        manifest_snapshot={"capabilities": {"roles": ["administrative.gfz_patrol", "administrative.query"]}},
+    )
+
+    assert bot_service._task_key(instance, kind="dispatch") == "administrative.query"
+    for kind in ("automation", "event", "look_around"):
+        assert bot_service._task_key(instance, kind=kind) == "administrative.gfz_patrol"
+    assert bot_service._task_key(instance) == "administrative.gfz_patrol"
+    # 没有声明查询角色的 Bot 仍沿用主角色。
+    assert bot_service._task_key(_instance(), kind="dispatch") == "research.topic_patrol"
+    # 存量实例的旧快照只有主角色；升级定义修订写入新快照后才切到查询角色。
+    legacy = _instance(
+        bot_slug="plane-gfz-patrol",
+        manifest_snapshot={"capabilities": {"roles": ["administrative.gfz_patrol"]}},
+    )
+    assert bot_service._task_key(legacy, kind="dispatch") == "administrative.gfz_patrol"
+    legacy.manifest_snapshot = {"capabilities": {"roles": ["administrative.gfz_patrol", "administrative.query"]}}
+    assert bot_service._task_key(legacy, kind="dispatch") == "administrative.query"
+
+
+@pytest.mark.asyncio
+async def test_dispatch_params_inherits_schedule_automation(monkeypatch):
+    """派发缺省参数继承实例自动化参数；显式键优先，缺省键才查自动化并回落 schema 默认值。"""
+    schema = {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "project_query": {"type": "string", "default": "GFZ"},
+            "max_tasks_per_project": {"type": "integer", "minimum": 1, "maximum": 50, "default": 30},
+        },
+    }
+    instance = _instance(
+        manifest_snapshot={
+            "capabilities": {"roles": ["administrative.gfz_patrol"]},
+            "automation_defaults": {"params_schema": schema},
+        }
+    )
+
+    class _Repo:
+        def __init__(self, rows):
+            self.rows = rows
+            self.calls = 0
+
+        async def list_automations(self, instance_id):
+            self.calls += 1
+            return self.rows
+
+    enabled_schedule = SimpleNamespace(
+        kind="SCHEDULE",
+        enabled=True,
+        params={"project_query": "GFZ项目经费支出", "max_tasks_per_project": 50},
+    )
+    disabled_schedule = SimpleNamespace(
+        kind="SCHEDULE",
+        enabled=False,
+        params={"project_query": "旧项目", "max_tasks_per_project": 10},
+    )
+    look_around = SimpleNamespace(kind="LOOK_AROUND", enabled=True, params={"project_query": "四处看看"})
+    repo = _Repo([look_around, disabled_schedule, enabled_schedule])
+    monkeypatch.setattr(bot_service, "BotRepository", lambda db: repo)
+
+    assert await bot_service._dispatch_params(None, instance=instance, params=None) == {
+        "project_query": "GFZ项目经费支出",
+        "max_tasks_per_project": 50,
+    }
+    assert await bot_service._dispatch_params(None, instance=instance, params={"project_query": "另一个项目"}) == {
+        "project_query": "另一个项目",
+        "max_tasks_per_project": 50,
+    }
+    # 显式参数覆盖全部 schema 键时不再读取自动化。
+    assert await bot_service._dispatch_params(
+        None, instance=instance, params={"project_query": "另一个项目", "max_tasks_per_project": 5}
+    ) == {"project_query": "另一个项目", "max_tasks_per_project": 5}
+    assert repo.calls == 2
+
+    # 没有启用的 SCHEDULE 时退到任一 SCHEDULE，再退到任一启用的自动化，最后才是 schema 默认值。
+    monkeypatch.setattr(bot_service, "BotRepository", lambda db: _Repo([look_around, disabled_schedule]))
+    assert await bot_service._dispatch_params(None, instance=instance, params=None) == {
+        "project_query": "旧项目",
+        "max_tasks_per_project": 10,
+    }
+    monkeypatch.setattr(bot_service, "BotRepository", lambda db: _Repo([look_around]))
+    assert await bot_service._dispatch_params(None, instance=instance, params=None) == {
+        "project_query": "四处看看",
+        "max_tasks_per_project": 30,
+    }
+    monkeypatch.setattr(bot_service, "BotRepository", lambda db: _Repo([]))
+    assert await bot_service._dispatch_params(None, instance=instance, params=None) == {
+        "project_query": "GFZ",
+        "max_tasks_per_project": 30,
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad_params", [["lookback_days"], "lookback_days", 1])
+async def test_dispatch_params_rejects_non_object(bad_params):
+    """params 不是对象时按参数错误拒绝，不能抛 ValueError 或当成空对象。"""
+    instance = _instance(
+        manifest_snapshot={
+            "capabilities": {"roles": ["administrative.gfz_patrol"]},
+            "automation_defaults": {
+                "params_schema": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": {"lookback_days": {"type": "integer", "default": 7}},
+                }
+            },
+        }
+    )
+
+    with pytest.raises(BotError) as failure:
+        await bot_service._dispatch_params(None, instance=instance, params=bad_params)
+    assert failure.value.code == "bot_automation_invalid"
 
 
 def test_merge_task_context_prefers_local_source_fields():
@@ -646,8 +764,104 @@ async def test_start_run_merges_plane_context_and_passes_params(monkeypatch):
 
     assert captured["params"] == {"lookback_days": 7}
     assert captured["prompt"].find('"changed_chains"') >= 0
-    assert captured["prompt"].endswith("用户意图：巡检本课题")
+    assert captured["prompt"].endswith("用户意图（本次运行）：\n巡检本课题")
     assert captured["marked"] is True and captured["committed"] is True
+
+
+@pytest.mark.asyncio
+async def test_start_run_rolls_back_on_retryable_authorize_failure(monkeypatch):
+    """并发授权超限是瞬时冲突：回滚本次改动，不关闭事项、不提交。"""
+    captured: dict = {}
+
+    async def busy_authorize_run(*args, **kwargs):
+        raise BotError("bot_grant_in_flight", "该实例的并发授权已达上限，请稍后再试")
+
+    async def fake_close(*args, **kwargs):
+        captured["closed"] = True
+
+    class FakeDB:
+        async def scalar(self, stmt):
+            return SimpleNamespace(uid="u1")
+
+        async def commit(self):
+            captured["committed"] = True
+
+        async def rollback(self):
+            captured["rolled_back"] = True
+
+    monkeypatch.setattr(bot_service.plane_bot_client, "authorize_run", busy_authorize_run)
+    monkeypatch.setattr(bot_service, "_close", fake_close)
+    envelope = bot_service.build_task_envelope(
+        task="research.topic_patrol",
+        run_id="bot:item",
+        scope={"workspace_id": "w1", "target_type": "WORKSPACE", "target_id": "w1"},
+        params={},
+        context={"source": "dispatch"},
+    )
+
+    with pytest.raises(BotError) as failure:
+        await bot_service._start_run_for_item(
+            FakeDB(),
+            instance=_instance(plane_workspace_id="w1"),
+            item=_item(),
+            agent=SimpleNamespace(),
+            run_uid="u1",
+            kind="dispatch",
+            request_id="req-retryable",
+            envelope=envelope,
+            intent="巡检本课题",
+        )
+
+    assert failure.value.code == "bot_grant_in_flight"
+    assert captured == {"rolled_back": True}
+
+
+@pytest.mark.asyncio
+async def test_start_run_closes_item_on_terminal_authorize_failure(monkeypatch):
+    """终态授权失败仍把事项收敛为 failed 并提交，不回滚。"""
+    captured: dict = {}
+
+    async def denied_authorize_run(*args, **kwargs):
+        raise BotError("plane_authorize_denied", "Plane 拒绝了本次运行授权", details={"reason": "not_member"})
+
+    async def fake_close(*args, **kwargs):
+        captured["closed"] = True
+
+    class FakeDB:
+        async def scalar(self, stmt):
+            return SimpleNamespace(uid="u1")
+
+        async def commit(self):
+            captured["committed"] = True
+
+        async def rollback(self):
+            captured["rolled_back"] = True
+
+    monkeypatch.setattr(bot_service.plane_bot_client, "authorize_run", denied_authorize_run)
+    monkeypatch.setattr(bot_service, "_close", fake_close)
+    envelope = bot_service.build_task_envelope(
+        task="research.topic_patrol",
+        run_id="bot:item",
+        scope={"workspace_id": "w1", "target_type": "WORKSPACE", "target_id": "w1"},
+        params={},
+        context={"source": "dispatch"},
+    )
+
+    with pytest.raises(BotError) as failure:
+        await bot_service._start_run_for_item(
+            FakeDB(),
+            instance=_instance(plane_workspace_id="w1"),
+            item=_item(),
+            agent=SimpleNamespace(),
+            run_uid="u1",
+            kind="dispatch",
+            request_id="req-terminal",
+            envelope=envelope,
+            intent="巡检本课题",
+        )
+
+    assert failure.value.code == "plane_authorize_denied"
+    assert captured == {"closed": True, "committed": True}
 
 
 @pytest.mark.asyncio
@@ -683,6 +897,49 @@ async def test_plane_authorize_forwards_manifest_params_and_returns_context(monk
 
     assert captured["payload"]["params"] == {"lookback_days": 7}
     assert grant["context"]["changed_chains"][0]["ref"]["id"] == "chain-1"
+
+
+@pytest.mark.asyncio
+async def test_plane_authorize_run_maps_409_by_plane_code(monkeypatch):
+    """409 按 Plane 的 code 分派：并发超限可重试、请求冲突显式冲突、未知 409 仍是本地并发语义。"""
+    monkeypatch.setattr(plane_bot_client, "resolve_plane_user_id", lambda *args, **kwargs: _async_value("plane-user-1"))
+    monkeypatch.setattr(plane_bot_client, "_base_url", lambda workspace_id: "http://plane.test")
+
+    async def authorize_with(status_code: int, body: dict) -> BotError:
+        async def fake_post(**kwargs):
+            return httpx.Response(status_code, json=body)
+
+        monkeypatch.setattr(plane_bot_client, "_post", fake_post)
+        with pytest.raises(BotError) as failure:
+            await plane_bot_client.authorize_run(
+                object(),
+                user=SimpleNamespace(uid="u1"),
+                workspace_id="workspace-1",
+                instance_id="instance-1",
+                bot_slug="plane-topic-patrol",
+                kind="dispatch",
+                request_id="request-1",
+            )
+        return failure.value
+
+    in_flight = await authorize_with(409, {"code": "grant_in_flight", "message": "grant_in_flight"})
+    assert in_flight.code == "bot_grant_in_flight"
+    assert in_flight.status_code == 409
+    assert in_flight.details == {}
+
+    conflict = await authorize_with(409, {"code": "bot_request_conflict", "message": "bot_request_conflict"})
+    assert conflict.code == "bot_request_conflict"
+    assert conflict.status_code == 409
+    assert conflict.details == {}
+
+    unknown = await authorize_with(409, {"message": "conflict"})
+    assert unknown.code == "bot_run_busy"
+    assert unknown.status_code == 429
+    assert unknown.message == "Plane 返回未知冲突，本次未运行"
+
+    denied = await authorize_with(403, {"code": "plane_authorize_denied", "reason": "not_member"})
+    assert denied.code == "plane_authorize_denied"
+    assert denied.details == {"reason": "not_member"}
 
 
 @pytest.mark.asyncio
@@ -764,3 +1021,28 @@ def test_build_decision_combines_parallel_approval_requests():
     assert decision["tool"]["name"] == "execute ×2"
     assert "result-a.json" in decision["tool"]["args_preview"]
     assert "result-b.json" in decision["tool"]["args_preview"]
+
+
+def test_strip_optional_body_only_drops_report_next_to_findings():
+    """非人工派发运行剥离 findings 附带的正文；人工派发与 report 分支原样保留。"""
+    envelope = {
+        "schema": "plane-agent-result.v1",
+        "task": "research.topic_patrol",
+        "run_id": "bot:1",
+        "summary": "巡检完成",
+        "findings": [{"title": "阶段停滞", "evidence_refs": ["stage:2"], "confidence": 0.8}],
+        "report": {"markdown": "## 结论\n正文"},
+    }
+
+    for source in ("SCHEDULE", "EVENT", "LOOK_AROUND", "MEMORY_UPKEEP"):
+        trimmed = bot_run_service.strip_optional_body(envelope, source=source)
+        assert "report" not in trimmed
+        assert trimmed["findings"] == envelope["findings"]
+        assert trimmed["summary"] == "巡检完成"
+        assert "report" in envelope
+
+    assert bot_run_service.strip_optional_body(envelope, source="DISPATCH") is envelope
+
+    report_only = {key: value for key, value in envelope.items() if key != "findings"}
+    assert bot_run_service.strip_optional_body(report_only, source="SCHEDULE") is report_only
+    assert bot_run_service.strip_optional_body(None, source="SCHEDULE") is None

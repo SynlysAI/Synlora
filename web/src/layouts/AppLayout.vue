@@ -163,7 +163,7 @@ const mainList = computed(() => {
   items.push({
     name: '智能体',
     path: '/agent-manage',
-    activePaths: ['/agent-manage', '/bots', '/bot-templates'],
+    activePaths: ['/agent-manage', '/bots'],
     icon: Box,
     activeIcon: Box
   })

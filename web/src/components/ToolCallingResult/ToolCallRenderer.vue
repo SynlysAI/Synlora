@@ -46,6 +46,7 @@ import ExecuteTool from './tools/ExecuteTool.vue'
 import OcrParseFileTool from './tools/OcrParseFileTool.vue'
 import RememberMemoryTool from './tools/RememberMemoryTool.vue'
 import BotDraftTool from './tools/BotDraftTool.vue'
+import BotItemTool from './tools/BotItemTool.vue'
 import BotStartTool from './tools/BotStartTool.vue'
 import { getToolCallId, isHiddenToolCall } from './toolRegistry'
 import { isHistoricalBotDraftToolCall } from '@/utils/botDraftHistory'
@@ -69,8 +70,10 @@ const toolId = computed(() => getToolCallId(props.toolCall))
 
 const TOOL_RENDERERS = {
   ask_user_question: AskUserQuestionTool,
+  bot_await: BotItemTool,
   bot_draft: BotDraftTool,
   bot_start: BotStartTool,
+  bot_status: BotItemTool,
   bash: ExecuteTool,
   calculator: CalculatorTool,
   cmd: ExecuteTool,

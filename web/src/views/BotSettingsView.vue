@@ -101,6 +101,7 @@ import BotSettingsPanel from '@/components/bots/BotSettingsPanel.vue'
 import BotWorkspaceBindingPanel from '@/components/bots/BotWorkspaceBindingPanel.vue'
 import { botApi } from '@/apis/bot_api'
 import { useBotsStore } from '@/stores/bots'
+import { botDisplayName } from '@/utils/bot_mentions'
 import { botIsArchived } from '@/utils/botPresentation'
 import { loadBotSettingsInstance } from '@/utils/botNavigation'
 
@@ -189,7 +190,7 @@ const activeModule = computed(
     visibleModules.value.find((module) => module.id === activeSection.value) ||
     visibleModules.value[0]
 )
-const botName = computed(() => instance.value?.display?.name || instance.value?.bot_slug || 'Bot')
+const botName = computed(() => botDisplayName(instance.value))
 
 const refresh = async () => {
   if (!instanceId.value) {

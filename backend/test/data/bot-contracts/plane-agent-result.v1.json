@@ -59,6 +59,7 @@
       }
     },
     "report": {
+      "description": "Readable body for the requester. Required when `result_kind` is `report`; may accompany `findings` as an optional body. Readers may be stricter than this schema.",
       "type": "object",
       "properties": {
         "markdown": {
@@ -88,7 +89,7 @@
       }
     }
   },
-  "oneOf": [
+  "anyOf": [
     {
       "required": ["findings"]
     },
@@ -98,5 +99,15 @@
     {
       "required": ["data"]
     }
-  ]
+  ],
+  "not": {
+    "anyOf": [
+      {
+        "required": ["data", "findings"]
+      },
+      {
+        "required": ["data", "report"]
+      }
+    ]
+  }
 }

@@ -186,6 +186,30 @@ async def list_team_options(
     return await bot_service.list_team_options(db)
 
 
+@bot_router.get("/scope-options")
+async def list_scope_options(
+    workspace_id: str = "",
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """可见范围候选项：当前用户可管理的科研小组与全员可见资格。"""
+    return await bot_service.list_scope_options(db, user=user, workspace_id=workspace_id)
+
+
+@bot_router.get("/scope-approvals")
+async def list_scope_approvals(
+    workspace_id: str = "",
+    limit: int = Query(50, ge=1, le=200),
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """待裁决的可见范围申请；只有主 PI、管理员与超级管理员可读。"""
+    approvals = await bot_service.list_scope_approvals(
+        db, user=user, workspace_id=workspace_id, limit=limit
+    )
+    return {"approvals": approvals}
+
+
 @bot_router.post("/avatar", status_code=201)
 async def upload_avatar(
     request: Request,
@@ -617,6 +641,54 @@ async def archive_bot(
     instance = await bot_service.get_instance(db, user=user, instance_id=instance_id, for_manage=True)
     instance = await bot_service.archive_instance(db, user=user, instance=instance, payload=payload)
     return await _instance_with_counts(db, instance, user=user)
+
+
+@bot_router.post("/{instance_id}/admin-archive")
+async def admin_archive_bot(
+    instance_id: str,
+    request: Request,
+    payload: dict = Body(...),
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """主 PI 与管理员按显式实例标识代 owner 归档；必填原因并写强制审计。"""
+    # 只回传治理事实，不把实例内容（声明、通知配置、提问名单等）返回给平台管理员。
+    return await bot_service.admin_archive_governance(
+        db, user=user, instance_id=instance_id, payload=payload, request=request
+    )
+
+
+@bot_router.get("/{instance_id}/governance")
+async def get_bot_governance(
+    instance_id: str,
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """范围治理事实：生效范围、最近申请与最近一次代归档（owner 与平台权限持有者）。"""
+    return await bot_service.get_instance_governance(db, user=user, instance_id=instance_id)
+
+
+@bot_router.post("/{instance_id}/scope/refresh")
+async def refresh_bot_scope(
+    instance_id: str,
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """按当前 Plane 组织成员显式刷新范围快照。"""
+    return await bot_service.refresh_instance_scope_now(db, user=user, instance_id=instance_id)
+
+
+@bot_router.post("/{instance_id}/scope-approval/decide")
+async def decide_bot_scope_approval(
+    instance_id: str,
+    payload: dict = Body(...),
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """批准或驳回一条可见范围申请。"""
+    return await bot_service.decide_instance_scope_approval(
+        db, user=user, instance_id=instance_id, payload=payload
+    )
 
 
 @bot_router.post("/{instance_id}/reactivate")

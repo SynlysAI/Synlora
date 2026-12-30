@@ -33,7 +33,7 @@
       </ol>
     </template>
     <p v-else class="timeline-empty">暂无可读进展。</p>
-    <section v-if="evidence.total" class="evidence" aria-label="依据">
+    <section v-if="showEvidence && evidence.total" class="evidence" aria-label="依据">
       <p class="evidence-title">依据 · {{ evidence.total }}</p>
       <ul class="evidence-list">
         <li
@@ -50,7 +50,7 @@
         另有 {{ evidence.hiddenCount }} 项见技术详情。
       </p>
     </section>
-    <details class="technical-details">
+    <details v-if="showTechnical" class="technical-details">
       <summary>技术详情</summary>
       <p>运行 ID、原始证据引用、结构化结果与脱敏后的事件。</p>
       <pre>{{ technicalJson }}</pre>
@@ -68,7 +68,9 @@ import {
 
 const props = defineProps({
   item: { type: Object, required: true },
-  events: { type: Array, default: () => [] }
+  events: { type: Array, default: () => [] },
+  showEvidence: { type: Boolean, default: true },
+  showTechnical: { type: Boolean, default: true }
 })
 
 const timeline = computed(() =>

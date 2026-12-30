@@ -1626,6 +1626,20 @@ class BotInstance(Base):
     owner_uid = Column(String(64), ForeignKey("users.uid", ondelete="CASCADE"), nullable=False, index=True)
     team_department_ids = Column(JSON_VALUE, nullable=False, default=list)
     team_user_uids = Column(JSON_VALUE, nullable=False, default=list)
+    team_org_unit_ids = Column(
+        JSON_VALUE, nullable=False, default=list, comment="可见范围引用的 Plane 科研小组"
+    )
+    team_all_workspace = Column(
+        Boolean, nullable=False, default=False, comment="团队实例覆盖工作区全部活跃用户"
+    )
+    team_member_uids = Column(
+        JSON_VALUE, nullable=False, default=list, comment="范围快照：解析后的 Synlora uid 列表"
+    )
+    scope_revision = Column(Integer, nullable=False, default=0, comment="范围快照版本")
+    scope_refreshed_at = Column(DateTime, nullable=True, comment="范围快照最近刷新时间")
+    scope_pending = Column(
+        Boolean, nullable=False, default=False, comment="范围待审批生效，期间仅 owner 可见"
+    )
     plane_workspace_id = Column(String(64), nullable=True, index=True)
     plane_workspace_key = Column(String(64), nullable=False, default="")
     plane_workspace_slug = Column(String(128), nullable=False, default="")
@@ -1653,6 +1667,46 @@ class BotInstance(Base):
     last_request_id = Column(String(64), nullable=True)
     last_intent_hash = Column(String(64), nullable=False, default="")
     last_activity_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=utc_now_naive, nullable=False)
+    updated_at = Column(DateTime, default=utc_now_naive, onupdate=utc_now_naive, nullable=False)
+
+
+class BotScopeApprovalRequest(Base):
+    """团队实例可见范围的审批申请：目标范围、理由与裁决。"""
+
+    __tablename__ = "bot_scope_approval_requests"
+    __table_args__ = (
+        UniqueConstraint("request_id", name="uq_bot_scope_approval_requests_request"),
+        Index("ix_bot_scope_approval_instance_status", "instance_id", "status"),
+        Index(
+            "uq_bot_scope_approval_requests_pending",
+            "instance_id",
+            unique=True,
+            postgresql_where=text("status = 'PENDING'"),
+        ),
+    )
+
+    id = Column(String(64), primary_key=True, comment="申请 UUID")
+    request_id = Column(String(64), nullable=False, comment="幂等键：同键重放返回原申请")
+    instance_id = Column(
+        String(64),
+        ForeignKey("bot_instances.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    requester_uid = Column(String(64), nullable=False)
+    requested_org_unit_ids = Column(JSON_VALUE, nullable=False, default=list)
+    requested_all_workspace = Column(Boolean, nullable=False, default=False)
+    reason = Column(Text, nullable=False, default="")
+    status = Column(
+        String(16),
+        nullable=False,
+        default="PENDING",
+        comment="PENDING/APPROVED/REJECTED/SUPERSEDED",
+    )
+    reviewer_uid = Column(String(64), nullable=True)
+    decision_note = Column(Text, nullable=False, default="")
+    decided_at = Column(DateTime, nullable=True)
     created_at = Column(DateTime, default=utc_now_naive, nullable=False)
     updated_at = Column(DateTime, default=utc_now_naive, onupdate=utc_now_naive, nullable=False)
 

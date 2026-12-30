@@ -260,7 +260,7 @@
       <template v-else>
         <dl class="kv">
           <dt>Bot</dt>
-          <dd>{{ instance.display?.name || instance.bot_slug }}</dd>
+          <dd>{{ botDisplayName(instance) }}</dd>
           <dt>类型</dt>
           <dd>{{ kindLabel(editor.kind) }}</dd>
           <dt>计划</dt>
@@ -290,6 +290,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { Loader2, Lock, Pause, Pencil, Play, Plus, Trash2 } from '@lucide/vue'
 import { botApi } from '@/apis/bot_api'
+import { botDisplayName } from '@/utils/bot_mentions'
 import {
   botAutomationBoundary,
   botAutomationBoundaryNote,

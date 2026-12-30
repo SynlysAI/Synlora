@@ -49,6 +49,14 @@ def _service_root_url() -> str:
     return f"{base}/api/research/synlora/bots"
 
 
+def _bot_scopes_url(workspace_id: str) -> str:
+    """构造 Plane 组织范围端点地址。"""
+    base = (plane_config.plane_base_url or "").rstrip("/")
+    if not base:
+        raise BotError("plane_unavailable", "Plane 集成未配置")
+    return f"{base}/api/research/workspaces/{workspace_id}/synlora/bot-scopes/"
+
+
 def _service_token() -> str:
     """读取 Plane 服务间调用凭据，未配置时按不可用处理。"""
     token = (plane_config.plane_service_token or "").strip()
@@ -343,8 +351,8 @@ async def authorize_run(
         ``research_context``、``plane_mcp``、``expires_at``。
 
     Raises:
-        BotError: ``plane_authorize_denied``（带 reason）、``bot_run_busy``（并发授权超限）
-            或 ``plane_unavailable``。
+        BotError: ``plane_authorize_denied``（带 reason）、``bot_grant_in_flight``（并发授权超限，
+            可重试）、``bot_request_conflict``、``bot_run_busy``（未知 409）或 ``plane_unavailable``。
     """
     plane_user_id = await resolve_plane_user_id(db, user, workspace_id)
     payload: dict[str, Any] = {
@@ -370,7 +378,19 @@ async def authorize_run(
             details={"reason": str(body.get("reason") or "not_member")},
         )
     if response.status_code == 409:
-        raise BotError("bot_run_busy", "该实例的并发授权已达上限")
+        # Plane 用 code 区分并发授权超限与请求冲突；未知 409 仍按 bot_run_busy 处理，不可重试。
+        plane_code = str(body.get("code") or "")
+        if plane_code == "grant_in_flight":
+            raise BotError(
+                "bot_grant_in_flight",
+                "该实例的并发授权已达上限，请稍后再试",
+            )
+        if plane_code == "bot_request_conflict":
+            raise BotError(
+                "bot_request_conflict",
+                "Plane 授权请求与已有授权冲突",
+            )
+        raise BotError("bot_run_busy", "Plane 返回未知冲突，本次未运行")
     if response.status_code >= 400:
         raise BotError("plane_unavailable", "Plane 授权服务不可用")
     grant = body.get("grant") if isinstance(body.get("grant"), dict) else body
@@ -447,3 +467,106 @@ async def sync_subscriptions(
 def log_call_failure(kind: str, error: Exception) -> None:
     """记录对 Plane 调用失败的稳定摘要（不含凭据）。"""
     logger.warning("bot plane call failed: kind=%s error=%s", kind, type(error).__name__)
+
+
+BOT_SCOPES_SCHEMA_VERSION = "research-bot-scopes.v2"
+
+
+def bot_scopes_error(response: httpx.Response) -> BotError:
+    """把组织范围端点的错误映射成可判定的范围错误码。
+
+    Args:
+        response: Plane 的错误响应。
+
+    Returns:
+        区分小组引用错误、越权与上游不可用的 ``BotError``；权限类错误一律按越权处理，
+        不再推断成「小组无管理权」，也不把工作区级 404 误报成实例不存在。
+    """
+    body = _json_body(response)
+    details = body.get("details") if isinstance(body.get("details"), dict) else {}
+    code = str(body.get("error_code") or body.get("code") or "")
+    message = str(body.get("message") or "Plane 拒绝读取组织范围")
+    if code == "org_unit_not_found":
+        return BotError(
+            "bot_scope_invalid",
+            "小组不存在或不在当前工作区",
+            details={"missing": [str(item) for item in details.get("missing") or []]},
+            status_code=422,
+        )
+    if code in {"org_unit_id_invalid", "org_unit_ids_too_many"}:
+        return BotError("bot_scope_invalid", message, status_code=422)
+    if code == "research_workspace_not_found":
+        return BotError("bot_forbidden", "该 Plane 工作区不存在或当前账号未加入", status_code=403)
+    if code in {"research_module_disabled", "research_module_not_enabled", "research_submodule_disabled"}:
+        return BotError("plane_unavailable", "Plane 科研模块未启用", status_code=503)
+    if response.status_code == 403:
+        denied = [str(item) for item in details.get("denied") or []]
+        return BotError(
+            "bot_forbidden",
+            message,
+            details={"denied": denied} if denied else None,
+            status_code=403,
+        )
+    if response.status_code in (400, 422):
+        return BotError("bot_invalid_request", message, status_code=response.status_code)
+    return BotError("plane_unavailable", "Plane 组织范围服务不可用", status_code=503)
+
+
+def validated_bot_scopes_body(response: httpx.Response) -> dict[str, Any]:
+    """校验组织范围响应体：版本、权限判定与行政人员判定字段必须齐全。
+
+    Args:
+        response: Plane 的成功响应。
+
+    Returns:
+        通过校验的响应体。
+
+    Raises:
+        BotError: 版本不符或缺少 ``authority``／``is_research_member``，按
+            ``plane_unavailable`` 显式失败，不把不完整响应当成「非行政人员」。
+    """
+    body = _json_body(response)
+    if (
+        body.get("schema_version") != BOT_SCOPES_SCHEMA_VERSION
+        or not isinstance(body.get("authority"), dict)
+        or not isinstance(body.get("is_research_member"), bool)
+    ):
+        raise BotError("plane_unavailable", "Plane 组织范围响应不完整")
+    return body
+
+
+async def fetch_bot_scopes(
+    db: AsyncSession,
+    *,
+    user: User,
+    workspace_id: str,
+    org_unit_ids: list[str] | None = None,
+) -> dict[str, Any]:
+    """读取调用者在 Plane 工作区的组织身份、可管理小组与主 PI 判定。
+
+    Args:
+        db: 调用方事务的数据库会话。
+        user: 已绑定该工作区的 Synlora 用户。
+        workspace_id: Plane 工作区 ID。
+        org_unit_ids: 需要一并读取成员的小组；仅可管理的小组会被返回。
+
+    Returns:
+        ``research-bot-scopes.v2`` 响应体，含 ``is_research_member`` 行政人员判定。
+
+    Raises:
+        BotError: 没有该工作区绑定、Plane 不可达或响应不完整（含版本不符）。
+    """
+    plane_user_id = await resolve_plane_user_id(db, user, workspace_id)
+    headers = {
+        "Authorization": f"Bearer {_service_token()}",
+        "X-Plane-User-ID": plane_user_id,
+    }
+    params = {"org_unit_ids": ",".join(str(item) for item in org_unit_ids)} if org_unit_ids else None
+    try:
+        async with httpx.AsyncClient(timeout=PLANE_BOT_TIMEOUT_SECONDS, follow_redirects=False) as client:
+            response = await client.get(_bot_scopes_url(workspace_id), headers=headers, params=params)
+    except httpx.HTTPError as exc:
+        raise BotError("plane_unavailable", "Plane 服务不可达") from exc
+    if response.status_code >= 400:
+        raise bot_scopes_error(response)
+    return validated_bot_scopes_body(response)

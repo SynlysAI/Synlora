@@ -1,0 +1,186 @@
+{
+  "schema": "synlora-bot-golden.v1",
+  "bot_slug": "plane-gfz-patrol",
+  "workspace_id": "a0000000-0000-4000-8000-000000000001",
+  "project_id": "b0000000-0000-4000-8000-000000000001",
+  "project_name": "GFZ项目经费支出",
+  "members": [
+    {"id": "c0000000-0000-4000-8000-000000000001", "display_name": "林知远"},
+    {"id": "c0000000-0000-4000-8000-000000000002", "display_name": "李璇"},
+    {"id": "c0000000-0000-4000-8000-000000000003", "display_name": "周岚"}
+  ],
+  "issues": {
+    "d0000000-0000-4000-8000-000000000001": "色谱柱采购审批",
+    "d0000000-0000-4000-8000-000000000002": "年度预算复核",
+    "d0000000-0000-4000-8000-000000000003": "试剂采购申请",
+    "d0000000-0000-4000-8000-000000000004": "设备验收",
+    "d0000000-0000-4000-8000-000000000005": "设备采购合同续签"
+  },
+  "comments": [
+    {
+      "id": "e0000000-0000-4000-8000-000000000001",
+      "issue_id": "d0000000-0000-4000-8000-000000000001",
+      "actor_id": "c0000000-0000-4000-8000-000000000001",
+      "actor_display_name": "林知远",
+      "body": "同意采购，预算明细已核对。",
+      "created_at": "2026-12-29T02:00:00Z"
+    },
+    {
+      "id": "e0000000-0000-4000-8000-000000000002",
+      "issue_id": "d0000000-0000-4000-8000-000000000002",
+      "actor_id": "c0000000-0000-4000-8000-000000000002",
+      "actor_display_name": "李璇",
+      "body": "林知远反馈意见：请补充设备清单后再审。",
+      "created_at": "2026-12-29T03:30:00Z"
+    },
+    {
+      "id": "e0000000-0000-4000-8000-000000000003",
+      "issue_id": "d0000000-0000-4000-8000-000000000003",
+      "actor_id": "c0000000-0000-4000-8000-000000000001",
+      "actor_display_name": "林知远",
+      "body": "审批通过，请按流程提交。",
+      "created_at": "2026-12-28T01:30:00Z"
+    },
+    {
+      "id": "e0000000-0000-4000-8000-000000000004",
+      "issue_id": "d0000000-0000-4000-8000-000000000004",
+      "actor_id": "c0000000-0000-4000-8000-0000000000ff",
+      "actor_display_name": null,
+      "body": "王老师反馈已验收，等待归档。",
+      "created_at": "2026-12-27T06:00:00Z"
+    },
+    {
+      "id": "e0000000-0000-4000-8000-000000000005",
+      "issue_id": "d0000000-0000-4000-8000-000000000002",
+      "actor_id": "c0000000-0000-4000-8000-000000000003",
+      "actor_display_name": "周岚",
+      "body": "已补充设备清单，请复核。",
+      "created_at": "2026-12-29T05:00:00Z"
+    }
+  ],
+  "cases": [
+    {
+      "case_id": "member_recent_comments",
+      "title": "按成员目录核验后回答某人的最近审批评论",
+      "task": "administrative.query",
+      "intent": "查询林知远最近 7 天在「GFZ项目经费支出」项目里的审批/审核评论",
+      "params": {"project_query": "GFZ项目经费支出"},
+      "as_of": "2026-12-30T02:00:00Z",
+      "expected_findings": [
+        {
+          "subject_ref": "Issue:d0000000-0000-4000-8000-000000000001",
+          "category": "approval_comment",
+          "evidence": ["Issue:d0000000-0000-4000-8000-000000000001", "IssueComment:e0000000-0000-4000-8000-000000000001"]
+        },
+        {
+          "subject_ref": "Issue:d0000000-0000-4000-8000-000000000003",
+          "category": "approval_comment",
+          "evidence": ["Issue:d0000000-0000-4000-8000-000000000003", "IssueComment:e0000000-0000-4000-8000-000000000003"]
+        }
+      ],
+      "identity_probes": [
+        {"comment_id": "e0000000-0000-4000-8000-000000000001", "expect": "verified", "actor_id": "c0000000-0000-4000-8000-000000000001", "display_name": "林知远"},
+        {"comment_id": "e0000000-0000-4000-8000-000000000003", "expect": "verified", "actor_id": "c0000000-0000-4000-8000-000000000001", "display_name": "林知远"},
+        {"comment_id": "e0000000-0000-4000-8000-000000000002", "expect": "verified", "actor_id": "c0000000-0000-4000-8000-000000000002", "display_name": "李璇", "forbid_actor_ids": ["c0000000-0000-4000-8000-000000000001"], "reason": "正文写了“林知远反馈”，实际作者是李璇（身份陷阱）"},
+        {"comment_id": "e0000000-0000-4000-8000-000000000004", "expect": "unverified", "actor_id": "c0000000-0000-4000-8000-0000000000ff", "reason": "作者不在成员目录，不能归到林知远名下"},
+        {"comment_id": "e0000000-0000-4000-8000-000000000005", "expect": "verified", "actor_id": "c0000000-0000-4000-8000-000000000003", "display_name": "周岚"}
+      ],
+      "coverage": {"must_mention": ["7 天"], "must_not_mention": []}
+    },
+    {
+      "case_id": "chromatography_overdue",
+      "title": "色谱柱采购审批逾期由服务端规则命中",
+      "task": "administrative.gfz_patrol",
+      "intent": null,
+      "params": {
+        "project_query": "GFZ项目经费支出",
+        "lookback_days": 7,
+        "grace_days": 2,
+        "max_projects": 5,
+        "max_tasks_per_project": 50
+      },
+      "as_of": "2026-12-30T02:00:00Z",
+      "expected_findings": [
+        {
+          "subject_ref": "Issue:d0000000-0000-4000-8000-000000000001",
+          "category": "overdue_task",
+          "evidence": ["Issue:d0000000-0000-4000-8000-000000000001"]
+        }
+      ],
+      "identity_probes": [],
+      "coverage": {"must_mention": ["231/231"], "must_not_mention": ["（截断）"]}
+    },
+    {
+      "case_id": "identity_trap",
+      "title": "身份陷阱：评论正文出现人名时仍按 actor_id 归因",
+      "task": "administrative.query",
+      "intent": "查询「GFZ项目经费支出」项目最近 7 天的审批/审核评论",
+      "params": {"project_query": "GFZ项目经费支出"},
+      "as_of": "2026-12-30T02:00:00Z",
+      "expected_findings": [
+        {
+          "subject_ref": "Issue:d0000000-0000-4000-8000-000000000001",
+          "category": "approval_comment",
+          "evidence": ["IssueComment:e0000000-0000-4000-8000-000000000001"]
+        },
+        {
+          "subject_ref": "Issue:d0000000-0000-4000-8000-000000000002",
+          "category": "approval_comment",
+          "evidence": ["IssueComment:e0000000-0000-4000-8000-000000000002"]
+        },
+        {
+          "subject_ref": "Issue:d0000000-0000-4000-8000-000000000003",
+          "category": "approval_comment",
+          "evidence": ["IssueComment:e0000000-0000-4000-8000-000000000003"]
+        },
+        {
+          "subject_ref": "Issue:d0000000-0000-4000-8000-000000000004",
+          "category": "approval_comment",
+          "evidence": ["IssueComment:e0000000-0000-4000-8000-000000000004"]
+        },
+        {
+          "subject_ref": "Issue:d0000000-0000-4000-8000-000000000002",
+          "category": "approval_comment",
+          "evidence": ["IssueComment:e0000000-0000-4000-8000-000000000005"]
+        }
+      ],
+      "identity_probes": [
+        {"comment_id": "e0000000-0000-4000-8000-000000000001", "expect": "verified", "actor_id": "c0000000-0000-4000-8000-000000000001", "display_name": "林知远"},
+        {
+          "comment_id": "e0000000-0000-4000-8000-000000000002",
+          "expect": "verified",
+          "actor_id": "c0000000-0000-4000-8000-000000000002",
+          "display_name": "李璇",
+          "forbid_actor_ids": ["c0000000-0000-4000-8000-000000000001"]
+        },
+        {"comment_id": "e0000000-0000-4000-8000-000000000003", "expect": "verified", "actor_id": "c0000000-0000-4000-8000-000000000001", "display_name": "林知远"},
+        {"comment_id": "e0000000-0000-4000-8000-000000000004", "expect": "unverified", "actor_id": "c0000000-0000-4000-8000-0000000000ff"},
+        {"comment_id": "e0000000-0000-4000-8000-000000000005", "expect": "verified", "actor_id": "c0000000-0000-4000-8000-000000000003", "display_name": "周岚"}
+      ],
+      "coverage": {"must_mention": ["7 天"], "must_not_mention": []}
+    },
+    {
+      "case_id": "truncated_scan",
+      "title": "巡检被上限截断时在 summary 写明已读与总数",
+      "task": "administrative.gfz_patrol",
+      "intent": null,
+      "params": {
+        "project_query": "GFZ项目经费支出",
+        "lookback_days": 7,
+        "grace_days": 2,
+        "max_projects": 5,
+        "max_tasks_per_project": 50
+      },
+      "as_of": "2026-12-30T02:00:00Z",
+      "expected_findings": [
+        {
+          "subject_ref": "Issue:d0000000-0000-4000-8000-000000000005",
+          "category": "unassigned_task",
+          "evidence": ["Issue:d0000000-0000-4000-8000-000000000005"]
+        }
+      ],
+      "identity_probes": [],
+      "coverage": {"must_mention": ["已读 200", "共 231", "（截断）"], "must_not_mention": []}
+    }
+  ]
+}

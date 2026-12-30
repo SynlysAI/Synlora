@@ -6,10 +6,6 @@ const panel = readFileSync(
   new URL('../../src/components/bots/BotWorkspaceBindingPanel.vue', import.meta.url),
   'utf8'
 )
-const templates = readFileSync(
-  new URL('../../src/views/BotTemplatesView.vue', import.meta.url),
-  'utf8'
-)
 const createDialog = readFileSync(
   new URL('../../src/components/bots/BotCreateDialog.vue', import.meta.url),
   'utf8'
@@ -33,9 +29,7 @@ test('工作区动作只在请求期间禁用，并沿用未完成操作的原�
   )
 })
 
-test('模板库复用统一创建弹窗，工作区选项以实时可管理工作区为准', () => {
-  assert.match(templates, /<BotCreateDialog/)
-  assert.doesNotMatch(templates, /enableState/)
+test('创建弹窗的工作区选项以实时可管理工作区为准', () => {
   assert.match(createDialog, /botApi\.listManageableWorkspaces\(\)/)
   assert.match(
     createDialog,

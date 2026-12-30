@@ -1,9 +1,14 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { botChatComposerState, botChatMessage, botChatShouldPoll } from '../../src/utils/botChat.js'
+import {
+  botChatComposerState,
+  botChatFindings,
+  botChatMessage,
+  botChatShouldPoll
+} from '../../src/utils/botChat.js'
 
-test('聊天回复优先使用结果摘要并保留独立报告正文', () => {
+test('完成轮次把报告正文作为可渲染正文，短摘要作为结论行', () => {
   const message = botChatMessage({
     status: 'CLOSED',
     closed_reason: 'completed',
@@ -15,9 +20,85 @@ test('聊天回复优先使用结果摘要并保留独立报告正文', () => {
       }
     }
   })
-  assert.equal(message.text, '已生成本周周报草稿。')
-  assert.match(message.detail, /完成对照实验/)
+  assert.equal(message.body, '## 本周完成\n\n- 完成对照实验')
+  assert.equal(message.conclusion, '已生成本周周报草稿。')
+  assert.equal(message.text, '')
   assert.equal(message.tone, 'success')
+})
+
+test('没有报告正文时把摘要按 markdown 渲染，不再重复成纯文本', () => {
+  const message = botChatMessage({
+    status: 'CLOSED',
+    closed_reason: 'completed',
+    summary: '## 巡检结论\n\n| 链 | 状态 |\n| --- | --- |\n| 链 A | 正常 |'
+  })
+  assert.equal(message.text, '')
+  assert.equal(message.conclusion, '')
+  assert.match(message.body, /\| 链 A \| 正常 \|/)
+})
+
+test('摘要过长或与正文相同时不显示结论行', () => {
+  const message = botChatMessage({
+    status: 'CLOSED',
+    closed_reason: 'completed',
+    summary: 'x'.repeat(200),
+    result: { envelope: { report: { markdown: '## 正文' } } }
+  })
+  assert.equal(message.conclusion, '')
+  assert.equal(message.body, '## 正文')
+
+  const same = botChatMessage({
+    status: 'CLOSED',
+    closed_reason: 'completed',
+    summary: '## 正文',
+    result: { envelope: { report: { markdown: '## 正文' } } }
+  })
+  assert.equal(same.conclusion, '')
+})
+
+test('发现归一为标题、描述、分类与依据，不暴露置信度', () => {
+  const item = {
+    status: 'CLOSED',
+    closed_reason: 'completed',
+    summary: '巡检完成。',
+    result: {
+      envelope: {
+        findings: [
+          {
+            title: '中期报告材料即将逾期',
+            description: '阶段 S2 要求 3 项，已就绪 2 项。',
+            category: 'overdue_submission',
+            confidence: 0.82,
+            evidence_refs: ['stage:2f3a9c7e']
+          },
+          { title: '未知分类', category: 'mystery', confidence: 0.1, evidence_refs: [] },
+          { description: '没有标题的发现被丢弃' }
+        ]
+      }
+    }
+  }
+  const findings = botChatFindings(item)
+  assert.equal(findings.length, 2)
+  assert.equal(findings[0].title, '中期报告材料即将逾期')
+  assert.equal(findings[0].categoryLabel, '逾期未交')
+  assert.equal(findings[0].evidence.items[0].label, '科研链阶段')
+  assert.equal(findings[1].categoryLabel, '')
+  assert.equal('confidence' in findings[0], false)
+
+  const message = botChatMessage(item)
+  assert.equal(message.findings.length, 2)
+  assert.equal(message.evidence, null)
+})
+
+test('没有发现时用事项依据兜底', () => {
+  const message = botChatMessage({
+    status: 'CLOSED',
+    closed_reason: 'completed',
+    summary: '已完成。',
+    evidence_refs: ['task:2f3a9c7e']
+  })
+  assert.equal(message.evidence.total, 1)
+  assert.equal(message.evidence.items[0].label, '科研任务')
 })
 
 test('运行中的轮次阻止下一条消息越过上下文', () => {
@@ -30,6 +111,13 @@ test('运行中的轮次阻止下一条消息越过上下文', () => {
   assert.equal(botChatShouldPoll([{ status: 'NEEDS_YOU' }]), false)
 })
 
+test('待回答轮次只给纯文本提示，不渲染正文', () => {
+  const message = botChatMessage({ status: 'NEEDS_YOU', summary: '需要你确认是否升级预警' })
+  assert.equal(message.text, '需要你确认是否升级预警')
+  assert.equal(message.body, '')
+  assert.equal(message.tone, 'attention')
+})
+
 test('失败轮次把关闭说明保留为用户可见回复', () => {
   const message = botChatMessage({
     status: 'CLOSED',
@@ -38,6 +126,7 @@ test('失败轮次把关闭说明保留为用户可见回复', () => {
     close_note: 'Plane 授权不可用'
   })
   assert.equal(message.text, '运行失败\n\nPlane 授权不可用')
+  assert.equal(message.body, '')
   assert.equal(message.tone, 'danger')
 })
 
@@ -53,4 +142,5 @@ test('未能启动的轮次直接展示稳定错误码，不伪装成普通失�
   assert.equal(message.tone, 'danger')
   assert.match(message.text, /运行未能启动：chat_model_not_found/)
   assert.match(message.text, /已有输入和材料未改动/)
+  assert.equal(message.body, '')
 })

@@ -99,7 +99,8 @@ import { botApi } from '@/apis/bot_api'
 import {
   botIsArchived,
   botStatusDetail,
-  botStatusLabel
+  botStatusLabel,
+  botVisibilityLabel
 } from '@/utils/botPresentation'
 
 const props = defineProps({
@@ -111,11 +112,7 @@ const emit = defineEmits(['updated', 'archived'])
 const savingAction = ref('')
 const notice = ref(null)
 
-const visibilityLabel = computed(() => {
-  if (props.instance.visibility === 'workspace') return '工作区'
-  if (props.instance.visibility === 'team') return '团队'
-  return '个人'
-})
+const visibilityLabel = computed(() => botVisibilityLabel(props.instance))
 
 const stateTone = computed(() => {
   if (botIsArchived(props.instance)) return 'muted'

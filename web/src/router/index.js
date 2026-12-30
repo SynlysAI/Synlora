@@ -90,17 +90,21 @@ const router = createRouter({
       ]
     },
     {
-      path: '/bot-templates',
-      name: 'BotTemplates',
+      path: '/bots/archived',
+      name: 'BotArchived',
       component: AppLayout,
       children: [
         {
           path: '',
-          name: 'BotTemplatesComp',
+          name: 'BotArchivedComp',
           component: () => import('@/views/BotArchiveView.vue'),
           meta: { keepAlive: false, requiresAuth: true }
         }
       ]
+    },
+    {
+      path: '/bot-templates',
+      redirect: '/bots/archived'
     },
     {
       path: '/market',

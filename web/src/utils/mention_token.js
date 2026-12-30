@@ -1,4 +1,5 @@
 export const mentionTypePrefixMap = {
+  bot: 'bot',
   file: 'file',
   knowledge: 'knowledge',
   mcp: 'mcp',

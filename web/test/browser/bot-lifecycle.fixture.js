@@ -5,7 +5,7 @@ import Antd from 'ant-design-vue'
 import 'ant-design-vue/dist/reset.css'
 import '@/assets/css/main.css'
 import BotSettingsView from '@/views/BotSettingsView.vue'
-import BotTemplatesView from '@/views/BotTemplatesView.vue'
+import BotArchiveView from '@/views/BotArchiveView.vue'
 import { botApi } from '@/apis/bot_api'
 
 const params = new URLSearchParams(window.location.search)
@@ -96,7 +96,7 @@ if (scenario === 'pending-error') {
     ask_scope: 'members',
     ask_user_ids: []
   }
-} else if (scenario === 'templates') {
+} else if (scenario === 'archive-page' || scenario === 'archive-compat') {
   state.archived = true
 }
 
@@ -181,13 +181,15 @@ const router = createRouter({
   history: createMemoryHistory(),
   routes: [
     { path: '/bots/:instance_id/settings/:section', component: BotSettingsView },
-    { path: '/bot-templates', component: BotTemplatesView },
+    { path: '/bots/archived', component: BotArchiveView },
+    { path: '/bot-templates', redirect: '/bots/archived' },
     { path: '/bots', component: { render: () => h('main', { 'data-testid': 'bots-home' }, 'Bot 总览') } },
     { path: '/bots/:instance_id', component: { render: () => h('main', 'Bot 首页') } },
     { path: '/:pathMatch(.*)*', component: { render: () => h('main', 'other') } }
   ]
 })
-if (scenario === 'templates') await router.push('/bot-templates')
+if (scenario === 'archive-page') await router.push('/bots/archived')
+else if (scenario === 'archive-compat') await router.push('/bot-templates')
 else await router.push('/bots/bot-lifecycle/settings/lifecycle')
 await router.isReady()
 

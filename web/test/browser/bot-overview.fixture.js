@@ -200,7 +200,7 @@ const router = createRouter({
   routes: [
     { path: '/bots', component: BotsView },
     { path: '/bots/:instance_id', component: BotsView },
-    { path: '/bot-templates', component: { template: '<div data-testid="templates">模板库</div>' } },
+    { path: '/bots/archived', component: { template: '<div data-testid="bot-archived">已移除的 Bot</div>' } },
     {
       path: '/agent-manage',
       component: { template: '<div data-testid="agent-manage">智能体管理</div>' }

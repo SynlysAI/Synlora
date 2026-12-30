@@ -46,7 +46,7 @@
                 <div class="item-title-row">
                   <h3>{{ item.title }}</h3>
                   <span class="item-status" :class="`item-status--${itemStatusTone(item)}`">
-                    {{ itemStatusLabel(item) }}
+                    {{ botItemStatusDisplay(item) }}
                   </span>
                 </div>
                 <p v-if="item.summary">{{ item.summary }}</p>
@@ -185,12 +185,8 @@ import { botApi } from '@/apis/bot_api'
 import BotDecisionCard from '@/components/bots/BotDecisionCard.vue'
 import BotTimeline from '@/components/bots/BotTimeline.vue'
 import { useVisiblePolling } from '@/composables/useVisiblePolling'
-import {
-  BOT_ITEM_GROUPS,
-  itemMetaLabel,
-  itemStatusLabel,
-  itemStatusTone
-} from '@/utils/botPresentation'
+import { botItemStatusDisplay, groupBotItems } from '@/utils/botItemState'
+import { itemMetaLabel, itemStatusTone } from '@/utils/botPresentation'
 
 const props = defineProps({
   instance: { type: Object, required: true },
@@ -213,12 +209,7 @@ const runDetail = reactive({})
 let requestVersion = 0
 let missingFocusId = ''
 
-const visibleGroups = computed(() =>
-  BOT_ITEM_GROUPS.map((group) => ({
-    ...group,
-    items: items.value.filter((item) => item.status === group.status)
-  })).filter((group) => group.items.length)
-)
+const visibleGroups = computed(() => groupBotItems(items.value))
 
 const groupLabel = (group) => {
   if (group.status !== 'NEEDS_YOU') return group.label

@@ -31,6 +31,7 @@ Owner：backend/package/yuxi/services/bot_service.py
 - business schema 升到 v20；旧版本回滚需先恢复 v19 备份，`start_error_code` 列可保留。
 - `item.closed` 事件多一个可选 `request_id`，Plane 忽略未知负载字段，不影响既有投影。
 - M4 一周观察窗口仍在进行，本版本不宣称观察通过。
+- 后续变更：授权阶段的 Plane 实例并发授权超限（`bot_grant_in_flight`）改为可重试，不再按本记录的失败收敛，见 `../proposed/2026-12-30-bot-closed-todo-and-retryable-grant.md`。
 
 ## 验证
 

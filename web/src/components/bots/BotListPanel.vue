@@ -6,7 +6,35 @@
         <p>长期执行任务，保留事项、运行与记忆。</p>
       </div>
       <div class="bot-list-actions">
-        <RouterLink v-if="!createOpen" to="/bot-templates" class="bot-list-recovery">
+        <button
+          v-if="scopeApprovalEntryVisible"
+          type="button"
+          class="btn"
+          @click="scopeApprovalsOpen = true"
+        >
+          <ShieldCheck :size="14" aria-hidden="true" />
+          范围审批
+          <span
+            class="bot-list-count"
+            :class="{ 'bot-list-count--pending': scopeApprovalCount > 0 }"
+          >
+            {{ scopeApprovalCount }}
+          </span>
+        </button>
+        <button
+          v-if="scopeApprovalEntryVisible"
+          type="button"
+          class="btn"
+          @click="openGovernance()"
+        >
+          <Settings2 :size="14" aria-hidden="true" />
+          实例治理
+        </button>
+        <p v-else-if="scopeApprovalReadError" class="bot-list-approval-error" role="status">
+          <span>{{ scopeApprovalReadError }}</span>
+          <button type="button" class="text-btn" @click="refreshScopeApprovals">重试</button>
+        </p>
+        <RouterLink v-if="!createOpen" to="/bots/archived" class="bot-list-recovery">
           已移除的 Bot
         </RouterLink>
         <RouterLink to="/agent-manage?tab=bots&create=1" class="btn btn-primary">
@@ -33,20 +61,20 @@
       <InfoCard
         v-for="instance in sortedInstances"
         :key="instance.instance_id"
-        :title="botName(instance)"
-        :subtitle="visibilityLabel(instance)"
+        :title="botDisplayName(instance)"
+        :subtitle="botVisibilityLabel(instance)"
         :description="botCardDescription(instance)"
         :status="cardStatus(instance)"
         class="bot-card"
         role="group"
         tabindex="0"
-        :aria-label="`打开 ${botName(instance)}`"
+        :aria-label="`打开 ${botDisplayName(instance)}`"
         @click="openBot(instance)"
         @keydown.enter.self.prevent="openBot(instance)"
         @keydown.space.self.prevent="openBot(instance)"
       >
         <template #icon>
-          <BotAvatar :avatar="instance.display?.avatar" :name="botName(instance)" :size="40" />
+          <BotAvatar :avatar="instance.display?.avatar" :name="botDisplayName(instance)" :size="40" />
         </template>
 
         <template #card-more-action-corner>
@@ -82,6 +110,20 @@
       @close="closeCreate"
       @created="handleCreated"
     />
+
+    <BotScopeApprovalsPanel
+      :open="scopeApprovalsOpen"
+      @close="closeScopeApprovals"
+      @decided="refreshScopeApprovals"
+      @govern="governFromApproval"
+    />
+
+    <BotGovernancePanel
+      :open="governanceOpen"
+      :instance-id="governanceInstanceId"
+      @close="governanceOpen = false"
+      @changed="onGovernanceChanged"
+    />
   </section>
 </template>
 
@@ -89,19 +131,32 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useRoute, useRouter } from 'vue-router'
-import { Loader2, Plus, Share2, Settings2, SlidersHorizontal } from '@lucide/vue'
+import {
+  Loader2,
+  Plus,
+  Share2,
+  Settings2,
+  ShieldCheck,
+  SlidersHorizontal
+} from '@lucide/vue'
+import { botApi } from '@/apis/bot_api'
 import BotAvatar from '@/components/BotAvatar.vue'
 import BotCreateDialog from '@/components/bots/BotCreateDialog.vue'
+import BotGovernancePanel from '@/components/bots/BotGovernancePanel.vue'
+import BotScopeApprovalsPanel from '@/components/bots/BotScopeApprovalsPanel.vue'
 import ExtensionCardGrid from '@/components/extensions/ExtensionCardGrid.vue'
 import InfoCard from '@/components/shared/InfoCard.vue'
 import { useBotsStore } from '@/stores/bots'
 import { botUsesPlane } from '@/utils/botRuns'
 import { botSettingsHref } from '@/utils/botNavigation'
+import { botDisplayName } from '@/utils/bot_mentions'
 import {
   botCapabilityLabel,
   botIsArchived,
   botStatusDetail,
-  botStatusLabel
+  botStatusLabel,
+  botVisibilityLabel,
+  sortBotInstances
 } from '@/utils/botPresentation'
 
 const router = useRouter()
@@ -109,6 +164,12 @@ const route = useRoute()
 const botsStore = useBotsStore()
 const { instances, isLoading, error, planeAccountLinked } = storeToRefs(botsStore)
 const createOpen = ref(false)
+const scopeApprovalsOpen = ref(false)
+const governanceOpen = ref(false)
+const governanceInstanceId = ref('')
+const scopeApprovalEntryVisible = ref(false)
+const scopeApprovalCount = ref(0)
+const scopeApprovalReadError = ref('')
 const initialDraftId = computed(() =>
   typeof route.query.draft_id === 'string' ? route.query.draft_id : ''
 )
@@ -118,27 +179,9 @@ const initialSourceMode = computed(() => {
 })
 const initialWorkspaceId = computed(() => String(route.query.workspace_id || ''))
 
-const sortedInstances = computed(() =>
-  [...instances.value].sort((left, right) => {
-    const leftNeeds = Number(left.counts?.needs_you || 0)
-    const rightNeeds = Number(right.counts?.needs_you || 0)
-    if (rightNeeds !== leftNeeds) return rightNeeds - leftNeeds
-    const leftActive = Number(left.status === 'ACTIVE')
-    const rightActive = Number(right.status === 'ACTIVE')
-    if (rightActive !== leftActive) return rightActive - leftActive
-    return String(right.last_activity_at || right.updated_at || '').localeCompare(
-      String(left.last_activity_at || left.updated_at || '')
-    )
-  })
-)
+const sortedInstances = computed(() => sortBotInstances(instances.value))
 
-const botName = (instance) => instance.display?.name || instance.bot_slug || 'Bot'
 const needsYou = (instance) => Number(instance.counts?.needs_you || 0)
-const visibilityLabel = (instance) => {
-  if (instance.visibility === 'workspace') return '工作区'
-  if (instance.visibility === 'team') return '团队'
-  return '个人'
-}
 const botMeta = (instance) => {
   if (botIsArchived(instance) || instance.status === 'INVALID' || instance.binding_error) {
     return botStatusDetail(instance)
@@ -244,8 +287,51 @@ const refresh = () => {
   botsStore.loadInstances({ force: true }).catch(() => undefined)
 }
 
+/**
+ * 用一次真实读取确认能否看到待裁决申请：成功才显示入口与条数；越权（403）隐藏入口，
+ * 其他失败显式提示暂时无法读取并提供重试，授权仍由后端最终执行。
+ */
+const refreshScopeApprovals = async () => {
+  try {
+    const response = await botApi.listScopeApprovals('', 200)
+    scopeApprovalCount.value = Array.isArray(response?.approvals)
+      ? response.approvals.length
+      : 0
+    scopeApprovalEntryVisible.value = true
+    scopeApprovalReadError.value = ''
+  } catch (failure) {
+    const status = failure?.response?.status ?? failure?.status
+    const code = failure?.response?.data?.detail?.code || ''
+    const forbidden = status === 403 || code === 'bot_forbidden'
+    scopeApprovalEntryVisible.value = false
+    scopeApprovalCount.value = 0
+    scopeApprovalReadError.value = forbidden ? '' : '范围审批暂时无法读取'
+  }
+}
+
+const closeScopeApprovals = () => {
+  scopeApprovalsOpen.value = false
+  refreshScopeApprovals()
+}
+
+const openGovernance = (instanceId = '') => {
+  governanceInstanceId.value = String(instanceId || '')
+  governanceOpen.value = true
+}
+
+const governFromApproval = (instanceId) => {
+  scopeApprovalsOpen.value = false
+  openGovernance(instanceId)
+}
+
+const onGovernanceChanged = () => {
+  refresh()
+  refreshScopeApprovals()
+}
+
 onMounted(() => {
   botsStore.loadInstances().catch(() => undefined)
+  refreshScopeApprovals()
 })
 
 watch(
@@ -333,6 +419,40 @@ watch(
 .bot-list-actions .btn-primary:hover {
   border-color: var(--main-600);
   background: var(--main-600);
+}
+
+.bot-list-count {
+  min-width: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--gray-150);
+  color: var(--color-text-secondary);
+  font-size: 10px;
+  line-height: 16px;
+  text-align: center;
+}
+
+.bot-list-count--pending {
+  background: var(--color-warning-500);
+  color: var(--gray-0);
+}
+
+.bot-list-approval-error {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  color: var(--color-text-tertiary);
+  font-size: 12px;
+}
+
+.text-btn {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--main-color);
+  font-size: 11px;
+  cursor: pointer;
 }
 
 .bot-list-state {

@@ -19,6 +19,8 @@ ERROR_STATUS: dict[str, int] = {
     "bot_decision_expired": 409,
     "bot_decision_already_answered": 409,
     "bot_run_busy": 429,
+    # Plane 实例并发授权超限：瞬时冲突，可重试，不把事项收敛为 failed。
+    "bot_grant_in_flight": 409,
     "bot_run_not_found": 404,
     "bot_unattended_not_approved": 403,
     "bot_quota_exceeded": 429,
@@ -50,6 +52,11 @@ ERROR_STATUS: dict[str, int] = {
     "bot_plane_binding_required": 409,
     "bot_plane_context_missing": 409,
     "plane_workspace_required": 422,
+    # 可见范围治理：范围请求非法、需审批、审批不存在或已裁决、快照过期且无法复核。
+    "bot_scope_invalid": 422,
+    "bot_scope_approval_not_found": 404,
+    "bot_scope_approval_decided": 409,
+    "bot_scope_unverified": 503,
 }
 
 

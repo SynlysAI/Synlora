@@ -190,7 +190,8 @@ export const botApprovalLabel = (instance) => {
 /** 解释谁能向这个实例交代任务。 */
 export const botScopeLabel = (instance) => {
   if (instance?.visibility === 'personal') return '仅自己'
-  if (instance?.visibility === 'team') return '指定部门与成员'
+  // 团队实例既可能是科研小组范围，也可能是仍在生效的存量部门与成员名单。
+  if (instance?.visibility === 'team') return '团队内指定成员'
   if (instance?.plane_workspace?.ask_scope === 'users') {
     const count = Number(instance?.plane_workspace?.ask_user_ids?.length || 0)
     return count ? `指定 ${count} 位成员` : '指定成员'

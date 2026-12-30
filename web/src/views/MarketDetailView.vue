@@ -5,9 +5,11 @@ import { Modal, message } from 'ant-design-vue'
 import { ArrowLeft, Bot, Copy, Loader2, Power, Sparkles } from '@lucide/vue'
 
 import { marketApi } from '@/apis/market_api'
+import { useBotsStore } from '@/stores/bots'
 
 const route = useRoute()
 const router = useRouter()
+const botsStore = useBotsStore()
 
 const listing = ref(null)
 const loading = ref(true)
@@ -73,6 +75,10 @@ const useListing = async () => {
   actionError.value = ''
   try {
     const response = await marketApi.useListing(listing.value.id)
+    if (response.asset_type === 'bot') {
+      // 侧栏只读 store；新建实例后必须先刷新列表，刷新失败不阻塞进入 Bot 详情。
+      await botsStore.loadInstances({ force: true }).catch(() => undefined)
+    }
     await router.push(
       response.agent_slug
         ? {

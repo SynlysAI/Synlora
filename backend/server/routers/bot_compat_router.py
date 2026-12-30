@@ -108,6 +108,16 @@ def _reject_workspace_binding_mutation(payload: dict[str, Any], *, instance) -> 
             raise BotError("bot_binding_command_required", "工作区实例的状态与可见性必须使用专用绑定命令")
 
 
+def _reject_legacy_team_roster(payload: dict[str, Any]) -> None:
+    """兼容面不再接受部门与成员名单范围，空名单仍按「不改范围」放行。
+
+    服务层只在团队可见性下拒绝旧名单，非团队可见性会静默丢弃，调用方会误以为范围已经生效。
+    """
+    legacy = payload.get("team")
+    if isinstance(legacy, dict) and (legacy.get("department_ids") or legacy.get("user_uids")):
+        raise BotError("bot_scope_invalid", "部门与成员名单范围已停用，请改用科研小组范围")
+
+
 def _verify_trigger_signature(raw_body: bytes, header: str) -> bool:
     """校验 ``X-Plane-Signature: sha256=<HMAC>``。"""
     secret = bot_trigger_secret()
@@ -206,6 +216,7 @@ async def create_bot(
     """启用实例（个人或工作区）。"""
     _require_user(user)
     _reject_workspace_creation(payload)
+    _reject_legacy_team_roster(payload)
     plane_workspace = payload.get("plane_workspace") if isinstance(payload.get("plane_workspace"), dict) else {}
     _require_delegated_workspace(authorization, plane_workspace.get("workspace_id"))
     instance = await bot_service.create_instance(db, user=user, payload=payload)
@@ -493,6 +504,7 @@ async def patch_bot(
     _require_user(user)
     instance = await bot_service.get_instance(db, user=user, instance_id=instance_id, for_manage=True)
     _reject_workspace_binding_mutation(payload, instance=instance)
+    _reject_legacy_team_roster(payload)
     instance = await bot_service.update_instance(db, user=user, instance=instance, payload=payload)
     return await _serialize_instance(db, instance, user=user)
 

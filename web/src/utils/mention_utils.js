@@ -104,6 +104,9 @@ export const buildMentionDisplayLabels = (mention = {}) => {
     setMentionLabel(labels, 'subagent', subagent?.slug, label)
     setMentionLabel(labels, 'subagent', subagent?.name, label)
   })
+  ;(mention.bots || []).forEach((bot) => {
+    setMentionLabel(labels, 'bot', bot?.instance_id, bot?.name)
+  })
 
   return labels
 }
@@ -116,6 +119,8 @@ export const getMentionDisplayLabel = (type, value, displayLabels = {}) => {
     const normalizedPath = String(value ?? '').replace(/\/+$/, '')
     return getDisplayFileName(normalizedPath || value, '文件')
   }
+  // 实例已暂停、归档或目录读取失败时没有展示名，回退到中性文案而不是内部标识。
+  if (type === 'bot') return '常驻 Bot'
   return String(value ?? '').trim() || type
 }
 

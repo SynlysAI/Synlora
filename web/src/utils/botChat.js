@@ -1,3 +1,5 @@
+import { buildBotEvidence } from './botPresentation.js'
+
 const ACTIVE_STATUSES = new Set(['PLANNED', 'IN_PROGRESS'])
 
 const closedReasonLabel = (reason) =>
@@ -23,47 +25,108 @@ const statusMeta = (item) => {
   return { label: item?.status || '处理中', tone: 'muted' }
 }
 
-/** 提取聊天轮次的用户可见回复，不暴露工具调用或隐藏提示词。 */
+const FINDING_CATEGORY_LABELS = {
+  overdue_submission: '逾期未交',
+  progress_stalled: '进度停滞',
+  requirement_unmet: '材料未满足',
+  task_blocked: '任务阻塞'
+}
+
+const clipText = (value, max = 240) => {
+  const text = String(value ?? '').trim()
+  if (!text) return ''
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text
+}
+
+const readEnvelope = (item) =>
+  item?.result?.envelope && typeof item.result.envelope === 'object' ? item.result.envelope : {}
+
+/**
+ * 归一结果信封里的发现：只保留用户可读的标题、描述、分类与依据。
+ *
+ * Args:
+ *   item: 事项对象（`bot-item.v1`）。
+ * Returns:
+ *   最多 20 条 `{ key, title, description, categoryLabel, evidence }`；不暴露置信度等模型内部信号。
+ */
+export const botChatFindings = (item) => {
+  const source = Array.isArray(readEnvelope(item).findings) ? readEnvelope(item).findings : []
+  const findings = []
+  for (const raw of source.slice(0, 20)) {
+    if (!raw || typeof raw !== 'object') continue
+    const title = clipText(raw.title, 200)
+    if (!title) continue
+    findings.push({
+      key: `${findings.length}-${title}`,
+      title,
+      description: clipText(raw.description, 2000),
+      categoryLabel: FINDING_CATEGORY_LABELS[String(raw.category || '')] || '',
+      evidence: buildBotEvidence(raw.evidence_refs, { limit: 6 })
+    })
+  }
+  return findings
+}
+
+/**
+ * 提取聊天轮次的用户可见回复，不暴露工具调用或隐藏提示词。
+ *
+ * Args:
+ *   item: 事项对象（`bot-item.v1`）。
+ * Returns:
+ *   `{ label, tone, text, conclusion, body, findings, evidence }`：`text` 是纯文本回复，
+ *   `body` 是可按 markdown 渲染的正文，`conclusion` 是有正文时的短结论行，
+ *   `findings` 是发现卡片，`evidence` 是没有发现时的依据兜底。
+ */
 export const botChatMessage = (item) => {
-  const envelope =
-    item?.result?.envelope && typeof item.result.envelope === 'object' ? item.result.envelope : {}
+  const envelope = readEnvelope(item)
   const summary = String(item?.summary || envelope.summary || '').trim()
-  const detail = String(envelope.report?.markdown || '').trim()
+  const report = String(envelope.report?.markdown || '').trim()
   const status = statusMeta(item)
+  const findings = botChatFindings(item)
+  const base = {
+    ...status,
+    text: '',
+    conclusion: '',
+    body: '',
+    findings,
+    evidence: findings.length ? null : buildBotEvidence(item?.evidence_refs, { limit: 6 })
+  }
   if (item?.start_failed) {
     return {
+      ...base,
       label: '未能启动',
       tone: 'danger',
-      text: `运行未能启动：${item.error_code || '未知错误'}。已有输入和材料未改动。`,
-      detail: ''
+      text: `运行未能启动：${item.error_code || '未知错误'}。已有输入和材料未改动。`
     }
   }
   if (item?.status === 'NEEDS_YOU') {
     return {
-      text: summary || '这一步需要你确认后继续。',
-      detail: '',
-      ...status
+      ...base,
+      text: summary || '这一步需要你确认后继续。'
     }
   }
   if (item?.closed_reason === 'completed') {
+    // 正文优先取 report.markdown；没有正文时把摘要按 markdown 渲染，兼容只写 summary 的旧回复。
+    const body = report || summary
+    const conclusion =
+      report && summary && summary !== report && summary.length <= 120 ? summary : ''
     return {
-      text: summary || '已完成。',
-      detail: detail && detail !== summary ? detail : '',
-      ...status
+      ...base,
+      text: body ? '' : '已完成。',
+      conclusion,
+      body
     }
   }
   if (item?.status === 'CLOSED') {
     const note = String(item.close_note || '').trim()
     return {
-      text: [summary || status.label, note].filter(Boolean).join('\n\n'),
-      detail: '',
-      ...status
+      ...base,
+      text: [summary || status.label, note].filter(Boolean).join('\n\n')
     }
   }
   return {
-    text: summary || '正在处理这条消息。',
-    detail: '',
-    ...status
+    ...base,
+    text: summary || '正在处理这条消息。'
   }
 }
 

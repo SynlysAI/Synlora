@@ -40,6 +40,7 @@ M3 已有周期、事件、四处看看和夜间记忆整理的最小链路，�
 - 事件与并发检查使用 PostgreSQL advisory lock，部署目标仍限定为 PostgreSQL。
 - Plane 通知配置中的 `after_hours` 现在由事项消费任务执行；升级通知与普通冷却分离，关闭升级时不发。
 - 92 的一周观察仍需按真实时间窗口记录，本次交付只固化实现、首轮验收和检查口径，不提前宣称观察通过。
+- 后续变更：可重试的授权并发超限不再写 `item.closed(failed)`，因此不会触发失败通知，见 `../proposed/2026-12-30-bot-closed-todo-and-retryable-grant.md`。
 
 ## 验证
 

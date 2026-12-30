@@ -90,8 +90,13 @@
 </template>
 
 <script setup>
-import { computed, reactive, watch } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { Loader2 } from '@lucide/vue'
+import {
+  decisionExpiryDelay,
+  decisionFingerprint,
+  isDecisionExpired
+} from '@/utils/botItemState'
 
 const props = defineProps({
   item: { type: Object, required: true },
@@ -101,13 +106,13 @@ const emit = defineEmits(['answer'])
 
 const drafts = reactive({})
 const skipped = reactive({})
+const now = ref(Date.now())
+let expiryTimer = null
 
 const canAnswer = computed(() => props.item.decision?.can_answer !== false)
 const decisionKind = computed(() => String(props.item.decision?.kind || ''))
-const expired = computed(() => {
-  const expiresAt = Date.parse(String(props.item.decision?.expires_at || ''))
-  return Number.isFinite(expiresAt) && expiresAt <= Date.now()
-})
+const expired = computed(() => isDecisionExpired(props.item.decision, now.value))
+const fingerprint = computed(() => decisionFingerprint(props.item))
 const questions = computed(() =>
   (Array.isArray(props.item.decision?.questions) ? props.item.decision.questions : []).map(
     (question, index) => ({
@@ -179,6 +184,7 @@ const answerFor = (question) => {
 }
 
 const submitQuestion = () => {
+  if (isDecisionExpired(props.item.decision, Date.now()) || !answersReady.value) return
   const answers = {}
   for (const question of questions.value) {
     if (skipped[question.question_id]) continue
@@ -187,7 +193,10 @@ const submitQuestion = () => {
   emit('answer', { answers })
 }
 
-const answer = (payload) => emit('answer', payload)
+const answer = (payload) => {
+  if (isDecisionExpired(props.item.decision, Date.now())) return
+  emit('answer', payload)
+}
 
 const resetQuestionDrafts = () => {
   Object.keys(drafts).forEach((key) => delete drafts[key])
@@ -195,7 +204,35 @@ const resetQuestionDrafts = () => {
   questions.value.forEach((question) => ensureDraft(question.question_id))
 }
 
-watch(() => props.item.item_id, resetQuestionDrafts, { immediate: true })
+const clearExpiryTimer = () => {
+  if (expiryTimer) {
+    clearTimeout(expiryTimer)
+    expiryTimer = null
+  }
+}
+
+const scheduleExpiry = () => {
+  clearExpiryTimer()
+  const delay = decisionExpiryDelay(props.item.decision, Date.now())
+  if (delay === null) return
+  expiryTimer = setTimeout(() => {
+    expiryTimer = null
+    now.value = Date.now()
+    if (!isDecisionExpired(props.item.decision, now.value)) scheduleExpiry()
+  }, delay + 50)
+}
+
+watch(
+  fingerprint,
+  () => {
+    now.value = Date.now()
+    scheduleExpiry()
+    resetQuestionDrafts()
+  },
+  { immediate: true }
+)
+
+onBeforeUnmount(clearExpiryTimer)
 </script>
 
 <style scoped lang="less">

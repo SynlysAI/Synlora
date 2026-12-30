@@ -890,8 +890,7 @@ const updateMentionItems = (query = '') => {
     type: 'bot',
     value: bot.instance_id,
     label: bot.name,
-    description: bot.description,
-    rawInsert: `@${bot.name}`
+    description: bot.description
   }))
 
   // 初始化设置 mentionItems 状态（使用前端已有的本地过滤结果，瞬间更新，达到零卡顿）

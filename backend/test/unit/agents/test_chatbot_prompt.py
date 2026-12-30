@@ -1,6 +1,50 @@
 from types import SimpleNamespace
 
-from yuxi.agents.buildin.chatbot.prompt import PROMPT, build_prompt_with_context
+from yuxi.agents.buildin.chatbot.prompt import (
+    PROMPT,
+    _bot_dispatch_rules,
+    _bot_unattended_rules,
+    build_prompt_with_context,
+)
+
+
+def test_bot_run_rules_scope_the_optional_report_body():
+    """正文通道只对人工派发的 findings 开放；无值守 findings 不写正文，report 分支仍按契约写。"""
+    dispatch = _bot_dispatch_rules()
+    assert "结果种类为 findings 时" in dispatch
+    assert "report.markdown" in dispatch
+    unattended = _bot_unattended_rules("automation")
+    assert "结果种类为 findings 时不写 report 正文" in unattended
+    assert "声明为 report 的分支仍按契约写 report.markdown" in unattended
+
+
+def test_unattended_bot_run_prompt_forbids_findings_body_only():
+    """无值守运行渲染真实提示词：禁止 findings 正文，但不误伤声明为 report 的分支。"""
+    prompt = build_prompt_with_context(
+        SimpleNamespace(
+            workdir_path="/home/gem/user-data/projects/11111111-1111-4111-8111-111111111111",
+            system_prompt="巡检人设",
+            bot_runtime={"kind": "automation"},
+        )
+    )
+
+    assert "巡检人设" in prompt
+    assert "结果种类为 findings 时不写 report 正文" in prompt
+    assert "可以额外写 report.markdown" not in prompt
+
+
+def test_schedule_surface_prompt_has_no_body_permission():
+    """定时计划不渲染派发规则：正文许可不会出现在严格读取方的运行里。"""
+    prompt = build_prompt_with_context(
+        SimpleNamespace(
+            workdir_path="/home/gem/user-data/projects/11111111-1111-4111-8111-111111111111",
+            system_prompt="巡检人设",
+            plane_runtime={"surface": "schedule"},
+        )
+    )
+
+    assert "巡检人设" in prompt
+    assert "可以额外写 report.markdown" not in prompt
 
 
 def test_chatbot_prompt_prefers_complete_explanatory_paragraphs():

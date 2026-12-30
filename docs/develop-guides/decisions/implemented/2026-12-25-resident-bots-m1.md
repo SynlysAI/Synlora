@@ -43,6 +43,7 @@ M0 确认了契约、架构与两端 UX，M1 要把 Bot 声明、账本、一等
 - 目录解析与 `authorize-ask` 的缓存按进程生效，多 worker 之间可能各自缓存 30 秒；这只影响可见性延迟，不影响授权。
 - 事件负载、页面上下文、工具结果与记忆一律作为数据注入；无值守运行只装配 Plane 注入的只读工具。
 - 92 实例验收已执行（2026-12-25）并通过（派发 → 事项 → 完成 → 结算；提问 → 回答 → 完成；无值守授权 → 运行 → 结算；事件触发；Dock BFF），记录见 Plane 仓库 `docs/verification/resident-bots-m1-92-20261225/README.md`。
+- 后续变更：授权阶段的 Plane 并发授权超限改为可重试、不收敛为 `failed`，与本记录「运行创建失败一律收敛」的边界见 `../proposed/2026-12-30-bot-closed-todo-and-retryable-grant.md`。
 
 ## 验证
 

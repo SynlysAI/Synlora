@@ -1,3 +1,4 @@
+import { botDisplayName } from './bot_mentions.js'
 import { botIsArchived, botStatusLabel, formatBotTimestamp, itemSourceLabel } from './botPresentation.js'
 
 export const OVERVIEW_TABS = [
@@ -56,7 +57,7 @@ export const overviewItemSummary = (item) => {
 
 /** 总览事项的机器人、来源、发起人与更新时间。 */
 export const overviewItemMetaLabel = (item, instance, now = Date.now()) => {
-  const botName = instance?.display?.name || instance?.bot_slug || 'Bot'
+  const botName = botDisplayName(instance)
   const requester =
     item?.requester &&
     typeof item.requester === 'object' &&

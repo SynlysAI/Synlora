@@ -63,3 +63,21 @@ test('科研空间引用使用 rawInsert 原文，而不是 @ token', () => {
   assert.equal(mentionInsertText({ type: 'knowledge', value: 'kb1' }), '@knowledge:kb1 ')
   assert.equal(mentionInsertText(null), '')
 })
+
+test('Bot 派发 token 按结构化 mention 解析，并按展示名渲染', () => {
+  const { buildMentionDisplayLabels, getMentionDisplayLabel, mentionInsertText, parseMentionText } =
+    mentionUtils
+
+  assert.equal(mentionInsertText({ type: 'bot', value: 'inst-1' }), '@bot:inst-1 ')
+
+  const text = '把这件事交给 @bot:inst-1 处理'
+  const mention = parseMentionText(text).find((segment) => segment.kind === 'mention')
+  assert.equal(mention.type, 'bot')
+  assert.equal(mention.value, 'inst-1')
+
+  const labels = buildMentionDisplayLabels({
+    bots: [{ instance_id: 'inst-1', name: '课题巡检（团队）' }]
+  })
+  assert.equal(getMentionDisplayLabel('bot', 'inst-1', labels), '课题巡检（团队）')
+  assert.equal(getMentionDisplayLabel('bot', 'inst-2', labels), '常驻 Bot')
+})

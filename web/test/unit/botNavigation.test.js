@@ -29,14 +29,34 @@ test('Bot 侧栏只负责进入总览和具体实例', () => {
 })
 
 test('归档恢复入口仍归属于智能体导航区域', () => {
-  assert.match(layout, /activePaths: \['\/agent-manage', '\/bots', '\/bot-templates'\]/)
+  assert.match(layout, /activePaths: \['\/agent-manage', '\/bots'\]/)
+})
+
+test('归档路由不会被实例路由吞掉，兼容路径重定向到新入口', async () => {
+  const routerSource = readSource('router/index.js')
+  assert.match(routerSource, /path: '\/bots\/archived'[\s\S]*name: 'BotArchived'/)
+  assert.match(routerSource, /path: '\/bot-templates',\s*redirect: '\/bots\/archived'/)
+
+  const { createMemoryHistory, createRouter } = await import('vue-router')
+  const router = createRouter({
+    history: createMemoryHistory(),
+    routes: [
+      { path: '/bots/:instance_id?', name: 'Bots', component: { template: '<div />' } },
+      { path: '/bots/archived', name: 'BotArchived', component: { template: '<div />' } },
+      { path: '/bot-templates', redirect: '/bots/archived' }
+    ]
+  })
+  assert.equal(router.resolve('/bots/archived').name, 'BotArchived')
+  assert.equal(router.resolve('/bots/bot-1').name, 'Bots')
+  await router.push('/bot-templates')
+  assert.equal(router.currentRoute.value.path, '/bots/archived')
 })
 
 test('Bot 总览和管理页共用新建流程，并保留单一恢复入口', () => {
   assert.match(overview, /const CREATE_HREF = '\/agent-manage\?tab=bots&create=1'/)
-  assert.doesNotMatch(overview, /一句话创建|\/bot-templates/)
+  assert.doesNotMatch(overview, /一句话创建|\/bots\/archived|\/bot-templates/)
   assert.doesNotMatch(management, /从模板创建/)
-  assert.equal((management.match(/to="\/bot-templates"/g) || []).length, 1)
+  assert.equal((management.match(/to="\/bots\/archived"/g) || []).length, 1)
   assert.match(management, /已移除的 Bot/)
   assert.equal((management.match(/to="\/agent-manage\?tab=bots&create=1"/g) || []).length, 1)
   assert.match(createDialog, /to="\/market\?type=bot"/)

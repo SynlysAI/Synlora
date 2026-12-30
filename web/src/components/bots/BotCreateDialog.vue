@@ -307,23 +307,73 @@
 
                 <template v-if="form.visibility === 'team'">
                   <div class="field">
-                    <span>部门</span>
+                    <span>科研小组</span>
                     <div class="option-grid">
-                      <label v-for="item in teamOptions.departments" :key="item.id">
-                        <input v-model="form.team.departmentIds" type="checkbox" :value="item.id" />
-                        <span>{{ item.name }}</span>
+                      <label
+                        v-for="item in scopeOptions.units"
+                        :key="item.org_unit_id"
+                        class="option"
+                      >
+                        <input
+                          v-model="form.scope.orgUnitIds"
+                          type="checkbox"
+                          :value="item.org_unit_id"
+                          :disabled="form.scope.allWorkspace"
+                        />
+                        <span>
+                          {{ item.name }}
+                          <template v-if="item.member_count != null">（{{ item.member_count }} 人）</template>
+                        </span>
+                      </label>
+                      <label
+                        v-for="item in scopeOptions.requestableUnits"
+                        :key="item.org_unit_id"
+                        class="option"
+                      >
+                        <input
+                          v-model="form.scope.orgUnitIds"
+                          type="checkbox"
+                          :value="item.org_unit_id"
+                          :disabled="form.scope.allWorkspace"
+                        />
+                        <span>
+                          {{ item.name }}
+                          <template v-if="item.member_count != null">（{{ item.member_count }} 人）</template>
+                          ，需审批
+                        </span>
                       </label>
                     </div>
-                    <small v-if="teamOptionsError">{{ teamOptionsError }}</small>
+                    <small v-if="showEmptyScopeHint">
+                      你所在或可管理的小组为空，只能创建个人实例或申请全员可见。
+                    </small>
+                    <small v-if="scopeOptions.isAdministrative">{{ administrativeHint }}</small>
+                    <small v-if="scopeOptionsError">
+                      {{ scopeOptionsError }}
+                      <button type="button" @click="retryScopeOptions">重试</button>
+                    </small>
                   </div>
                   <div class="field">
-                    <span>成员</span>
-                    <div class="option-grid option-grid--members">
-                      <label v-for="item in teamOptions.users" :key="item.uid">
-                        <input v-model="form.team.userUids" type="checkbox" :value="item.uid" />
-                        <span>{{ item.name }}</span>
-                      </label>
-                    </div>
+                    <label class="option">
+                      <input
+                        v-model="form.scope.allWorkspace"
+                        type="checkbox"
+                        @change="form.scope.orgUnitIds = []"
+                      />
+                      <span>
+                        覆盖整个工作区{{
+                          scopeOptions.allWorkspaceAllowed ? '' : '（需管理员审批）'
+                        }}
+                      </span>
+                    </label>
+                  </div>
+                  <div v-if="needsApproval" class="field">
+                    <span>申请理由</span>
+                    <textarea
+                      v-model="form.scope.reason"
+                      rows="2"
+                      maxlength="500"
+                      placeholder="说明为什么需要超出自己小组的可见范围"
+                    ></textarea>
                   </div>
                 </template>
 
@@ -807,7 +857,7 @@ const stage = ref('method')
 const sourceMode = ref('template')
 const optionsLoading = ref(false)
 const optionsError = ref('')
-const teamOptionsError = ref('')
+const scopeOptionsError = ref('')
 const workspaceOptionsError = ref('')
 const optionsLoaded = ref(false)
 const templates = ref([])
@@ -835,7 +885,12 @@ const expandedSections = reactive({
   notifications: false,
   advanced: false
 })
-const teamOptions = reactive({ departments: [], users: [] })
+const scopeOptions = reactive({
+  units: [],
+  requestableUnits: [],
+  allWorkspaceAllowed: false,
+  isAdministrative: false
+})
 
 const initialForm = () => ({
   name: '',
@@ -846,7 +901,7 @@ const initialForm = () => ({
   resultKind: 'report',
   approvalMode: 'always_trust',
   visibility: 'personal',
-  team: { departmentIds: [], userUids: [] },
+  scope: { orgUnitIds: [], allWorkspace: false, reason: '' },
   workspaceId: '',
   workspaceScope: 'members',
   workspaceUserIds: [],
@@ -943,18 +998,30 @@ const reset = () => {
   })
 }
 
-const loadTeamOptions = async () => {
+const loadScopeOptions = async () => {
   try {
-    const response = await botApi.listTeamOptions()
-    teamOptions.departments = Array.isArray(response?.departments) ? response.departments : []
-    teamOptions.users = Array.isArray(response?.users) ? response.users : []
-    teamOptionsError.value = ''
+    const response = await botApi.listScopeOptions()
+    scopeOptions.units = Array.isArray(response?.units) ? response.units : []
+    scopeOptions.requestableUnits = Array.isArray(response?.requestable_units)
+      ? response.requestable_units
+      : []
+    scopeOptions.allWorkspaceAllowed = Boolean(response?.all_workspace_allowed)
+    scopeOptions.isAdministrative = Boolean(response?.is_administrative)
+    scopeOptionsError.value = ''
   } catch (error) {
-    teamOptionsError.value =
-      error?.response?.data?.detail?.message || error?.message || '团队候选项暂时无法读取'
+    // 读取失败时不沿用上一次的候选项与身份判定，也不把空列表说成「小组为空」。
+    scopeOptions.units = []
+    scopeOptions.requestableUnits = []
+    scopeOptions.allWorkspaceAllowed = false
+    scopeOptions.isAdministrative = false
+    scopeOptionsError.value =
+      error?.response?.data?.detail?.message || error?.message || '可见范围候选项暂时无法读取'
     throw error
   }
 }
+
+/** 读取失败后的重试入口；错误已经落到 scopeOptionsError，这里只吞掉抛出。 */
+const retryScopeOptions = () => loadScopeOptions().catch(() => undefined)
 
 const loadOptions = async (force = false) => {
   if (optionsLoading.value || (optionsLoaded.value && !force)) return
@@ -971,7 +1038,7 @@ const loadOptions = async (force = false) => {
         error?.response?.data?.detail?.message || error?.message || '可管理工作区暂时无法读取'
       return { workspaces: [] }
     })
-    await loadTeamOptions().catch(() => undefined)
+    await loadScopeOptions().catch(() => undefined)
     let sourceError = ''
     if (templateResult.status === 'fulfilled') {
       templates.value = Array.isArray(templateResult.value?.templates)
@@ -1029,7 +1096,7 @@ const applyBase = ({ name, purpose, avatar, category, tools, resultKind = 'repor
   form.resultKind = resultKind
   form.approvalMode = defaults.approvalMode
   form.visibility = defaults.visibility
-  form.team = defaults.team
+  form.scope = defaults.scope
   form.workspaceId = defaults.workspaceId
   form.workspaceScope = defaults.workspaceScope
   form.workspaceUserIds = defaults.workspaceUserIds
@@ -1052,6 +1119,8 @@ const openConfigure = () => {
 const loadInitialDraft = async (draftId) => {
   const storedDraft = await botApi.getDraft(draftId)
   if (storedDraft?.applied_instance_id) {
+    // 草稿已应用成实例：侧栏只读 store，跳转前先刷新列表。
+    await botsStore.loadInstances({ force: true }).catch(() => undefined)
     await router.push(`/bots/${storedDraft.applied_instance_id}`)
     return true
   }
@@ -1081,9 +1150,10 @@ const loadInitialDraft = async (draftId) => {
   })
   form.memoryEnabled = Boolean(draft.memory_enabled)
   form.visibility = draft.visibility === 'team' ? 'team' : 'personal'
-  form.team = {
-    departmentIds: Array.isArray(draft.team?.department_ids) ? [...draft.team.department_ids] : [],
-    userUids: Array.isArray(draft.team?.user_uids) ? [...draft.team.user_uids] : []
+  form.scope = {
+    orgUnitIds: Array.isArray(draft.scope?.org_unit_ids) ? [...draft.scope.org_unit_ids] : [],
+    allWorkspace: Boolean(draft.scope?.all_workspace),
+    reason: draft.scope_reason || ''
   }
   form.notification = cloneBotNotification(
     draft.notification_defaults || draft.declaration?.notification_defaults || {}
@@ -1228,11 +1298,43 @@ const sectionSummary = (key) => {
   return definitionLocked.value ? '由模板维护' : `最多 ${form.context.max_execution_steps} 步`
 }
 
+const manageableUnitIds = computed(
+  () => new Set(scopeOptions.units.map((item) => item.org_unit_id))
+)
+
+/** 行政人员（不在任何科研组织）的范围说明；有无平台权限决定是否仍需审批。 */
+const administrativeHint = computed(() =>
+  scopeOptions.allWorkspaceAllowed
+    ? '你是行政人员（未加入任何科研小组）；作为主 PI / 管理员可直接启用任意小组或全员可见。'
+    : '你是行政人员（未加入任何科研小组），只能申请覆盖整个工作区，需主 PI 或管理员审批。'
+)
+
+/** 只有确实读到候选项且不是行政人员时，才把空列表说成「小组为空」。 */
+const showEmptyScopeHint = computed(
+  () =>
+    !scopeOptionsError.value &&
+    !scopeOptions.isAdministrative &&
+    !scopeOptions.units.length &&
+    !scopeOptions.requestableUnits.length
+)
+
+/** 当前选择是否超出可直接生效的范围，需要管理员审批。 */
+const needsApproval = computed(() => {
+  if (form.visibility !== 'team') return false
+  if (form.scope.allWorkspace) return !scopeOptions.allWorkspaceAllowed
+  return form.scope.orgUnitIds.some((unitId) => !manageableUnitIds.value.has(unitId))
+})
+
 const validate = () => {
   if (!form.name.trim()) return '请填写 Bot 名称。'
   if (!form.purpose.trim()) return '请填写一句话职责。'
-  if (form.visibility === 'team' && !form.team.departmentIds.length && !form.team.userUids.length) {
-    return '团队范围至少选择一位成员或一个部门。'
+  if (form.visibility === 'team') {
+    if (!form.scope.orgUnitIds.length && !form.scope.allWorkspace) {
+      return '团队范围至少选择一个科研小组，或勾选覆盖整个工作区。'
+    }
+    if (needsApproval.value && !form.scope.reason.trim()) {
+      return '超出自己小组的可见范围需要填写申请理由。'
+    }
   }
   if (form.visibility === 'workspace') {
     if (!form.workspaceId) return '请选择工作区。'
@@ -1398,10 +1500,11 @@ const instancePayload = () => {
     notification: notificationPayload()
   }
   if (form.visibility === 'team') {
-    payload.team = {
-      department_ids: [...form.team.departmentIds],
-      user_uids: [...form.team.userUids]
+    payload.scope = {
+      org_unit_ids: [...form.scope.orgUnitIds],
+      all_workspace: Boolean(form.scope.allWorkspace)
     }
+    if (needsApproval.value) payload.scope_reason = form.scope.reason.trim()
   }
   return payload
 }

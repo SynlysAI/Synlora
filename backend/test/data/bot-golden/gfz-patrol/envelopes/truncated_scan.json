@@ -1,0 +1,19 @@
+{
+  "schema": "plane-agent-result.v1",
+  "task": "administrative.gfz_patrol",
+  "run_id": "bot:golden-truncated-scan",
+  "summary": "巡检「GFZ项目经费支出」项目：已读 200 / 共 231 个任务（截断），coverage.scanned=231、returned=200、候选超过返回上限；时间窗 2026-12-23 至 2026-12-30（Asia/Shanghai），命中 1 条无人负责发现；未返回的候选不作结论。",
+  "findings": [
+    {
+      "title": "「设备采购合同续签」无人负责",
+      "category": "unassigned_task",
+      "confidence": 0.85,
+      "description": "服务端 plane_patrol_scan 判定「设备采购合同续签」命中 unassigned：状态 group=backlog，assignee_ids 为空，仍有未完成工作。",
+      "subject_ref": "Issue:d0000000-0000-4000-8000-000000000005",
+      "evidence_refs": [
+        "Issue:d0000000-0000-4000-8000-000000000005",
+        "https://plane.example.test/public/projects/b0000000-0000-4000-8000-000000000001/issues/d0000000-0000-4000-8000-000000000005"
+      ]
+    }
+  ]
+}

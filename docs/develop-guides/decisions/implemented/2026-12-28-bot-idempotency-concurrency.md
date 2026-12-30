@@ -41,6 +41,7 @@ Owner：backend/package/yuxi/services/bot_service.py
 - 使用旧版本写入且缺少 `requested_by` 的关闭事件仍允许原有权管理用户按原 `request_id` 重放；新写入事件记录调用方并阻止跨用户复用。
 - 跨用户复用同一 `request_id` 会得到冲突而不是旧事项，客户端需要生成自己的请求键。
 - 工作区实例列表的 Plane 请求数从“每个实例一次”收敛为“每个工作区每 50 个实例一次”；Plane 不可达时仍按原行为不展示非管理候选。
+- 后续变更：授权并发超限回滚后没有已提交结果，同 `request_id` 重放会重新授权，见 `../proposed/2026-12-30-bot-closed-todo-and-retryable-grant.md`。
 
 ## 验证
 

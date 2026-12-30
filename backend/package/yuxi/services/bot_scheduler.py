@@ -7,6 +7,9 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import select
+from sqlalchemy.exc import InvalidRequestError, MissingGreenlet
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.exc import ObjectDeletedError
 from yuxi.repositories.bot_repository import BotRepository
 from yuxi.services import bot_run_service, bot_service, plane_bot_client
 from yuxi.services.bot_config import (
@@ -27,6 +30,29 @@ from yuxi.utils.logging_config import logger
 def _stable_id(prefix: str, value: str) -> str:
     """生成稳定且长度受限的幂等键。"""
     return f"{prefix[:16]}-{hashlib.sha256(value.encode()).hexdigest()[:47]}"
+
+
+async def _refresh_if_present(db: AsyncSession, obj: BotInstance | BotAutomation) -> bool:
+    """显式重新加载对象；行已被并发删除时返回 False，由调用方跳过。
+
+    Args:
+        db: 当前数据库会话。
+        obj: 需要重新加载的实例或自动化对象。
+
+    Returns:
+        True 表示已重新加载；False 表示行已消失，对象保持过期。
+
+    Raises:
+        MissingGreenlet: 过期加载在异步上下文失败时原样抛出，不当作「行已消失」。
+    """
+    try:
+        await db.refresh(obj)
+    except MissingGreenlet:
+        raise
+    except InvalidRequestError as exc:
+        logger.info("bot trigger match vanished: %s error=%s", type(obj).__name__, type(exc).__name__)
+        return False
+    return True
 
 
 def _utc_day_start(now: datetime) -> datetime:
@@ -135,10 +161,22 @@ async def claim_and_run_due_automations(*, limit: int = 20) -> dict[str, int]:
                     request_id=_stable_id("botauto", f"{automation.id}:{scheduled_for.isoformat()}"),
                 )
             except BotError as exc:
-                automation.last_status = exc.code
-                automation.last_item_id = None
-                automation.last_run_at = now
-                await db.commit()
+                try:
+                    automation.last_status = exc.code
+                    automation.last_item_id = None
+                    automation.last_run_at = now
+                    await db.commit()
+                except ObjectDeletedError as vanished:
+                    # 自动化行已被并发删除：丢弃本次记账，不中断后续到期领取。
+                    await db.rollback()
+                    summary["failed"] += 1
+                    logger.info(
+                        "bot automation vanished: automation=%s code=%s error=%s",
+                        automation_id,
+                        exc.code,
+                        type(vanished).__name__,
+                    )
+                    continue
                 summary["failed"] += 1
                 logger.info("bot automation run denied: automation=%s code=%s", automation.id, exc.code)
                 continue
@@ -199,7 +237,7 @@ async def _execute_call(db, call: BotOutboxCall) -> None:
             db,
             user=user,
             workspace_id=workspace_id,
-            payload=bot_service.bind_payload(instance),
+            payload=await bot_service.effective_bind_payload(db, instance=instance),
         )
         became_active = instance.status == "PENDING_BINDING" and instance.visibility != "workspace"
         if became_active:
@@ -334,11 +372,19 @@ async def process_bot_trigger(db, *, trigger: dict[str, Any]) -> dict[str, Any]:
     )
     started = skipped = 0
     now = utc_now_naive()
-    for instance, automation in matched:
+    for index, (instance, automation) in enumerate(matched):
+        # 上一轮回滚或记账失败后对象已过期，隐式加载在异步上下文不可用；显式重新加载本轮对象，
+        # 行已被并发删除的跳过而不中断整批触发。
+        if not await _refresh_if_present(db, instance) or not await _refresh_if_present(db, automation):
+            logger.info("bot trigger match vanished: index=%s", index)
+            skipped += 1
+            continue
+        instance_id = str(instance.id)
+        automation_id = str(automation.id)
         dedup_lock_key = dedup_key or trigger_id
         if dedup_lock_key:
-            await BotRepository(db).lock_dedup_key(instance_id=str(instance.id), dedup_key=dedup_lock_key)
-        if dedup_key and await bot_service.recent_dedup_exists(db, instance_id=str(instance.id), dedup_key=dedup_key):
+            await BotRepository(db).lock_dedup_key(instance_id=instance_id, dedup_key=dedup_lock_key)
+        if dedup_key and await bot_service.recent_dedup_exists(db, instance_id=instance_id, dedup_key=dedup_key):
             skipped += 1
             continue
         reason = await _skip_reason(db, instance=instance, automation=automation, now=now)
@@ -346,6 +392,7 @@ async def process_bot_trigger(db, *, trigger: dict[str, Any]) -> dict[str, Any]:
             automation.last_status = "skipped"
             automation.last_item_id = None
             automation.last_run_at = now
+            await db.commit()
             skipped += 1
             continue
         try:
@@ -353,21 +400,35 @@ async def process_bot_trigger(db, *, trigger: dict[str, Any]) -> dict[str, Any]:
                 db,
                 instance=instance,
                 automation=automation,
-                request_id=_stable_id("bottrig", f"{automation.id}:{dedup_key or trigger_id}"),
+                request_id=_stable_id("bottrig", f"{automation_id}:{dedup_key or trigger_id}"),
                 dedup_key=dedup_key or None,
                 target=target,
                 event_payload=payload,
             )
         except BotError as exc:
-            automation.last_status = exc.code
-            automation.last_item_id = None
-            automation.last_run_at = now
+            try:
+                automation.last_status = exc.code
+                automation.last_item_id = None
+                automation.last_run_at = now
+                await db.commit()
+            except ObjectDeletedError as vanished:
+                # 当前自动化的行已被并发删除：丢弃本次记账，回滚后重新加载未处理匹配，不中断整批触发。
+                await db.rollback()
+                skipped += 1
+                logger.info(
+                    "bot trigger automation vanished: instance=%s code=%s error=%s",
+                    instance_id,
+                    exc.code,
+                    type(vanished).__name__,
+                )
+                continue
             skipped += 1
-            logger.info("bot trigger run denied: instance=%s code=%s", instance.id, exc.code)
+            logger.info("bot trigger run denied: instance=%s code=%s", instance_id, exc.code)
             continue
         automation.last_status = "started"
         automation.last_item_id = str(item.id)
         automation.last_run_at = now
+        await db.commit()
         started += 1
     await db.commit()
     return {

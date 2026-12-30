@@ -4,6 +4,75 @@
 
 同一版本的多次更新按功能归并。后续修复某项功能引入的问题时，直接更新原条目，避免同一问题在多个位置重复出现。当前版本的条目优先说明用户影响、操作变化和验证边界；实现细节只保留对升级、排障或贡献有帮助的部分。
 
+## v0.36.0.dev1
+
+### GFZ 巡检的任务契约、确定性查询与 golden set
+
+- 人工派发到声明 `administrative.query` 的巡检实例时，任务键改用 `administrative.query`；定时、事件与四处看看仍使用 `administrative.gfz_patrol`，接受巡检建议沿用主角色，DISPATCH 事项重跑仍走查询角色。存量 GFZ 实例要在 Bot 设置里升级定义修订后任务键才切换。派发意图写进任务信封 `context.intent`，输入末尾的「用户意图（本次运行）」独立成段（兼容性变化：此前是 `用户意图：…` 一行）；dispatch 类重跑与接受建议同样回显 `context.intent`。
+- 派发未显式给出的参数继承实例自动化参数（启用的 `SCHEDULE` 优先，其次任一 `SCHEDULE`、任一启用的自动化），显式键优先，缺省仍用 schema 默认值；`params` 不是对象时按 `bot_automation_invalid`（422）拒绝。实例自动化里配置的项目筛选不再被派发回落到模板默认；同一 `request_id` 重放只比较调用方显式参数，自动化参数事后变化不报冲突。
+- `plane-gfz-patrol` 人设重写：归因前先经 `plane_list_workspace_members` 核验身份并按 `actor_id` 过滤；巡检用 `plane_patrol_scan` 的确定性命中（不再用 priority 推断停滞或无人负责）；查询用 `plane_search_comments`；列表与检索跟 `page.next_cursor` 翻页并在截断时写明「已读 X / 共 Y 个任务（截断）」；时间按 Asia/Shanghai 展示；`confidence` 改为 0–1 数字。旧版 v2/v3 人设逐字登记在 `superseded_system_prompts`，下次启动时升级。
+- 投影终态前对 findings 信封做代码层校验与归一（`normalize_findings_envelope`）：`high/medium/low` 与数字字符串归一到 0–1，缺失按 0.5，对象证据引用降为 `<object_type>:<id>`，去重截断并丢弃未知字段；没有标题或没有证据的 finding 被丢弃。原始 findings 非空却全部无效、混入 `data`、结构不合法、`run_id` 不是 `bot:{item.id}`、`task` 不属于实例声明角色，或 findings 类运行没有输出结果信封（纯文本/缺 schema，`MEMORY_UPKEEP` 除外）时，以 `bot_result_invalid` 失败并结算。92 两次派发因文字置信度被 Plane 丢弃结果的问题不再静默。
+- 新增 GFZ golden set（成员查询、色谱柱逾期、身份陷阱、截断扫描四个场景与参考信封）和 `scripts/eval_gfz_golden.py`，按 precision、recall、身份准确率、覆盖率与 task 匹配计分；prompt 改版需保留四个场景依赖的规则锚点。
+- 未部署 92 与 93；92 的 Synlora 仍是 business schema v24，本轮未做迁移；93 的存量 GFZ 实例定义修订未升级，切换 `administrative.query` 前需先在 Bot 设置里升级定义。
+- 决策见 [GFZ 巡检的任务契约、确定性查询与 golden set](./decisions/implemented/2026-12-30-gfz-patrol-task-contract-and-golden.md)。
+
+## v0.35.0.dev1
+
+### 常驻 Bot 行政人员判定与范围审批健壮性
+
+- 行政人员（不在任何科研组织的人）由 Plane 的 `is_research_member` 判定：非管理员的行政人员请求小组范围直接以 `bot_scope_invalid` 拒绝并回显 `administrative`，只能申请覆盖整个工作区并由主 PI 或管理员审批；主 PI 与管理员按平台权限豁免。`GET /api/bots/scope-options` 新增 `is_administrative` 供前端提示。
+- 组织范围端点契约升到 `research-bot-scopes.v2`（兼容性变化：新增 `is_research_member`，错误体统一为 `error_code` + `details`，准入放宽为工作区成员即可读）。Synlora 与 Plane 必须同版本部署；版本不符或缺字段时 Synlora 按 `plane_unavailable` 显式失败，不会把不完整响应当成科研成员。
+- 引用非科研小组（`unit_type` 不是 `TEAM`）在申请阶段就拒绝，不再落成待审批申请、留到批准时才失败。
+- 同一待审批范围再次创建命中既有实例时，若此前申请已被驳回或取代，会补建一条新的待裁决申请，实例不再永久卡在待审批。
+- 已批准的「全员可见」范围可由 owner 自行刷新与过期复核：刷新只重算工作区已关联账号，不再要求平台权限；此前普通成员的全员实例会在快照过期后无法复核、派发被阻断。
+- 批准时的作用域冲突仍包含已归档实例：唯一约束是完整约束，排除归档行会撞唯一冲突并变成 500；错误回显 `conflict_archived` 并提示先让 owner 重新启用原实例或改用其它范围。
+- 代归档原因读取不再把 `operation_logs.details` cast 成 JSONB（该列混有非 JSON 文本，依赖 planner 过滤顺序），改为按操作名与字面量收窄后在应用层解析校验。
+- 代归档原因超过 500 字被拒绝；同 `request_id` 换原因、或范围申请命中已裁决的历史 `request_id` 时显式冲突；代归档同时把该实例的待裁决申请置为已取代，响应只回传治理事实；治理事实只在代归档审计不早于当前归档时间时回显代归档人。已归档实例不能再刷新范围。
+- 组织范围端点的错误映射显式区分工作区级 404（`bot_forbidden`）、科研模块未启用（`plane_unavailable`）与小组越权（`bot_forbidden` + `details.denied`），不再把工作区级 404 报成实例不存在。
+- 前端：Bot 列表页新增「实例治理」入口，与「范围审批」共用同一次权限判定；按显式实例 ID 读取治理事实，并按服务端事实提供「刷新范围」与「代为归档」，审批列表每一行也能直接跳到治理面板。代归档原因必填且限 500 字、二次确认；成功后采用代归档响应里的治理事实，缺失时重读，仍读不到则标记过期并禁用动作。创建对话框、设置面板与草稿卡显示行政人员提示；候选项读取失败不再伪装成「小组为空」；只所属、读不到成员名单的小组不再显示成「0 人」。
+- 版本说明：0.x 阶段按次版本承载不兼容变更，本次不升 1.0.0。
+- 决策见 [常驻 Bot 可见范围治理、审批与主 PI 代归档](./decisions/implemented/2026-12-30-bot-scope-governance-and-admin-archive.md)。
+
+## v0.34.0.dev2
+
+### 常驻 Bot 授权并发超限可重试
+
+- Plane 实例并发授权超限（`grant_in_flight`）不再把事项永久关闭为失败：新增稳定错误码 `bot_grant_in_flight`（HTTP 409），回滚本次未提交的事项、状态与幂等源键后原样返回，事项保持可重试（接受建议回到建议态，派发、重跑与无值守不留事项）。其余授权失败仍按 `failed` 收敛并提交。
+- 409 按 Plane 响应体的 `code` 分派：`bot_request_conflict` 原样透出，未知 409 仍按 `bot_run_busy` 处理（不再表示 Plane 并发授权超限），事项按失败收敛。
+- 事件触发在同一会话里遇到可重试授权失败后，后续实例仍能起跑并各自记账；无数据库迁移。
+- Plane 侧统一待办不再收录已关闭且无待审记忆修订的 Bot 事项，失败只在 Bot 面板与通知渠道可见（待 Plane 侧发布后生效）。
+- 决策见 [已关闭 Bot 事项退出统一待办与授权并发超限可重试](./decisions/proposed/2026-12-30-bot-closed-todo-and-retryable-grant.md)。
+
+## v0.34.0.dev1
+
+### 常驻 Bot 可见范围治理、审批与主 PI 代归档
+
+- 团队 Bot 的可见范围改为引用 Plane 科研小组或「全员可见」，部门与成员名单载荷不再接受（兼容性变化：仍提交旧名单的调用方会收到 `bot_scope_invalid`）。普通成员只能直接生效自己担任 `OWNER`、`PI` 或 `UNIT_ADMIN` 的小组；超出范围与全员可见先落成待审批申请，批准前只有 owner 可见。
+- 版本说明：0.x 阶段按次版本承载不兼容变更；本次只影响仍提交旧部门与成员名单载荷的调用方，随本版本同步改造的前端不再发送该载荷。
+- 只有主 PI、Plane 研究管理员与 Synlora 超级管理员能批准或驳回申请、直接创建全员可见实例，并可按显式实例 ID 代 owner 归档（必填原因、写审计、不可代为重新启用）。owner 在 Bot 设置里看到生效范围、待审批状态与代归档原因。
+- 范围按快照判定并需要显式刷新，超过 7 天在派发前实时复核，复核失败拒绝派发；全员范围只覆盖与该 Plane 工作区已关联的 Synlora 账号。业务库升到 v25，新增范围列与 `bot_scope_approval_requests`。
+- Bot 列表页新增「范围审批」入口与面板；不带工作区参数时按账号已关联的 Plane 工作区逐个判定权限。
+- 通知按实例同意投递的 Plane 侧改动（同意开关、三渠道过滤、待办去回落）随 Plane 仓库发布，未部署到 92 与 93。
+- 决策见 [常驻 Bot 可见范围治理、审批与主 PI 代归档](./decisions/implemented/2026-12-30-bot-scope-governance-and-admin-archive.md) 与 [常驻 Bot 通知与待办按实例同意投递](./decisions/implemented/2026-12-30-bot-notification-recipient-consent.md)。
+
+## v0.33.0.dev1
+
+### 常驻 Bot 对话的结构化回复与阅读体验
+
+- `plane-agent-result.v1` 允许 `findings` 结果额外携带可选 `report.markdown` 正文；Plane 常驻 Bot 事项流接受该组合并在校验前丢弃正文，定时计划读取方保持严格；Plane 镜像与通知不保存正文，Synlora 事项结果仍保存整封信封。
+- Synlora Bot 页与 Plane Dock 的对话回复改为「结论 + markdown 正文 + 发现卡片 + 依据 + 可展开过程」；正文超过 20000 字符截断并提示，跨源图片与链接降级为文本，可执行预览省略。
+- 课题巡检、实验记录巡检与 GFZ 巡检三个预置的人设默认不写正文，只有派发运行规则放开可选 `report.markdown`，全部已发布人设已登记、旧环境在下次启动时升级；非人工派发运行在投影终态时剥离 `findings` 附带的正文，`plane-alert-judge` 与声明为 `report` 的分支不受影响。
+- 已在 92 用真实运行与页面验证：人工派发的巡检回复带 markdown 正文（含表格）、发现卡片与依据，Synlora Bot 页与 Plane Dock 渲染一致，依据 chips 不可点击。
+- 决策见 [常驻 Bot 对话的结构化回复与阅读体验](./decisions/implemented/2026-12-30-bot-chat-structured-reply.md)。
+
+## v0.32.0.dev2
+
+### 常驻 Bot 创建后侧栏列表自动刷新
+
+- 创建或启用常驻 Bot 后侧栏「常驻 Bot」列表立即出现新条目，不再需要整页刷新；市场「启用 Bot」与两处「草稿已应用」入口在跳转前强制刷新列表。
+- 侧栏刷新失败时保留旧列表（列表为空时显示重试入口），仍可进入新实例详情；智能体副本不刷新常驻 Bot 列表。
+- 决策见 [常驻 Bot 创建后侧栏列表自动刷新](./decisions/implemented/2026-12-30-bot-list-refresh-after-create.md)。
+
 ## v0.32.0.dev1
 
 ### 阶段评估观测与材料批读取消

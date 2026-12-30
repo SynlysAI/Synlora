@@ -7,6 +7,8 @@ Bot 运行不经过 v1 会话创建接口：每次运行为一条事项创建独
 from __future__ import annotations
 
 import json
+import math
+import re
 import uuid
 from datetime import datetime, timedelta
 from typing import Any
@@ -23,6 +25,7 @@ from yuxi.services.bot_config import (
     ERROR_MESSAGE_LIMIT,
     EVIDENCE_REF_LIMIT,
     PROGRESS_TEXT_LIMIT,
+    SUMMARY_LIMIT,
     UNATTENDED_RUN_KINDS,
 )
 from yuxi.services.bot_errors import BotError
@@ -42,6 +45,15 @@ BOT_RUN_CHANNEL = "bot"
 BOT_SURFACE = "bot"
 RESULT_ENVELOPE_SCHEMA = "plane-agent-result.v1"
 DECISION_STREAM_GRACE_SECONDS = 60
+_FINDINGS_LIMIT = 20
+_FINDING_TITLE_LIMIT = 200
+_FINDING_DESCRIPTION_LIMIT = 2000
+_FINDING_SUBJECT_LIMIT = 160
+_FINDING_CATEGORY_LIMIT = 64
+_FINDING_REFS_LIMIT = 20
+_RESULT_RUN_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+# 旧人设没写死数字口径，真实模型会用 high/medium/low；这里按固定语义归一再交给 Plane。
+_CONFIDENCE_WORDS = {"high": 0.9, "medium": 0.6, "low": 0.3}
 
 
 def _bot_service():
@@ -435,6 +447,27 @@ def extract_result_envelope(text: str) -> dict[str, Any] | None:
     return payload
 
 
+def strip_optional_body(envelope: dict[str, Any] | None, *, source: str) -> dict[str, Any] | None:
+    """非人工派发运行剥离 findings 附带的可选正文。
+
+    定时与无值守运行的结果由 Plane 的严格读取方消费，findings 伴随 report 会被判非法并丢掉结果
+    摘要与通知；正文只是可选能力，剥离后事项仍按声明分支收敛。声明为 report 的分支不含
+    findings，不受影响。
+
+    Args:
+        envelope: 模型输出的结果信封；没有信封时为 None。
+        source: 事项来源，人工派发为 ``DISPATCH``。
+
+    Returns:
+        需要剥离时返回不含 ``report`` 的新信封，否则原样返回。
+    """
+    if not isinstance(envelope, dict) or source == "DISPATCH":
+        return envelope
+    if "findings" not in envelope or "report" not in envelope:
+        return envelope
+    return {key: value for key, value in envelope.items() if key != "report"}
+
+
 def valid_weekly_report_envelope(envelope: dict[str, Any] | None, *, item: BotItem) -> bool:
     """校验专用周报 Bot 的最终信封，避免缺报告仍收敛为完成。"""
     if not isinstance(envelope, dict):
@@ -451,6 +484,134 @@ def valid_weekly_report_envelope(envelope: dict[str, Any] | None, *, item: BotIt
         and isinstance(report.get("markdown"), str)
         and bool(report["markdown"].strip())
     )
+
+
+def normalize_findings_envelope(
+    envelope: dict[str, Any] | None,
+    *,
+    expected_run_id: str | None = None,
+    allowed_tasks: set[str] | None = None,
+) -> dict[str, Any] | None:
+    """校验并规范化 ``plane-agent-result.v1`` 的 findings 信封；不符合读取方契约时返回 None。
+
+    Plane 的事项流读取方会严格校验 ``findings``；这里把旧人设造成的口径漂移（文字置信度、
+    对象引用、超长字段、未知字段）归一成可读入的形状。没有证据的 finding 会被丢弃；原始
+    findings 非空而全部被丢弃时返回 None，让运行按 ``bot_result_invalid`` 显式失败。
+
+    Args:
+        envelope: 模型输出的结果信封；不是对象时为 None。
+        expected_run_id: 提供时要求信封的 ``run_id`` 与当前事项一致。
+        allowed_tasks: 提供时要求信封的 ``task`` 属于实例声明角色。
+
+    Returns:
+        归一后的信封；不符合契约时返回 None。
+    """
+    if not isinstance(envelope, dict) or envelope.get("schema") != RESULT_ENVELOPE_SCHEMA:
+        return None
+    if "data" in envelope:
+        return None
+    summary = envelope.get("summary")
+    task = envelope.get("task")
+    run_id = envelope.get("run_id")
+    if not isinstance(summary, str):
+        return None
+    # Plane 的 bot_items 读取方按信封自身比对 task，不校验点分格式；无角色的自建 Bot 用 slug 作任务键。
+    if not isinstance(task, str) or not task.strip() or len(task) > 64:
+        return None
+    if not isinstance(run_id, str) or _RESULT_RUN_ID_PATTERN.match(run_id) is None:
+        return None
+    if expected_run_id is not None and run_id != expected_run_id:
+        return None
+    if allowed_tasks and task not in allowed_tasks:
+        return None
+    raw_findings = envelope.get("findings")
+    if not isinstance(raw_findings, list):
+        return None
+    findings = [finding for item in raw_findings[:_FINDINGS_LIMIT] if (finding := _normalize_finding(item))]
+    if raw_findings and not findings:
+        return None
+    normalized: dict[str, Any] = {
+        "schema": RESULT_ENVELOPE_SCHEMA,
+        "task": task,
+        "run_id": run_id,
+        "summary": summary[:SUMMARY_LIMIT],
+        "findings": findings,
+    }
+    report = envelope.get("report")
+    if isinstance(report, dict) and isinstance(report.get("markdown"), str):
+        normalized["report"] = {"markdown": report["markdown"][:200_000]}
+    return normalized
+
+
+def _normalize_result_confidence(value: Any) -> float | None:
+    """把置信度归一为 0~1 的数字；接受数字、数字字符串与 high/medium/low。"""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        number = float(value)
+    elif isinstance(value, str):
+        text = value.strip().lower()
+        if text in _CONFIDENCE_WORDS:
+            return _CONFIDENCE_WORDS[text]
+        try:
+            number = float(text)
+        except ValueError:
+            return None
+    else:
+        return None
+    if not math.isfinite(number):
+        return None
+    return min(1.0, max(0.0, number))
+
+
+def _normalize_evidence_ref(value: Any) -> str:
+    """把一条证据引用归一为字符串；对象引用降为 ``<object_type>:<id>`` 并截断到上限。"""
+    if isinstance(value, str):
+        ref = value.strip()
+    elif isinstance(value, dict):
+        object_type = str(value.get("object_type") or "").strip()
+        object_id = str(value.get("id") or "").strip()
+        ref = f"{object_type}:{object_id}" if object_type and object_id else ""
+    else:
+        ref = ""
+    return ref[:EVIDENCE_REF_LIMIT]
+
+
+def _normalize_finding(raw: Any) -> dict[str, Any] | None:
+    """规范化一条 finding：缺标题或没有可用证据时返回 None，其余字段按 schema 截断。"""
+    if not isinstance(raw, dict):
+        return None
+    title = raw.get("title")
+    if not isinstance(title, str) or not title.strip():
+        return None
+    refs: list[str] = []
+    raw_refs = raw.get("evidence_refs")
+    if isinstance(raw_refs, list):
+        for item in raw_refs:
+            ref = _normalize_evidence_ref(item)
+            if ref and ref not in refs:
+                refs.append(ref)
+            if len(refs) >= _FINDING_REFS_LIMIT:
+                break
+    if not refs:
+        return None
+    confidence = _normalize_result_confidence(raw.get("confidence"))
+    finding: dict[str, Any] = {
+        "title": title.strip()[:_FINDING_TITLE_LIMIT],
+        "evidence_refs": refs,
+        # 缺置信度或无法解析时按中等（0.5）处理，避免整封结果被 Plane 拒绝。
+        "confidence": 0.5 if confidence is None else confidence,
+    }
+    description = raw.get("description")
+    if isinstance(description, str) and description.strip():
+        finding["description"] = description.strip()[:_FINDING_DESCRIPTION_LIMIT]
+    subject = _normalize_evidence_ref(raw.get("subject_ref"))
+    if subject:
+        finding["subject_ref"] = subject[:_FINDING_SUBJECT_LIMIT]
+    category = raw.get("category")
+    if isinstance(category, str) and category.strip():
+        finding["category"] = category.strip()[:_FINDING_CATEGORY_LIMIT]
+    return finding
 
 
 def envelope_evidence_refs(envelope: dict[str, Any]) -> list[str]:
@@ -527,7 +688,12 @@ async def project_bot_run(db: AsyncSession, *, item: BotItem) -> None:
         if run.status == "completed":
             text = await _load_output_text(db, run)
             envelope = extract_result_envelope(text)
-            roles = (instance.manifest_snapshot or {}).get("capabilities", {}).get("roles") or []
+            trimmed = strip_optional_body(envelope, source=str(item.source or ""))
+            if trimmed is not envelope:
+                logger.warning("bot optional body dropped: item=%s source=%s", item.id, item.source)
+            envelope = trimmed
+            capabilities = (instance.manifest_snapshot or {}).get("capabilities") or {}
+            roles = capabilities.get("roles") or []
             if "research.weekly_report" in roles:
                 if not valid_weekly_report_envelope(envelope, item=item):
                     await service.fail_item(
@@ -541,6 +707,33 @@ async def project_bot_run(db: AsyncSession, *, item: BotItem) -> None:
                     await enqueue_settle(db, item=item, run=run, status="failed")
                     await db.commit()
                     return
+            elif capabilities.get("result_kind") == "findings" and item.source != "MEMORY_UPKEEP":
+                allowed_tasks = {str(role) for role in roles if isinstance(role, str)} or {str(instance.bot_slug or "")}
+                normalized = normalize_findings_envelope(
+                    envelope,
+                    expected_run_id=f"bot:{item.id}",
+                    allowed_tasks=allowed_tasks,
+                )
+                if normalized is None:
+                    await service.fail_item(
+                        db,
+                        item=item,
+                        run=run,
+                        error_code="bot_result_invalid",
+                        error_message="结果信封无效：findings 不符合 plane-agent-result.v1",
+                        source_key=f"run:{run.id}:result",
+                    )
+                    await enqueue_settle(db, item=item, run=run, status="failed")
+                    await db.commit()
+                    return
+                if normalized != envelope:
+                    logger.info(
+                        "bot findings envelope normalized: item=%s raw_findings=%s kept_findings=%s",
+                        item.id,
+                        len(envelope.get("findings") or []),
+                        len(normalized.get("findings") or []),
+                    )
+                envelope = normalized
             await service.complete_item(
                 db,
                 item=item,

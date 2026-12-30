@@ -47,9 +47,8 @@
         <header class="detail-head">
           <div>
             <span class="eyebrow">Bot 运行</span>
-            <h3>{{ instance.display?.name || instance.bot_slug }} · {{ kindLabel(selectedRun.kind) }}</h3>
+            <h3>{{ botDisplayName(instance) }} · {{ kindLabel(selectedRun.kind) }}</h3>
             <p class="muted small">
-              编号 {{ selectedRun.run_id.slice(0, 8) }} ·
               发起：{{ requesterLabel(selectedRun.requester) }} ·
               {{ formatTime(selectedRun.started_at) }}
               <template v-if="selectedRun.finished_at">
@@ -62,8 +61,9 @@
           </span>
         </header>
 
-        <p v-if="selectedRun.error" class="run-error" role="alert">
-          {{ selectedRun.error.code }} · {{ selectedRun.error.message }}
+        <p v-if="runError" class="run-error" role="alert">
+          {{ runError.message }}
+          <span v-if="runError.code" class="run-error-code">错误码 {{ runError.code }}</span>
         </p>
         <div
           v-if="resultView"
@@ -110,15 +110,20 @@
           <Loader2 :size="14" class="spinning" />
           正在读取运行过程…
         </div>
-        <p v-else-if="detailError" class="inline-error" role="alert">{{ detailError }}</p>
-        <ol v-else-if="selectedEvents.length" class="timeline">
-          <li v-for="event in selectedEvents" :key="`${event.seq}-${event.type}`">
-            <span class="event-type">{{ event.type }}</span>
-            <span class="event-summary">{{ eventSummary(event) }}</span>
-            <time v-if="event.created_at">{{ formatTime(event.created_at) }}</time>
-          </li>
-        </ol>
-        <p v-else class="muted small">暂无运行事件。</p>
+        <template v-else>
+          <p v-if="detailError" class="inline-error" role="alert">{{ detailError }}</p>
+          <BotTimeline v-if="timelineItem" :item="timelineItem" :events="selectedEvents" />
+        </template>
+
+        <details v-if="runFacts.length" class="run-facts">
+          <summary>运行标识</summary>
+          <dl>
+            <template v-for="fact in runFacts" :key="fact.label">
+              <dt>{{ fact.label }}</dt>
+              <dd>{{ fact.value }}</dd>
+            </template>
+          </dl>
+        </details>
       </section>
     </template>
   </div>
@@ -128,7 +133,12 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { Loader2, RefreshCw, RotateCcw, Square } from '@lucide/vue'
 import { botApi } from '@/apis/bot_api'
+import { botDisplayName } from '@/utils/bot_mentions'
+import BotTimeline from '@/components/bots/BotTimeline.vue'
 import {
+  botRunErrorView,
+  botRunFacts,
+  botRunItemView,
   botRunResultView,
   canRerunBotRun,
   isInvalidBotLookAround
@@ -179,6 +189,9 @@ const runStatusClass = (run) =>
     ? 'run-status--invalid'
     : `run-status--${run.status}`
 const resultView = computed(() => botRunResultView(selectedRun.value, props.instance))
+const timelineItem = computed(() => botRunItemView(selectedRun.value))
+const runError = computed(() => botRunErrorView(selectedRun.value))
+const runFacts = computed(() => botRunFacts(selectedRun.value))
 
 const requesterLabel = (requester) => {
   if (!requester) return '未知'
@@ -194,22 +207,6 @@ const formatTime = (value) => {
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return ''
   return date.toLocaleString()
-}
-
-const eventSummary = (event) => {
-  const payload = event.payload || {}
-  const phase = typeof payload.phase === 'string' ? payload.phase.trim() : ''
-  const summary = String(
-    payload.summary ||
-      payload.message ||
-      payload.text ||
-      payload.title ||
-      payload.tool_name ||
-      payload.status ||
-      payload.to ||
-      ''
-  ).trim()
-  return phase && summary ? `${phase} · ${summary}` : phase || summary || event.type
 }
 
 const load = async () => {
@@ -247,20 +244,24 @@ const loadEvents = async (run, requestVersion) => {
   selectedEvents.value = []
   try {
     let events = []
+    let itemReadFailed = false
+    let runReadFailed = false
     if (run.item_id) {
       try {
         const itemEvents = await botApi.itemEvents(run.item_id)
-        events = Array.isArray(itemEvents?.events) ? itemEvents.events : []
+        if (Array.isArray(itemEvents?.events)) events = itemEvents.events
+        else itemReadFailed = true
       } catch {
-        events = []
+        itemReadFailed = true
       }
     }
     if (!events.length) {
       try {
         const response = await botApi.runEvents(run.run_id)
-        events = Array.isArray(response?.events) ? response.events : []
+        if (Array.isArray(response?.events)) events = response.events
+        else runReadFailed = true
       } catch {
-        events = []
+        runReadFailed = true
       }
     }
     if (
@@ -271,6 +272,10 @@ const loadEvents = async (run, requestVersion) => {
       return
     }
     selectedEvents.value = events
+    const readFailed = run.item_id ? itemReadFailed && runReadFailed : runReadFailed
+    if (!events.length && readFailed) {
+      detailError.value = '无法读取运行事件，请稍后重试。'
+    }
   } catch (failure) {
     if (
       requestedId !== props.instance.instance_id ||
@@ -504,6 +509,38 @@ defineExpose({ reload: load })
   font-size: 12px;
 }
 
+.run-error-code {
+  margin-left: 6px;
+  color: var(--color-error-700);
+  font-size: 11px;
+}
+
+.run-facts {
+  color: var(--color-text-secondary);
+  font-size: 11px;
+}
+
+.run-facts summary {
+  cursor: pointer;
+}
+
+.run-facts dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px 8px;
+  margin: 6px 0 0;
+}
+
+.run-facts dt {
+  color: var(--color-text-secondary);
+  font-weight: 500;
+}
+
+.run-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
 .run-result {
   padding: 8px 10px;
   border-radius: 8px;
@@ -570,41 +607,6 @@ defineExpose({ reload: load })
   color: var(--main-color);
   font-size: 11px;
   cursor: pointer;
-}
-
-.timeline {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin: 0;
-  padding: 0 0 0 10px;
-  border-left: 2px solid var(--gray-150);
-  list-style: none;
-}
-
-.timeline li {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 6px;
-  font-size: 11px;
-}
-
-.event-type {
-  color: var(--color-text);
-  font-weight: 500;
-}
-
-.event-summary {
-  min-width: 0;
-  color: var(--color-text-secondary);
-  overflow-wrap: anywhere;
-}
-
-.timeline time {
-  margin-left: auto;
-  color: var(--color-text-tertiary);
-  font-size: 10px;
 }
 
 .notice {
