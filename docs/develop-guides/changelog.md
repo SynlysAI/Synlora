@@ -4,6 +4,19 @@
 
 同一版本的多次更新按功能归并。后续修复某项功能引入的问题时，直接更新原条目，避免同一问题在多个位置重复出现。当前版本的条目优先说明用户影响、操作变化和验证边界；实现细节只保留对升级、排障或贡献有帮助的部分。
 
+## v0.39.0.dev1
+
+### 通用协作 Agent Bot：可信执行、提案确认与目录消费
+
+- 新增 Plane 能力目录消费与精确版本协商：按 `capability_id + version` 校验协议、Provider 适配器、输入 Schema 和强制确认规则；缺失组件或未知版本失败关闭。协作运行只装配契约中的能力工具，不把原始 Plane MCP 写工具交给模型。
+- 新增追加式 `bot_run_contract_revisions` 与 business Schema v27（`bot_collaboration_proposals`、`bot_execution_attempts`）：记录范围、目标、交付、有效能力、授权引用、策略/目录修订、规则版本和期限；修订只追加，worker 执行前再次校验期限、适配器和规则。
+- 新增提案接受与持久执行链路：提案只保存引用和展示投影，用户接受后才通过 Plane `proposals/{id}/execute/` 执行，不再次调用模型；确认绑定提案版本、输入摘要、目标、交付、执行者和规则，运行契约变化会使旧提案失效。并发接受、重复投递和过期 worker lease 恢复只产生一个业务结果。
+- 执行尝试使用稳定操作指纹和幂等编号；容量冲突在 `bot_outbox_calls` 中持久退避，权限拒绝、目标/策略变化、提案过期和能力撤销直接终止；取消会移除排队调用并阻止 worker 复活。
+- 普通工具确认与强制规则分离：新建实例普通可选工具默认“完全允许”，已有实例保留原值；周报角色不再锁定普通工具确认方式，`always_trust` 不能绕过 `plane.report.submit.confirmation.v1` 或 `plane.chain_task.cancel.confirmation.v1`。前端通用提案卡展示差异、确认和结果，不按 Bot 名称或领域增加分支。
+- 新增提案查询/接受/拒绝、运行契约查询与恢复端点，以及实例级提案查询；契约、提案、快照、日志、错误和事件不保存 service token、MCP token、Cookie 或宿主路径。
+- 需配套 Plane 17.4.0 使用；部署新版 API 前先运行 `storage-migrator` 将 business Schema 升到 27。详细边界与证据见 [通用协作 Agent Bot 工程实施计划](./bot-collaboration-agent-delivery.md) 和 [可信执行决策](./decisions/implemented/2026-12-31-bot-collaboration-trusted-execution.md)；未部署 92 与 93。
+- 验证：后端单测 3473 项通过（1 项跳过），M3 PostgreSQL/HTTP 集成 29 项、Bot 账本 122 项、迁移集成 22 项通过；Web 定向 19 项、`lint:check` 与生产构建通过，Web 全量 658 项通过；business v27 全新迁移链创建三张表。
+
 ## v0.38.0.dev1
 
 ### 通用协作 Agent Bot：共享契约、只读发现与排队恢复

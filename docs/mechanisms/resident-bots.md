@@ -47,7 +47,7 @@
 
 运行事件流包含模型工具参数与中断块，只允许当前 `AgentRun.uid` 本人读取；其他可见成员访问原生或 Plane 兼容运行事件接口均返回 `bot_run_not_found`，服务在读取短期事件流前拒绝。事项事件视图继续向有实例可见性的成员提供状态与审计，但决策正文按发起人裁剪。
 
-`plane-weekly-report` 只发布 `dispatch`，`action` 默认 `save_draft`，显式 `submit` 才正式提交。Plane 按动作签发一小时独立周报 grant，并在服务端把 `tools/list` 与 `execute` 都收窄到四个固定工具；令牌只进入当前线程的 Redis TTL 键，`origin_metadata` 只保留 URL、grant ID、动作、工具名与期限。模型可见工具限于本次周报 grant 允许的四个 MCP 工具与 `ask_user_question`；运行使用封闭装配和执行入口白名单，不创建通用沙盒后端，不注入 `execute`、文件、技能、普通 MCP、记忆或子智能体，也不拼接通用文件系统与 Bot 派发提示。`execute_weekly_report_operation` 必须通过工具审批，决策期限与一小时 grant 对齐；审批表只包含该写入工具。`settle` 和 Plane 过期兜底同时撤销通用连接与周报 grant，清空密文并写 revoke 审计。
+`plane-weekly-report` 只发布 `dispatch`，`action` 默认 `save_draft`，显式 `submit` 才正式提交。Plane 按动作签发一小时独立周报 grant，并在服务端把 `tools/list` 与 `execute` 都收窄到四个固定工具；令牌只进入当前线程的 Redis TTL 键，`origin_metadata` 不保存 Provider URL，只保留 grant ID、动作、工具名、期限与签名研究上下文。模型可见工具限于本次周报 grant 允许的四个 MCP 工具与 `ask_user_question`；运行装配按配置与签名上下文重建 MCP 路由，使用封闭装配和执行入口白名单，不创建通用沙盒后端，不注入 `execute`、文件、技能、普通 MCP、记忆或子智能体，也不拼接通用文件系统与 Bot 派发提示。`execute_weekly_report_operation` 必须通过工具审批，决策期限与一小时 grant 对齐；审批表只包含该写入工具。`settle` 和 Plane 过期兜底同时撤销通用连接与周报 grant，清空密文并写 revoke 审计。
 
 正文只能来自用户工作说明与本次授权可见材料；材料不足时提问。报告仍使用 Plane 的 revision、不可变提案、正式快照、幂等与审计，不在 Synlora 新建周报正文存储。事项结果只保存 `plane-agent-result.v1` 的摘要与 `report.markdown`，正式事实以 Plane 报告页面为准。
 
