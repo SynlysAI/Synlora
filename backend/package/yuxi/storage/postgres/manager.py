@@ -23,7 +23,7 @@ from yuxi.utils import logger
 from yuxi.utils.singleton import SingletonMeta
 
 AGENT_RUN_TERMINAL_STATUS_SQL = ", ".join(f"'{status}'" for status in AGENT_RUN_TERMINAL_STATUSES)
-BUSINESS_SCHEMA_VERSION = 26
+BUSINESS_SCHEMA_VERSION = 27
 KNOWLEDGE_SCHEMA_VERSION = 2
 SCHEMA_VERSION_TABLE = "yuxi_schema_migrations"
 BOT_FINDINGS_MIGRATION_SQL = """
@@ -79,6 +79,11 @@ BOT_M5_TABLES = (
     "bot_alert_states",
 )
 BOT_DEFINITION_TABLES = ("bot_definition_revisions",)
+BOT_COLLABORATION_TABLES = (
+    "bot_run_contract_revisions",
+    "bot_collaboration_proposals",
+    "bot_execution_attempts",
+)
 MARKET_TABLES = ("market_listings", "market_revisions")
 # 常驻 Bot 可见范围治理：范围字段与快照元数据，按模型定义补列。
 BOT_SCOPE_GOVERNANCE_SCHEMA_STATEMENTS = (
@@ -1018,7 +1023,7 @@ class PostgresManager(metaclass=SingletonMeta):
             version = await conn.scalar(
                 text(f"SELECT version FROM {SCHEMA_VERSION_TABLE} WHERE domain = 'business' FOR UPDATE")
             )
-            if version == BUSINESS_SCHEMA_VERSION:
+            if version in (26, BUSINESS_SCHEMA_VERSION):
                 return
             if version not in (None, 25):
                 raise RuntimeError(f"Unsupported business schema version: {version}")
@@ -1029,6 +1034,30 @@ class PostgresManager(metaclass=SingletonMeta):
                     VALUES ('business', 26, CURRENT_TIMESTAMP)
                     ON CONFLICT (domain) DO UPDATE
                     SET version = 26, applied_at = EXCLUDED.applied_at
+                """)
+            )
+
+    async def upgrade_bot_collaboration_schema(self) -> None:
+        """创建 Bot 协作运行契约、提案引用与执行尝试表，并原子记录 business v27。"""
+        self._check_initialized()
+        async with self.async_engine.begin() as conn:
+            version = await conn.scalar(
+                text(f"SELECT version FROM {SCHEMA_VERSION_TABLE} WHERE domain = 'business' FOR UPDATE")
+            )
+            if version == BUSINESS_SCHEMA_VERSION:
+                return
+            if version not in (None, 26):
+                raise RuntimeError(f"Unsupported business schema version: {version}")
+            tables = [BusinessBase.metadata.tables[name] for name in BOT_COLLABORATION_TABLES]
+            await conn.run_sync(
+                lambda sync_conn: BusinessBase.metadata.create_all(sync_conn, tables=tables, checkfirst=True)
+            )
+            await conn.execute(
+                text(f"""
+                    INSERT INTO {SCHEMA_VERSION_TABLE} (domain, version, applied_at)
+                    VALUES ('business', 27, CURRENT_TIMESTAMP)
+                    ON CONFLICT (domain) DO UPDATE
+                    SET version = 27, applied_at = EXCLUDED.applied_at
                 """)
             )
 

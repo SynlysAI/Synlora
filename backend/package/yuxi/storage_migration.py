@@ -128,7 +128,29 @@ async def main() -> None:
                 "business",
                 business_version,
                 BUSINESS_SCHEMA_VERSION,
-                upgrade_from=(2, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25),
+                upgrade_from=(
+                    2,
+                    7,
+                    8,
+                    9,
+                    10,
+                    11,
+                    12,
+                    13,
+                    14,
+                    15,
+                    16,
+                    17,
+                    18,
+                    19,
+                    20,
+                    21,
+                    22,
+                    23,
+                    24,
+                    25,
+                    26,
+                ),
             )
             knowledge_version = versions.get("knowledge")
             _require_supported_version(
@@ -223,6 +245,31 @@ async def main() -> None:
                 25,
             }:
                 await pg_manager.upgrade_bot_findings_schema()
+            if business_version in {
+                None,
+                2,
+                7,
+                8,
+                9,
+                10,
+                11,
+                12,
+                13,
+                14,
+                15,
+                16,
+                17,
+                18,
+                19,
+                20,
+                21,
+                22,
+                23,
+                24,
+                25,
+                26,
+            }:
+                await pg_manager.upgrade_bot_collaboration_schema()
 
             if knowledge_version is None:
                 await pg_manager.create_knowledge_tables()

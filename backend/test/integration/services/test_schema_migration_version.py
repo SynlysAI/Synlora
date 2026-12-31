@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from yuxi.storage.postgres.models_business import Agent, BotInstance, User
 from yuxi.storage.postgres.manager import (
+    BOT_COLLABORATION_TABLES,
     BOT_DEFINITION_TABLES,
     BOT_LEDGER_TABLES,
     BOT_M5_TABLES,
@@ -893,7 +894,13 @@ async def test_business_v15_upgrades_to_current_with_bot_and_market_tables() -> 
             )
             await session.commit()
         async with scoped_engine.begin() as connection:
-            for table in (*BOT_LEDGER_TABLES, *BOT_M5_TABLES, *BOT_DEFINITION_TABLES, *MARKET_TABLES):
+            for table in (
+                *BOT_LEDGER_TABLES,
+                *BOT_M5_TABLES,
+                *BOT_DEFINITION_TABLES,
+                *MARKET_TABLES,
+                *BOT_COLLABORATION_TABLES,
+            ):
                 await connection.execute(text(f"DROP TABLE IF EXISTS {table} CASCADE"))
         await manager.record_schema_version("business", 15)
 
@@ -926,6 +933,9 @@ async def test_business_v15_upgrades_to_current_with_bot_and_market_tables() -> 
                 await connection.execute(text(f"ALTER TABLE bot_instances DROP COLUMN IF EXISTS {column}"))
         await manager.upgrade_bot_scope_governance_schema()
         await manager.upgrade_bot_scope_governance_schema()
+        await manager.upgrade_bot_findings_schema()
+        await manager.upgrade_bot_collaboration_schema()
+        await manager.upgrade_bot_collaboration_schema()
 
         async with scoped_engine.connect() as connection:
             tables = {
@@ -937,6 +947,7 @@ async def test_business_v15_upgrades_to_current_with_bot_and_market_tables() -> 
                 ).all()
             }
             assert {*BOT_LEDGER_TABLES, *BOT_M5_TABLES, *BOT_DEFINITION_TABLES} <= tables
+            assert set(BOT_COLLABORATION_TABLES) <= tables
             assert (
                 await connection.scalar(
                     text(

@@ -1996,3 +1996,106 @@ class BotAlertState(Base):
     resolved_at = Column(DateTime, nullable=True)
     observed_at = Column(DateTime, default=utc_now_naive, nullable=False)
     changed_at = Column(DateTime, default=utc_now_naive, nullable=False)
+
+
+class BotRunContractRevision(Base):
+    """Collaboration Run 的追加式不可变安全上下文修订。"""
+
+    __tablename__ = "bot_run_contract_revisions"
+    __table_args__ = (
+        UniqueConstraint("run_id", "revision", name="uq_bot_run_contract_revision"),
+        Index("ix_bot_run_contract_run_revision", "run_id", "revision"),
+        Index("ix_bot_run_contract_item_created", "item_id", "created_at"),
+    )
+
+    id = Column(String(64), primary_key=True, comment="修订记录 UUID")
+    run_id = Column(String(64), nullable=False, index=True)
+    item_id = Column(String(64), nullable=False, index=True)
+    instance_id = Column(String(64), nullable=False, index=True)
+    workspace_id = Column(String(64), nullable=False, default="")
+    revision = Column(Integer, nullable=False)
+    catalog_revision = Column(String(128), nullable=False)
+    policy_revision = Column(String(128), nullable=False)
+    authorization_ref = Column(String(128), nullable=False)
+    contract_digest = Column(String(64), nullable=False)
+    contract_payload = Column(JSON_VALUE, nullable=False, default=dict)
+    unattended = Column(Boolean, nullable=False, default=False)
+    capability_versions = Column(JSON_VALUE, nullable=False, default=list)
+    capability_descriptors = Column(JSON_VALUE, nullable=False, default=list)
+    installed_rules = Column(JSON_VALUE, nullable=False, default=list)
+    expires_at = Column(DateTime, nullable=False)
+    created_at = Column(DateTime, default=utc_now_naive, nullable=False)
+
+
+class BotCollaborationProposal(Base):
+    """Synlora 对 Plane 领域提案的引用、展示投影与接受状态。"""
+
+    __tablename__ = "bot_collaboration_proposals"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "proposal_id", name="uq_bot_collaboration_proposal"),
+        Index("ix_bot_collaboration_proposal_item_status", "item_id", "status"),
+        Index("ix_bot_collaboration_proposal_run", "run_id"),
+    )
+
+    id = Column(String(64), primary_key=True, comment="本地提案引用 UUID")
+    workspace_id = Column(String(64), nullable=False)
+    instance_id = Column(String(64), nullable=False)
+    item_id = Column(String(64), nullable=False)
+    run_id = Column(String(64), nullable=False)
+    contract_revision_id = Column(String(64), nullable=False)
+    contract_revision = Column(Integer, nullable=False)
+    proposal_id = Column(String(64), nullable=False)
+    proposal_version = Column(Integer, nullable=False, default=1)
+    capability_id = Column(String(128), nullable=False)
+    capability_version = Column(String(32), nullable=False)
+    action_key = Column(String(128), nullable=False)
+    target = Column(JSON_VALUE, nullable=False, default=dict)
+    delivery = Column(JSON_VALUE, nullable=False, default=dict)
+    input_digest = Column(String(64), nullable=False)
+    policy_revision = Column(String(128), nullable=False)
+    catalog_revision = Column(String(128), nullable=False)
+    rule_version = Column(String(128), nullable=False)
+    required_rules = Column(JSON_VALUE, nullable=False, default=list)
+    actor_uid = Column(String(64), nullable=False)
+    diff = Column(JSON_VALUE, nullable=False, default=dict)
+    risk = Column(String(16), nullable=False, default="")
+    reversible = Column(Boolean, nullable=False, default=False)
+    status = Column(String(24), nullable=False, default="PROPOSED")
+    confirmation_digest = Column(String(64), nullable=False)
+    expires_at = Column(DateTime, nullable=False)
+    result = Column(JSON_VALUE, nullable=True)
+    failure = Column(JSON_VALUE, nullable=True)
+    created_at = Column(DateTime, default=utc_now_naive, nullable=False)
+    updated_at = Column(DateTime, default=utc_now_naive, onupdate=utc_now_naive, nullable=False)
+
+
+class BotExecutionAttempt(Base):
+    """一次已接受提案的持久执行尝试与稳定幂等引用。"""
+
+    __tablename__ = "bot_execution_attempts"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "proposal_id", name="uq_bot_execution_attempt_proposal"),
+        UniqueConstraint("operation_id", name="uq_bot_execution_attempt_operation"),
+        Index("ix_bot_execution_attempt_due", "status", "next_attempt_at"),
+        Index("ix_bot_execution_attempt_run", "run_id"),
+    )
+
+    id = Column(String(64), primary_key=True, comment="执行尝试 UUID")
+    workspace_id = Column(String(64), nullable=False)
+    instance_id = Column(String(64), nullable=False)
+    item_id = Column(String(64), nullable=False)
+    run_id = Column(String(64), nullable=False)
+    proposal_row_id = Column(String(64), nullable=False)
+    proposal_id = Column(String(64), nullable=False)
+    operation_id = Column(String(96), nullable=False)
+    operation_fingerprint = Column(String(64), nullable=False)
+    accept_request_id = Column(String(128), nullable=False)
+    status = Column(String(24), nullable=False, default="QUEUED")
+    attempts = Column(Integer, nullable=False, default=0)
+    lease_owner = Column(String(128), nullable=True)
+    lease_expires_at = Column(DateTime, nullable=True)
+    next_attempt_at = Column(DateTime, nullable=False)
+    last_error = Column(String(128), nullable=False, default="")
+    result = Column(JSON_VALUE, nullable=True)
+    created_at = Column(DateTime, default=utc_now_naive, nullable=False)
+    updated_at = Column(DateTime, default=utc_now_naive, onupdate=utc_now_naive, nullable=False)
