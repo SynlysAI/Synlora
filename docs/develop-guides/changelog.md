@@ -10,6 +10,7 @@
 
 - `plane-weekly-report` Bot 新增人工派发的 `change_period`、`void` 动作：Agent Dock 主对话只为周报 Bot 显示周报动作与来源/目标周期、说明字段，默认仍为保存草稿；Plane 在签发一小时周报 grant 前解析唯一来源报告并校验目标周期、占用、未来周期与 revision，把报告、来源/目标、期望 revision 与固定 `client_request_id` 绑定到本次运行。
 - 周报 Bot 运行期只装配预览、申请、读取三个变更工具，申请与撤回进入 HITL 强制确认；Dock 审批卡展示可读的周期变化与原因，周报类审批期限与一小时 grant 对齐。模型不能批准申请，运行也不能撤回或改换报告、目标与申请键；无值守和自动化运行仍被拒绝。
+- `preview_weekly_report_change` / `request_weekly_report_change` 的 prompt 与工具描述明确 items 字段为 `source_period_key`（或 `report_id`）、`target_period_key`（仅周期映射）与 `expected_revision`（仅 request），避免模型猜测 `period_key` 或 `from_period_key`。
 - 有提交历史的周报申请进入 Plane 审阅队列，草稿且无提交历史的变更由 Plane 自动生效；周报令牌不进入持久审批元数据、事项或日志。
 - 存量 `plane-weekly-report` 智能体的旧人设（0.33 及更早）通过 `superseded_system_prompts` 在下次启动时自动升级；存量 Bot 实例的 `manifest_snapshot` 仍固定在旧修订，需经 `POST /api/v1/bots/{instance_id}/definition/upgrade`（或 Plane 统一 MCP 的 `plane_set_bot_definition_revision`）升级后才能派发 `change_period` / `void`，新建实例直接使用新声明。
 - 需配套 Plane 17.3.0 使用；未部署 92 与 93，真实生产链路待发布授权后验证。决策见 [周报变更的专用 MCP 与 Bot 接入](./decisions/implemented/2026-12-31-weekly-report-change-bot.md)。

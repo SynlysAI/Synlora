@@ -43,6 +43,20 @@ PLANE_WEEKLY_REPORT_APPROVAL_TOOL_NAMES = frozenset(
         "withdraw_weekly_report_change",
     }
 )
+WEEKLY_REPORT_TOOL_ARGUMENT_HINTS = {
+    "preview_weekly_report_change": (
+        "参数：kind 为 PERIOD_MAPPING 或 VOID；items 每项用 source_period_key（或 report_id），"
+        "PERIOD_MAPPING 还要 target_period_key；不要用 period_key 或 from_period_key。"
+    ),
+    "request_weekly_report_change": (
+        "参数：client_request_id、kind、reason_code、reason；items 每项用 source_period_key（或 report_id），"
+        "PERIOD_MAPPING 还要 target_period_key，且每项必须带 preview 返回的 expected_revision；"
+        "不要用 period_key 或 from_period_key。"
+    ),
+    "list_weekly_report_changes": "可选参数：status、report_id、client_request_id、limit。",
+    "get_weekly_report_change": "参数二选一：change_request_id 或 client_request_id。",
+    "withdraw_weekly_report_change": "参数：change_request_id。",
+}
 # 只读工具名前缀：与老平台 Permission.ALLOW 集合对齐。
 PLANE_READ_ONLY_PREFIXES = (
     "plane_list_",
@@ -498,6 +512,9 @@ def _make_tool(
     name = str(tool_def.get("name") or "")
     description = str(tool_def.get("description") or "")[:1000]
     needs_approval = _requires_approval(name) if requires_approval is None else requires_approval
+    argument_hint = WEEKLY_REPORT_TOOL_ARGUMENT_HINTS.get(name)
+    if argument_hint and argument_hint not in description:
+        description = f"{description} {argument_hint}".strip()
     if needs_approval:
         description = f"{description} 该工具会写入 Plane，执行前需要用户确认。"
     elif name == DATA_PROPOSAL_TOOL:

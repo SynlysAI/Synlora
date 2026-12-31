@@ -51,15 +51,20 @@ def test_weekly_report_prompt_omits_generic_filesystem_and_bot_dispatch_rules():
     assert "# Bot Run Rules" not in prompt
 
 
-def test_weekly_report_registers_legacy_prompt_for_existing_agents():
+def test_weekly_report_registers_legacy_prompts_for_existing_agents():
     preset = get_agent_preset("plane-weekly-report")
     assert preset is not None
-    assert len(preset.superseded_system_prompts) == 1
-    legacy = preset.superseded_system_prompts[0]
-    assert "change_period" not in legacy
-    assert "preview_weekly_report_change" not in legacy
-    assert "change_period" in preset.context["system_prompt"]
-    assert preset.context["system_prompt"] != legacy
+    superseded = preset.superseded_system_prompts
+    assert len(superseded) == 2
+    assert any("change_period" not in prompt for prompt in superseded)
+    assert any(
+        "change_period" in prompt and "不要使用 report_id、period_key 或 from_period_key" not in prompt
+        for prompt in superseded
+    )
+    current = preset.context["system_prompt"]
+    assert "不要使用 report_id、period_key 或 from_period_key 作为 preview 输入字段" in current
+    assert "expected_revision（仅 request 需要）" in current
+    assert current not in superseded
 
 
 def test_weekly_report_support_tool_exists_in_real_buildin_registry():

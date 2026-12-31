@@ -26,7 +26,8 @@ Owner：backend/package/yuxi/agents/presets/plane_automation/weekly_report.py
   单个报告计划，Bot 不能换报告、目标周期或客户端申请键，也不能撤回已提交的申请。
 - Synlora 预置增加 `change_period`、`void` 参数；`plane_mcp_client` 只装配 Plane 返回的固定工具，
   `tool_approval` 对申请与撤回强制执行人工确认，`bot_run_service` 将审批期限绑定到周报 grant，
-  并把精确变更摘要投影到 Dock 审批卡。Dock 的主对话只为周报 Bot 显示动作、来源/目标周期与说明字段，
+  并把精确变更摘要投影到 Dock 审批卡；变更工具的 prompt 与描述明确 items 使用 `source_period_key`、
+  `target_period_key` 与 `expected_revision`，避免模型猜错字段。Dock 的主对话只为周报 Bot 显示动作、来源/目标周期与说明字段，
   默认仍是保存草稿，周期纠正和作废必须先通过该表单明确传入参数。
 - 存量 `plane-weekly-report` 智能体的旧人设通过 `superseded_system_prompts` 在下次启动时自动升级；
   存量 Bot 实例的 `manifest_snapshot` 仍固定在旧修订，需要升级定义修订后才会包含 `change_period` / `void` 参数，新建实例直接使用新声明。

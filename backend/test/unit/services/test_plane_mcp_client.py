@@ -466,6 +466,9 @@ async def test_weekly_change_tools_require_approval_before_request(monkeypatch):
         },
     )
     assert [tool.metadata["requires_approval"] for tool in tools] == [False, True, False]
+    by_name = {tool.name: tool for tool in tools}
+    assert "source_period_key" in by_name["preview_weekly_report_change"].description
+    assert "expected_revision" in by_name["request_weekly_report_change"].description
 
 
 @pytest.mark.asyncio
