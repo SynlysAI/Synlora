@@ -1,0 +1,469 @@
+{
+  "schema": "synlora-bot-collaboration.v1",
+  "description": "Same positive and negative inputs must pass both service models.",
+  "vectors": [
+    {
+      "name": "run-contract-valid",
+      "definition": "RunContractRevision",
+      "expect": "accept",
+      "payload": {
+        "schema": "synlora-bot-collaboration.v1",
+        "protocol_version": 1,
+        "run_id": "run-example",
+        "revision": 1,
+        "catalog_revision": "catalog-7",
+        "task": {
+          "intent": "检查我负责或指导的课题",
+          "scope": {
+            "provider": "plane",
+            "relation_modes": ["responsible", "mentor"],
+            "objects": [
+              {
+                "provider": "plane",
+                "kind": "project",
+                "object_id": "project-example",
+                "version": "7"
+              }
+            ],
+            "truncated": false,
+            "next_cursor": null
+          },
+          "target": {
+            "provider": "plane",
+            "kind": "report",
+            "object_id": "report-example",
+            "version": "4"
+          },
+          "delivery": {
+            "provider": "synlora",
+            "kind": "THREAD_ARTIFACT",
+            "object_id": "artifact-example",
+            "version": "2"
+          }
+        },
+        "capabilities": [
+          {
+            "capability_id": "plane.report.read",
+            "version": "1"
+          }
+        ],
+        "authorization_ref": "authorization-example",
+        "policy_revision": "policy-3",
+        "expires_at": "2026-12-31T08:00:00Z"
+      }
+    },
+    {
+      "name": "finding-valid",
+      "definition": "FindingRef",
+      "expect": "accept",
+      "payload": {
+        "finding_id": "finding-example",
+        "subject": {
+          "provider": "plane",
+          "kind": "project",
+          "object_id": "project-example",
+          "version": "7"
+        },
+        "evidence_refs": ["stage:1"]
+      }
+    },
+    {
+      "name": "confirmation-valid",
+      "definition": "ConfirmationBinding",
+      "expect": "accept",
+      "payload": {
+        "run_id": "run-example",
+        "contract_revision": 1,
+        "action_key": "report.submit",
+        "capability": {
+          "capability_id": "plane.report.submit",
+          "version": "1"
+        },
+        "input_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "target": {
+          "provider": "plane",
+          "kind": "report",
+          "object_id": "report-example",
+          "version": "4"
+        },
+        "delivery": {
+          "provider": "synlora",
+          "kind": "DOMAIN_OBJECT",
+          "object_id": "report-example",
+          "version": "4"
+        },
+        "policy_revision": "policy-3",
+        "rule_version": "weekly-write.v1",
+        "operation_id": "operation-example",
+        "expires_at": "2026-12-31T08:00:00Z"
+      }
+    },
+    {
+      "name": "interaction-valid",
+      "definition": "InteractionRef",
+      "expect": "accept",
+      "payload": {
+        "kind": "PROPOSAL",
+        "owner_type": "BOT_ITEM_DECISION",
+        "owner_id": "decision-example",
+        "revision": 2
+      }
+    },
+    {
+      "name": "thread-valid",
+      "definition": "ThreadRef",
+      "expect": "accept",
+      "payload": {
+        "thread_id": "thread-example"
+      }
+    },
+    {
+      "name": "turn-valid",
+      "definition": "TurnRef",
+      "expect": "accept",
+      "payload": {
+        "thread_id": "thread-example",
+        "turn_id": "turn-example",
+        "brief": {
+          "intent": "检查我负责或指导的课题",
+          "scope": {
+            "provider": "plane",
+            "relation_modes": ["responsible", "mentor"],
+            "objects": [
+              {
+                "provider": "plane",
+                "kind": "project",
+                "object_id": "project-example",
+                "version": "7"
+              }
+            ],
+            "truncated": false,
+            "next_cursor": null
+          },
+          "target": {
+            "provider": "plane",
+            "kind": "report",
+            "object_id": "report-example",
+            "version": "4"
+          },
+          "delivery": {
+            "provider": "synlora",
+            "kind": "THREAD_ARTIFACT",
+            "object_id": "artifact-example",
+            "version": "2"
+          }
+        }
+      }
+    },
+    {
+      "name": "proposal-valid",
+      "definition": "ProposalRef",
+      "expect": "accept",
+      "payload": {
+        "proposal_id": "proposal-example",
+        "version": 1,
+        "capability": {
+          "capability_id": "plane.report.save_draft",
+          "version": "1"
+        },
+        "action_key": "report.save_draft",
+        "target": {
+          "provider": "plane",
+          "kind": "report",
+          "object_id": "report-example",
+          "version": "4"
+        },
+        "delivery": {
+          "provider": "synlora",
+          "kind": "THREAD_ARTIFACT",
+          "object_id": "artifact-example",
+          "version": "2"
+        },
+        "input_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "expires_at": "2026-12-31T08:00:00Z"
+      }
+    },
+    {
+      "name": "execution-attempt-valid",
+      "definition": "ExecutionAttemptRef",
+      "expect": "accept",
+      "payload": {
+        "attempt_id": "attempt-example",
+        "operation_id": "operation-example",
+        "proposal": {
+          "proposal_id": "proposal-example",
+          "version": 1,
+          "capability": {
+            "capability_id": "plane.report.save_draft",
+            "version": "1"
+          },
+          "action_key": "report.save_draft",
+          "target": {
+            "provider": "plane",
+            "kind": "report",
+            "object_id": "report-example",
+            "version": "4"
+          },
+          "delivery": {
+            "provider": "synlora",
+            "kind": "THREAD_ARTIFACT",
+            "object_id": "artifact-example",
+            "version": "2"
+          },
+          "input_digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "expires_at": "2026-12-31T08:00:00Z"
+        }
+      }
+    },
+    {
+      "name": "confirmation-long-file-delivery",
+      "definition": "ConfirmationBinding",
+      "expect": "accept",
+      "payload": {
+        "run_id": "run-example",
+        "contract_revision": 1,
+        "action_key": "report.submit",
+        "capability": {
+          "capability_id": "plane.report.submit",
+          "version": "1"
+        },
+        "input_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "target": {
+          "provider": "plane",
+          "kind": "report",
+          "object_id": "report-example",
+          "version": "4"
+        },
+        "delivery": {
+          "provider": "plane",
+          "kind": "PROJECT_FILE",
+          "object_id": "rwsfile:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "version": "etag-1"
+        },
+        "policy_revision": "policy-3",
+        "rule_version": "weekly-write.v1",
+        "operation_id": "operation-example",
+        "expires_at": "2026-12-31T08:00:00Z"
+      }
+    },
+    {
+      "name": "provider-credentials-forbidden",
+      "definition": "RunContractRevision",
+      "expect": "reject",
+      "reason": "unknown-field",
+      "mutate": {
+        "op": "add",
+        "path": "/provider_url",
+        "value": "https://provider.invalid/private-route"
+      },
+      "payload_ref": "run-contract-valid"
+    },
+    {
+      "name": "unknown-protocol-version-rejected",
+      "definition": "RunContractRevision",
+      "expect": "reject",
+      "reason": "unknown-protocol-version",
+      "mutate": {
+        "op": "replace",
+        "path": "/protocol_version",
+        "value": 2
+      },
+      "payload_ref": "run-contract-valid"
+    },
+    {
+      "name": "nested-token-forbidden",
+      "definition": "RunContractRevision",
+      "expect": "reject",
+      "reason": "unknown-field",
+      "mutate": {
+        "op": "add",
+        "path": "/task/delivery/token",
+        "value": "not-a-secret"
+      },
+      "payload_ref": "run-contract-valid"
+    },
+    {
+      "name": "finding-needs-evidence",
+      "definition": "FindingRef",
+      "expect": "reject",
+      "reason": "missing-evidence",
+      "mutate": {
+        "op": "replace",
+        "path": "/evidence_refs",
+        "value": []
+      },
+      "payload_ref": "finding-valid"
+    },
+    {
+      "name": "finding-evidence-is-unique",
+      "definition": "FindingRef",
+      "expect": "reject",
+      "reason": "duplicate-evidence",
+      "mutate": {
+        "op": "replace",
+        "path": "/evidence_refs",
+        "value": ["stage:1", "stage:1"]
+      },
+      "payload_ref": "finding-valid"
+    },
+    {
+      "name": "scope-cursor-requires-truncation",
+      "definition": "RunContractRevision",
+      "expect": "reject",
+      "reason": "cursor-without-truncation",
+      "mutate": {
+        "op": "replace",
+        "path": "/task/scope/next_cursor",
+        "value": "cursor-next"
+      },
+      "payload_ref": "run-contract-valid"
+    },
+    {
+      "name": "expiry-requires-timezone",
+      "definition": "RunContractRevision",
+      "expect": "reject",
+      "reason": "naive-expiry",
+      "mutate": {
+        "op": "replace",
+        "path": "/expires_at",
+        "value": "2026-12-31T08:00:00"
+      },
+      "payload_ref": "run-contract-valid"
+    },
+    {
+      "name": "duplicate-capability-rejected",
+      "definition": "RunContractRevision",
+      "expect": "reject",
+      "reason": "duplicate-capability",
+      "mutate": {
+        "op": "replace",
+        "path": "/capabilities",
+        "value": [
+          {
+            "capability_id": "plane.report.read",
+            "version": "1"
+          },
+          {
+            "capability_id": "plane.report.read",
+            "version": "1"
+          }
+        ]
+      },
+      "payload_ref": "run-contract-valid"
+    },
+    {
+      "name": "duplicate-scope-object-rejected",
+      "definition": "RunContractRevision",
+      "expect": "reject",
+      "reason": "duplicate-scope-object",
+      "mutate": {
+        "op": "replace",
+        "path": "/task/scope/objects",
+        "value": [
+          {
+            "provider": "plane",
+            "kind": "project",
+            "object_id": "project-example",
+            "version": "7"
+          },
+          {
+            "provider": "plane",
+            "kind": "project",
+            "object_id": "project-example",
+            "version": "7"
+          }
+        ]
+      },
+      "payload_ref": "run-contract-valid"
+    },
+    {
+      "name": "confirmation-digest-is-sha256",
+      "definition": "ConfirmationBinding",
+      "expect": "reject",
+      "reason": "invalid-digest",
+      "mutate": {
+        "op": "replace",
+        "path": "/input_digest",
+        "value": "not-a-sha256"
+      },
+      "payload_ref": "confirmation-valid"
+    },
+    {
+      "name": "interaction-owner-is-explicit",
+      "definition": "InteractionRef",
+      "expect": "reject",
+      "reason": "missing-owner",
+      "mutate": {
+        "op": "remove",
+        "path": "/owner_type"
+      },
+      "payload_ref": "interaction-valid"
+    },
+    {
+      "name": "finding-is-not-a-proposal",
+      "definition": "ProposalRef",
+      "expect": "reject",
+      "reason": "finding-as-proposal",
+      "payload": {
+        "finding_id": "finding-example",
+        "subject": {
+          "provider": "plane",
+          "kind": "project",
+          "object_id": "project-example",
+          "version": "7"
+        },
+        "evidence_refs": ["stage:1"]
+      }
+    }
+  ],
+  "canonical_json": {
+    "encoding": "utf-8",
+    "ensure_ascii": false,
+    "sort_keys": true,
+    "separators": [",", ":"],
+    "datetime": "UTC ISO-8601 with Z suffix"
+  },
+  "digest_vectors": [
+    {
+      "name": "confirmation-binding",
+      "payload": {
+        "run_id": "run-example",
+        "contract_revision": 1,
+        "action_key": "report.submit",
+        "capability": {
+          "capability_id": "plane.report.submit",
+          "version": "1"
+        },
+        "input_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "target": {
+          "provider": "plane",
+          "kind": "report",
+          "object_id": "report-example",
+          "version": "4"
+        },
+        "delivery": {
+          "provider": "synlora",
+          "kind": "DOMAIN_OBJECT",
+          "object_id": "report-example",
+          "version": "4"
+        },
+        "policy_revision": "policy-3",
+        "rule_version": "weekly-write.v1",
+        "operation_id": "operation-example",
+        "expires_at": "2026-12-31T08:00:00Z"
+      },
+      "sha256": "b02c50530ab9535208a676fc4dddf53c6e57c9d28c0e1fe0e329e5d0adaf944e"
+    },
+    {
+      "name": "chinese-intent",
+      "payload": {
+        "intent": "检查我负责或指导的课题",
+        "relation_modes": ["responsible", "mentor"],
+        "scope": {
+          "provider": "plane"
+        }
+      },
+      "sha256": "b7a196fcb126b8cd46df3a2a27d427709b6f5947b489e2c2b1c27640e29738c7"
+    }
+  ]
+}

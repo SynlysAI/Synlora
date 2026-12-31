@@ -1,0 +1,237 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://plane.synlys.ai/contracts/agent-integration/bot-collaboration.v1.json",
+  "title": "Bot Collaboration Run Contract v1",
+  "description": "An immutable revision of the safety context for one collaboration run. Provider routes and credentials are forbidden.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "protocol_version",
+    "run_id",
+    "revision",
+    "catalog_revision",
+    "task",
+    "capabilities",
+    "authorization_ref",
+    "policy_revision",
+    "expires_at"
+  ],
+  "properties": {
+    "schema": { "const": "synlora-bot-collaboration.v1" },
+    "protocol_version": { "const": 1 },
+    "run_id": { "$ref": "#/$defs/nonEmptyString" },
+    "revision": { "type": "integer", "minimum": 1 },
+    "catalog_revision": { "$ref": "#/$defs/nonEmptyString" },
+    "task": { "$ref": "#/$defs/TaskBrief" },
+    "capabilities": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/CapabilityRef" },
+      "uniqueItems": true
+    },
+    "authorization_ref": { "$ref": "#/$defs/nonEmptyString" },
+    "policy_revision": { "$ref": "#/$defs/nonEmptyString" },
+    "expires_at": { "type": "string", "format": "date-time" }
+  },
+  "$defs": {
+    "nonEmptyString": { "type": "string", "minLength": 1, "maxLength": 255 },
+    "longNonEmptyString": { "type": "string", "minLength": 1, "maxLength": 8192 },
+    "digest": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "CapabilityRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["capability_id", "version"],
+      "properties": {
+        "capability_id": { "$ref": "#/$defs/nonEmptyString" },
+        "version": { "$ref": "#/$defs/nonEmptyString" }
+      }
+    },
+    "ResourceRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["provider", "kind", "object_id", "version"],
+      "properties": {
+        "provider": { "$ref": "#/$defs/nonEmptyString" },
+        "kind": { "$ref": "#/$defs/nonEmptyString" },
+        "object_id": { "$ref": "#/$defs/nonEmptyString" },
+        "version": { "$ref": "#/$defs/nonEmptyString" }
+      }
+    },
+    "DeliveryRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["provider", "kind", "object_id", "version"],
+      "properties": {
+        "provider": { "$ref": "#/$defs/nonEmptyString" },
+        "kind": { "enum": ["THREAD_ARTIFACT", "PROJECT_FILE", "DOMAIN_OBJECT"] },
+        "object_id": { "$ref": "#/$defs/longNonEmptyString" },
+        "version": { "$ref": "#/$defs/nonEmptyString" }
+      }
+    },
+    "ScopeResolution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["provider"],
+      "properties": {
+        "provider": { "$ref": "#/$defs/nonEmptyString" },
+        "relation_modes": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/nonEmptyString" },
+          "uniqueItems": true,
+          "default": []
+        },
+        "objects": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/ResourceRef" },
+          "uniqueItems": true,
+          "default": []
+        },
+        "truncated": { "type": "boolean", "default": false },
+        "next_cursor": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "default": null
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": { "next_cursor": { "type": "string" } },
+            "required": ["next_cursor"]
+          },
+          "then": {
+            "properties": { "truncated": { "const": true } },
+            "required": ["truncated"]
+          }
+        }
+      ]
+    },
+    "TaskBrief": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["intent", "scope"],
+      "properties": {
+        "intent": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "scope": { "$ref": "#/$defs/ScopeResolution" },
+        "target": {
+          "anyOf": [{ "$ref": "#/$defs/ResourceRef" }, { "type": "null" }],
+          "default": null
+        },
+        "delivery": {
+          "anyOf": [{ "$ref": "#/$defs/DeliveryRef" }, { "type": "null" }],
+          "default": null
+        }
+      }
+    },
+    "ThreadRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["thread_id"],
+      "properties": { "thread_id": { "$ref": "#/$defs/nonEmptyString" } }
+    },
+    "TurnRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["thread_id", "turn_id", "brief"],
+      "properties": {
+        "thread_id": { "$ref": "#/$defs/nonEmptyString" },
+        "turn_id": { "$ref": "#/$defs/nonEmptyString" },
+        "brief": { "$ref": "#/$defs/TaskBrief" }
+      }
+    },
+    "FindingRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["finding_id", "subject", "evidence_refs"],
+      "properties": {
+        "finding_id": { "$ref": "#/$defs/nonEmptyString" },
+        "subject": { "$ref": "#/$defs/ResourceRef" },
+        "evidence_refs": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/nonEmptyString" },
+          "minItems": 1,
+          "uniqueItems": true
+        }
+      }
+    },
+    "ProposalRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "proposal_id",
+        "version",
+        "capability",
+        "action_key",
+        "target",
+        "input_digest",
+        "expires_at"
+      ],
+      "properties": {
+        "proposal_id": { "$ref": "#/$defs/nonEmptyString" },
+        "version": { "type": "integer", "minimum": 1 },
+        "capability": { "$ref": "#/$defs/CapabilityRef" },
+        "action_key": { "$ref": "#/$defs/nonEmptyString" },
+        "target": { "$ref": "#/$defs/ResourceRef" },
+        "delivery": {
+          "anyOf": [{ "$ref": "#/$defs/DeliveryRef" }, { "type": "null" }],
+          "default": null
+        },
+        "input_digest": { "$ref": "#/$defs/digest" },
+        "expires_at": { "type": "string", "format": "date-time" }
+      }
+    },
+    "ExecutionAttemptRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["attempt_id", "proposal", "operation_id"],
+      "properties": {
+        "attempt_id": { "$ref": "#/$defs/nonEmptyString" },
+        "proposal": { "$ref": "#/$defs/ProposalRef" },
+        "operation_id": { "$ref": "#/$defs/nonEmptyString" }
+      }
+    },
+    "ConfirmationBinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "run_id",
+        "contract_revision",
+        "action_key",
+        "capability",
+        "input_digest",
+        "target",
+        "delivery",
+        "policy_revision",
+        "rule_version",
+        "operation_id",
+        "expires_at"
+      ],
+      "properties": {
+        "run_id": { "$ref": "#/$defs/nonEmptyString" },
+        "contract_revision": { "type": "integer", "minimum": 1 },
+        "action_key": { "$ref": "#/$defs/nonEmptyString" },
+        "capability": { "$ref": "#/$defs/CapabilityRef" },
+        "input_digest": { "$ref": "#/$defs/digest" },
+        "target": { "$ref": "#/$defs/ResourceRef" },
+        "delivery": { "$ref": "#/$defs/DeliveryRef" },
+        "policy_revision": { "$ref": "#/$defs/nonEmptyString" },
+        "rule_version": { "$ref": "#/$defs/nonEmptyString" },
+        "operation_id": { "$ref": "#/$defs/nonEmptyString" },
+        "expires_at": { "type": "string", "format": "date-time" }
+      }
+    },
+    "InteractionRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "owner_type", "owner_id", "revision"],
+      "properties": {
+        "kind": {
+          "enum": ["QUESTION", "TARGET", "DELIVERY", "REVIEWER", "PROPOSAL", "TOOL_CONFIRMATION"]
+        },
+        "owner_type": { "enum": ["AGENT_RUN", "BOT_ITEM_DECISION"] },
+        "owner_id": { "$ref": "#/$defs/nonEmptyString" },
+        "revision": { "type": "integer", "minimum": 0 }
+      }
+    }
+  }
+}

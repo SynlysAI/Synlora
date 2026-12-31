@@ -108,6 +108,12 @@ def test_vendored_schemas_match_plane_repository():
         assert remote.is_file(), f"Plane 仓库缺少 {path.name}"
         assert json.loads(remote.read_text(encoding="utf-8")) == json.loads(path.read_text(encoding="utf-8"))
 
+    vector = "vectors/bot-collaboration.v1.json"
+    remote_vector = Path(PLANE_SCHEMA_DIR).parent / vector
+    local_vector = SCHEMA_DIR / vector
+    assert remote_vector.is_file(), "Plane 仓库缺少协作契约共享向量"
+    assert json.loads(remote_vector.read_text(encoding="utf-8")) == json.loads(local_vector.read_text(encoding="utf-8"))
+
 
 def test_instance_serialization_matches_contract():
     _validate("bot-instance.v1", bot_service.serialize_instance(_instance()))
