@@ -65,6 +65,7 @@ import {
   buildBotTimeline,
   buildTechnicalDetails
 } from '@/utils/botPresentation'
+import { botReadableItemSummary } from '@/utils/botChat'
 
 const props = defineProps({
   item: { type: Object, required: true },
@@ -74,7 +75,7 @@ const props = defineProps({
 })
 
 const timeline = computed(() =>
-  buildBotTimeline(props.events, { limit: 12, summary: props.item.summary || '' })
+  buildBotTimeline(props.events, { limit: 12, summary: botReadableItemSummary(props.item) })
 )
 const evidence = computed(() => buildBotEvidence(props.item.evidence_refs, { limit: 6 }))
 const technicalJson = computed(() =>

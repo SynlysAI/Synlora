@@ -124,6 +124,14 @@
                     </li>
                   </ul>
                 </section>
+                <div
+                  v-if="replyOf(item).unverifiedPaths?.length"
+                  class="unverified-paths"
+                  role="note"
+                >
+                  <strong>以下路径尚未由文件服务确认，不能作为已交付产物打开：</strong>
+                  <code v-for="path in replyOf(item).unverifiedPaths" :key="path">{{ path }}</code>
+                </div>
               </template>
 
               <BotDecisionCard
@@ -898,6 +906,26 @@ defineExpose({
   font-size: 13px;
   font-weight: 500;
   line-height: 1.6;
+}
+
+.unverified-paths {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--color-warning-50);
+  color: var(--color-warning-700);
+  font-size: 12px;
+}
+
+.unverified-paths strong {
+  flex-basis: 100%;
+  font-weight: 500;
+}
+
+.unverified-paths code {
+  overflow-wrap: anywhere;
 }
 
 .reply-body {

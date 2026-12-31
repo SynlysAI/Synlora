@@ -319,7 +319,7 @@
           <label class="switch-row" :class="{ disabled: !canManage || !automationApproved }">
             <span>
               <strong>四处看看</strong>
-              <small>按周期发现值得处理的变化，只给出建议。</small>
+              <small>按周期发现值得处理的变化，只给出带依据的发现，不执行修改。</small>
             </span>
             <input
               v-model="form.lookAroundEnabled"

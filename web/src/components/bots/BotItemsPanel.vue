@@ -49,7 +49,11 @@
                     {{ botItemStatusDisplay(item) }}
                   </span>
                 </div>
-                <p v-if="item.summary">{{ item.summary }}</p>
+                <p v-if="botReadableItemSummary(item)">{{ botReadableItemSummary(item) }}</p>
+                <div v-if="botItemUnverifiedPaths(item).length" class="unverified-paths" role="note">
+                  <strong>以下路径尚未由文件服务确认，不能作为已交付产物打开：</strong>
+                  <code v-for="path in botItemUnverifiedPaths(item)" :key="path">{{ path }}</code>
+                </div>
                 <p class="item-meta">
                   {{ itemMetaLabel(item) }}
                   <template v-if="item.evidence_refs?.length">
@@ -90,15 +94,6 @@
                 }}
               </button>
               <template v-if="canManage && item.status === 'SUGGESTED'">
-                <button
-                  type="button"
-                  class="primary-btn"
-                  :disabled="Boolean(actingId)"
-                  @click="acceptSuggestion(item)"
-                >
-                  <Loader2 v-if="actingId === item.item_id" :size="13" class="spinning" />
-                  接受建议
-                </button>
                 <button
                   type="button"
                   class="btn"
@@ -184,6 +179,7 @@ import { ChevronDown, ChevronRight, Loader2, RotateCcw } from '@lucide/vue'
 import { botApi } from '@/apis/bot_api'
 import BotDecisionCard from '@/components/bots/BotDecisionCard.vue'
 import BotTimeline from '@/components/bots/BotTimeline.vue'
+import { botItemUnverifiedPaths, botReadableItemSummary } from '@/utils/botChat'
 import { useVisiblePolling } from '@/composables/useVisiblePolling'
 import { botItemStatusDisplay, groupBotItems } from '@/utils/botItemState'
 import { itemMetaLabel, itemStatusTone } from '@/utils/botPresentation'
@@ -324,20 +320,6 @@ const answer = async (item, payload) => {
     error.value = failure?.response?.data?.detail?.message || failure?.message || '回答未提交'
   } finally {
     answeringId.value = ''
-  }
-}
-
-const acceptSuggestion = async (item) => {
-  if (actingId.value) return
-  actingId.value = item.item_id
-  error.value = ''
-  try {
-    replaceItem(await botApi.acceptItem(item.item_id))
-    emit('changed')
-  } catch (failure) {
-    error.value = failure?.response?.data?.detail?.message || failure?.message || '接受建议失败'
-  } finally {
-    actingId.value = ''
   }
 }
 
@@ -707,6 +689,27 @@ defineExpose({ reload: () => loadItems({ quiet: true }) })
   margin: 0;
   color: var(--color-error-700);
   font-size: 12px;
+}
+
+.unverified-paths {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  margin: 4px 0 6px;
+  padding: 7px 9px;
+  border-radius: 7px;
+  background: var(--color-warning-50);
+  color: var(--color-warning-700);
+  font-size: 11px;
+}
+
+.unverified-paths strong {
+  flex-basis: 100%;
+  font-weight: 500;
+}
+
+.unverified-paths code {
+  overflow-wrap: anywhere;
 }
 
 .muted {

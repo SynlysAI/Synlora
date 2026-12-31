@@ -5,7 +5,7 @@ const BOT_TIMESTAMP_TIMEZONE = 'Asia/Shanghai'
 export const BOT_ITEM_GROUPS = [
   { status: 'NEEDS_YOU', label: '待你处理' },
   { status: 'IN_PROGRESS', label: '进行中' },
-  { status: 'SUGGESTED', label: '建议' },
+  { status: 'SUGGESTED', label: '历史发现' },
   { status: 'PLANNED', label: '计划' },
   { status: 'CLOSED', label: '已关闭' }
 ]
@@ -351,6 +351,14 @@ export const botEntryHints = (target, pageKind = '', limit = 2) => {
 /** 事项来源的中文名称。 */
 export const itemSourceLabel = (source) => SOURCE_LABELS[String(source || '')] || 'Bot'
 
+const isCompletedFinding = (item) =>
+  item?.source === 'LOOK_AROUND' &&
+  item?.status === 'CLOSED' &&
+  item?.closed_reason === 'completed' &&
+  (item?.result?.kind === 'finding' ||
+    (Array.isArray(item?.result?.envelope?.findings) &&
+      item.result.envelope.findings.length > 0))
+
 /** 显示状态的用户语言；失败起跑优先显示“运行未能启动”。 */
 export const itemStatusLabel = (item) => {
   if (item?.start_failed) return '运行未能启动'
@@ -358,8 +366,9 @@ export const itemStatusLabel = (item) => {
     return item.decision?.can_answer === false ? '等待发起人处理' : '待你处理'
   }
   if (item?.status === 'IN_PROGRESS') return '进行中'
-  if (item?.status === 'SUGGESTED') return '建议'
+  if (item?.status === 'SUGGESTED') return '历史发现'
   if (item?.status === 'PLANNED') return '排队中'
+  if (isCompletedFinding(item)) return '发现'
   if (item?.status === 'CLOSED') return CLOSED_REASON_LABELS[item.closed_reason] || '已关闭'
   return String(item?.status || '未知状态')
 }
@@ -418,7 +427,7 @@ export const botDispatchReceipt = (item, botLabel) => {
   if (item?.status === 'SUGGESTED') {
     return {
       tone: 'success',
-      message: `已交给 ${botLabel}，已生成建议，等待你接受或忽略。`,
+      message: `已交给 ${botLabel}，已生成只读发现，可查看依据或继续追问。`,
       keepDraft: false
     }
   }
@@ -456,9 +465,9 @@ const closedReasonLabel = (reason) => {
   if (reason === 'completed') return '事项已完成'
   if (reason === 'failed') return '事项未完成'
   if (reason === 'cancelled') return '事项已取消'
-  if (reason === 'dismissed') return '建议已忽略'
+  if (reason === 'dismissed') return '发现已忽略'
   if (reason === 'expired') return '决策已过期'
-  if (reason === 'superseded') return '建议已合并'
+  if (reason === 'superseded') return '发现已合并'
   return '事项已关闭'
 }
 
@@ -489,7 +498,7 @@ const mapTimelineEvent = (event, summary) => {
       return { label: '开始处理', detail: 'Bot 已接手这件事', tone: 'active' }
     if (to === 'NEEDS_YOU') return { label: '需要你决定', detail: '等待你的选择', tone: 'warning' }
     if (to === 'SUGGESTED')
-      return { label: '已生成建议', detail: '等待你接受或忽略', tone: 'warning' }
+      return { label: '历史建议', detail: '已转为只读发现，不再提供执行入口', tone: 'muted' }
     if (to === 'CLOSED')
       return { label: '事项已关闭', detail: '可查看结果或关闭说明', tone: 'muted' }
     return { label: '状态已更新', detail: to || '处理阶段发生变化', tone: 'muted' }

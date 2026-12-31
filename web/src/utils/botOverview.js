@@ -96,7 +96,7 @@ export const overviewTeamSummary = (instance) => {
   if (needsYou) return { text: `${needsYou} 项待你处理`, tone: 'warning' }
   if (inProgress) return { text: `${inProgress} 项进行中`, tone: 'active' }
   const waiting = [
-    Number(counts.suggested || 0) ? `${counts.suggested} 条建议` : '',
+    Number(counts.suggested || 0) ? `${counts.suggested} 条历史发现` : '',
     Number(counts.planned || 0) ? `${counts.planned} 条计划` : ''
   ].filter(Boolean)
   return { text: waiting.join(' · ') || '暂无事项', tone: 'muted' }

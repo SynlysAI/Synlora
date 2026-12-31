@@ -5,7 +5,10 @@ import {
   botChatComposerState,
   botChatFindings,
   botChatMessage,
-  botChatShouldPoll
+  botChatShouldPoll,
+  botItemUnverifiedPaths,
+  botReadableItemSummary,
+  botUnverifiedOutputPaths
 } from '../../src/utils/botChat.js'
 
 test('完成轮次把报告正文作为可渲染正文，短摘要作为结论行', () => {
@@ -90,6 +93,72 @@ test('发现归一为标题、描述、分类与依据，不暴露置信度', ()
   assert.equal(message.evidence, null)
 })
 
+test('四处看看完成轮次显示为发现而不是可执行建议', () => {
+  const message = botChatMessage({
+    status: 'CLOSED',
+    closed_reason: 'completed',
+    source: 'LOOK_AROUND',
+    summary: '发现一项风险。',
+    result: {
+      kind: 'finding',
+      envelope: {
+        findings: [
+          {
+            title: '阶段材料缺失',
+            description: 'S2 阶段缺少对照材料。',
+            evidence_refs: ['stage:2f3a9c7e']
+          }
+        ]
+      }
+    }
+  })
+  assert.equal(message.label, '发现')
+  assert.equal(message.tone, 'muted')
+  assert.equal(message.findings.length, 1)
+})
+
+test('结果信封即使写在摘要文本里也不直接暴露机器 JSON', () => {
+  const envelope = {
+    schema: 'plane-agent-result.v1',
+    run_id: 'bot:example',
+    status: 'completed',
+    answer: '已完成文件摘要，并给出可读操作步骤。'
+  }
+  const message = botChatMessage({
+    status: 'CLOSED',
+    closed_reason: 'completed',
+    summary: JSON.stringify(envelope)
+  })
+  assert.equal(message.body, envelope.answer)
+  assert.equal(message.text, '')
+  assert.doesNotMatch(message.body, /plane-agent-result/)
+})
+
+test('事项列表摘要不直接展示机器 JSON', () => {
+  const summary = botReadableItemSummary({
+    status: 'CLOSED',
+    closed_reason: 'completed',
+    summary: JSON.stringify({
+      schema: 'plane-agent-result.v1',
+      answer: '已完成文件摘要。'
+    })
+  })
+  assert.equal(summary, '已完成文件摘要。')
+})
+
+test('未经文件服务确认的相对交付路径标记为未确认', () => {
+  const message = botChatMessage({
+    status: 'CLOSED',
+    closed_reason: 'completed',
+    summary: '交付文件已输出到 `outputs/指南.md`，请查收。'
+  })
+  assert.deepEqual(message.unverifiedPaths, ['outputs/指南.md'])
+  assert.deepEqual(botUnverifiedOutputPaths('见 outputs/a.md 和 outputs/b.md'), [
+    'outputs/a.md',
+    'outputs/b.md'
+  ])
+})
+
 test('没有发现时用事项依据兜底', () => {
   const message = botChatMessage({
     status: 'CLOSED',
@@ -143,4 +212,71 @@ test('未能启动的轮次直接展示稳定错误码，不伪装成普通失�
   assert.match(message.text, /运行未能启动：chat_model_not_found/)
   assert.match(message.text, /已有输入和材料未改动/)
   assert.equal(message.body, '')
+})
+
+test('带围栏或前缀的信封仍按正文展示，空信封不回显 JSON', () => {
+  const answer = '已完成文件摘要。'
+  const fenced = `结果如下：\n\`\`\`json\n${JSON.stringify({
+    schema: 'plane-agent-result.v1',
+    answer
+  })}\n\`\`\``
+  const message = botChatMessage({
+    status: 'CLOSED',
+    closed_reason: 'completed',
+    summary: fenced
+  })
+  assert.equal(message.body, answer)
+  assert.doesNotMatch(message.body, /plane-agent-result/)
+
+  const empty = botChatMessage({
+    status: 'CLOSED',
+    closed_reason: 'completed',
+    summary: `\`\`\`json\n${JSON.stringify({
+      schema: 'plane-agent-result.v1',
+      findings: []
+    })}\n\`\`\``
+  })
+  assert.equal(empty.body, '')
+  assert.doesNotMatch(empty.text, /plane-agent-result/)
+  const summary = botReadableItemSummary({
+    status: 'CLOSED',
+    closed_reason: 'completed',
+    summary: `前缀 ${JSON.stringify({ schema: 'plane-agent-result.v1' })}`
+  })
+  assert.doesNotMatch(summary, /plane-agent-result/)
+})
+
+test('只有 kind=finding 的历史摘要也能识别为发现', () => {
+  const item = {
+    source: 'LOOK_AROUND',
+    status: 'CLOSED',
+    closed_reason: 'completed',
+    summary: '',
+    result: { kind: 'finding' }
+  }
+  assert.equal(botReadableItemSummary(item), '已生成只读发现。')
+  assert.equal(botChatMessage(item).label, '发现')
+})
+
+test('中文相邻与句末标点下的 outputs 路径完整标记，并合并摘要与正文', () => {
+  assert.deepEqual(botUnverifiedOutputPaths('已写入outputs/a.md，路径：outputs/b.md。'), [
+    'outputs/a.md',
+    'outputs/b.md'
+  ])
+  const message = botChatMessage({
+    status: 'CLOSED',
+    closed_reason: 'completed',
+    summary: '说明见 outputs/summary.md',
+    result: { envelope: { report: { markdown: '正文见 outputs/report.md。' } } }
+  })
+  assert.deepEqual(message.unverifiedPaths, ['outputs/summary.md', 'outputs/report.md'])
+  assert.deepEqual(
+    botItemUnverifiedPaths({
+      summary: JSON.stringify({
+        schema: 'plane-agent-result.v1',
+        summary: '见 outputs/item.md'
+      })
+    }),
+    ['outputs/item.md']
+  )
 })

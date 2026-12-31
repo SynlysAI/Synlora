@@ -120,7 +120,7 @@ test('自动化阻塞原因来自真实实例状态与开关，不把暂停误�
     '等待接入 Plane'
   )
   assert.match(botAutomationBoundaryNote('MEMORY_UPKEEP'), /确认前不影响当前记忆/)
-  assert.match(botAutomationBoundaryNote('LOOK_AROUND'), /只产出建议/)
+  assert.match(botAutomationBoundaryNote('LOOK_AROUND'), /只产出带依据的发现/)
 })
 
 test('只有声明 Plane 角色或工具档位的 Bot 才需要接入工作区', () => {
@@ -185,4 +185,40 @@ test('运行标识只保留有值的原始运行事实', () => {
     ]
   )
   assert.deepEqual(botRunFacts({ run_id: 'run-1' }), [{ label: '运行 ID', value: 'run-1' }])
+})
+
+test('运行结果不会把对象字符串化或回显机器信封', () => {
+  assert.equal(
+    botRunResultView({ kind: 'dispatch', status: 'completed', result: { foo: 'bar' } }),
+    null
+  )
+  assert.equal(
+    botRunResultView({
+      kind: 'dispatch',
+      status: 'completed',
+      result: { envelope: { schema: 'plane-agent-result.v1' } }
+    }),
+    null
+  )
+  const view = botRunResultView({
+    kind: 'dispatch',
+    status: 'completed',
+    result: {
+      summary: JSON.stringify({
+        schema: 'plane-agent-result.v1',
+        answer: '已完成巡检。'
+      })
+    }
+  })
+  assert.deepEqual(view, { label: '结果摘要', text: '已完成巡检。', tone: 'neutral' })
+})
+
+test('运行结果中的未确认 outputs 路径与事项列表使用同一规则', () => {
+  const view = botRunResultView({
+    kind: 'dispatch',
+    status: 'completed',
+    result: { summary: '已写入outputs/run.md。' }
+  })
+  assert.equal(view.text, '已写入outputs/run.md。')
+  assert.deepEqual(view.unverifiedPaths, ['outputs/run.md'])
 })

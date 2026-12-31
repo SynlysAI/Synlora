@@ -406,7 +406,6 @@ const activeItemsCount = computed(() => {
   return (
     Number(counts.needs_you || 0) +
     Number(counts.in_progress || 0) +
-    Number(counts.suggested || 0) +
     Number(counts.planned || 0)
   )
 })

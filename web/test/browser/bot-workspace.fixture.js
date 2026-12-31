@@ -116,6 +116,25 @@ const failedItem = {
   updated_at: '2026-12-27T10:00:00+08:00'
 }
 
+const resultSafetyItem = {
+  item_id: 'item-result-safety',
+  instance_id: 'bot-1',
+  status: 'CLOSED',
+  closed_reason: 'completed',
+  source: 'DISPATCH',
+  title: '整理操作指南',
+  intent: '整理操作指南并说明交付位置',
+  summary: JSON.stringify({
+    schema: 'plane-agent-result.v1',
+    run_id: 'bot:result-safety',
+    status: 'completed',
+    answer: '操作指南已整理完成，计划写入 `outputs/操作指南.md`。'
+  }),
+  requester: { label: '方同学' },
+  created_at: '2026-12-27T09:40:00+08:00',
+  updated_at: '2026-12-27T10:04:00+08:00'
+}
+
 const timelineEvents = [
   {
     seq: 1,
@@ -185,6 +204,11 @@ if (scenario === 'items') {
   state.items = [approvalItem, activeItem, suggestedItem, failedItem]
   state.chat = [approvalItem, activeItem, failedItem]
   state.instance.counts = { needs_you: 1, in_progress: 1, suggested: 1, planned: 0 }
+}
+if (scenario === 'result-safety') {
+  state.items = [resultSafetyItem]
+  state.chat = [resultSafetyItem]
+  state.instance.counts = { needs_you: 0, in_progress: 0, suggested: 0, planned: 0 }
 }
 if (scenario === 'timeline') {
   state.items = [activeItem]

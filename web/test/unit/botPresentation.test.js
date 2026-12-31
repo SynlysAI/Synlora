@@ -317,3 +317,20 @@ test('生命周期状态区分归档、旧绑定失败与可重试接入', () =>
   assert.equal(botStatusLabel(retryable), '等待重试')
   assert.equal(botStatusDetail(retryable), '上次接入失败，可以重新接入')
 })
+
+test('只有摘要的历史发现迁移后仍显示为发现', () => {
+  const legacy = {
+    source: 'LOOK_AROUND',
+    status: 'CLOSED',
+    closed_reason: 'completed',
+    result: { kind: 'finding' }
+  }
+  assert.equal(itemStatusLabel(legacy), '发现')
+  assert.equal(
+    itemStatusLabel({
+      ...legacy,
+      result: { envelope: { findings: [{ title: '阶段材料缺失' }] } }
+    }),
+    '发现'
+  )
+})

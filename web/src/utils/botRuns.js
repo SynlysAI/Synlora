@@ -1,3 +1,5 @@
+import { botSafeResultText, botUnverifiedOutputPaths } from './botChat.js'
+
 /** 运行页只在可由后端重跑的终态展示重跑入口。 */
 export const canRerunBotRun = (run) =>
   Boolean(run) &&
@@ -56,7 +58,7 @@ export const botAutomationBoundary = (instance, automation) => {
 /** 按自动化种类给出可核对的运行边界，不暴露工具参数或内部提示词。 */
 export const botAutomationBoundaryNote = (kind) => {
   if (kind === 'LOOK_AROUND') {
-    return '只读检查授权范围，只产出建议，不直接修改业务对象。'
+    return '只读检查授权范围，只产出带依据的发现，不直接修改业务对象。'
   }
   if (kind === 'MEMORY_UPKEEP') {
     return '不读取 Plane 数据；整理结果先生成待审修订，确认前不影响当前记忆。'
@@ -106,13 +108,28 @@ export const botRunResultView = (run, instance = null) => {
       tone: 'neutral'
     }
   }
-  const summary =
-    run.result?.summary ||
-    run.result?.envelope?.summary ||
-    (run.result && typeof run.result === 'object'
-      ? JSON.stringify(run.result).slice(0, 400)
-      : String(run.result || ''))
-  return summary ? { label: '结果摘要', text: summary, tone: 'neutral' } : null
+  const result = run.result
+  const envelope = result?.envelope
+  const readable =
+    botSafeResultText(envelope) ||
+    botSafeResultText(result?.report) ||
+    botSafeResultText(result?.answer) ||
+    botSafeResultText(result?.summary) ||
+    botSafeResultText(result)
+  const unverifiedPaths = botUnverifiedOutputPaths(
+    result?.summary,
+    result?.answer,
+    result?.report?.markdown,
+    envelope?.summary,
+    envelope?.answer,
+    envelope?.report?.markdown
+  )
+  const view = readable ? { label: '结果摘要', text: readable.slice(0, 400), tone: 'neutral' } : null
+  if (!unverifiedPaths.length) return view
+  return {
+    ...(view || { label: '结果摘要', text: '', tone: 'neutral' }),
+    unverifiedPaths
+  }
 }
 
 const RUN_TO_ITEM_STATUS = {

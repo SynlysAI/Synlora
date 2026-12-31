@@ -100,7 +100,7 @@ const botMeta = (instance) => {
   const counts = instance.counts || {}
   if (needsYou(instance)) return `${needsYou(instance)} 待你处理`
   if (counts.in_progress) return `${counts.in_progress} 进行中`
-  if (counts.suggested) return `${counts.suggested} 条建议`
+  if (counts.suggested) return `${counts.suggested} 条历史发现`
   if (counts.planned) return `${counts.planned} 条计划`
   return '暂无事项'
 }

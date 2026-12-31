@@ -16,7 +16,7 @@
       <span>Plane 型定时、事件和四处看看已暂停；先接入工作区后恢复。</span>
     </div>
     <p v-if="instance.automation_state !== 'none'" class="boundary-note">
-      无人值守只在授权范围内只读运行；四处看看只产出建议，夜间整理需人工确认。结果进入事项与站内收件箱。
+      无人值守只在授权范围内只读运行；四处看看只产出带依据的发现，不执行修改；夜间整理需人工确认。
     </p>
 
     <div v-if="loading && !automations.length" class="state" role="status">

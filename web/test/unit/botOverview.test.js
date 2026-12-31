@@ -89,7 +89,7 @@ test('只有可派发实例参与总览计数，队伍摘要优先显示待你�
     tone: 'warning'
   })
   assert.deepEqual(overviewTeamSummary({ counts: { suggested: 2, planned: 1 } }), {
-    text: '2 条建议 · 1 条计划',
+    text: '2 条历史发现 · 1 条计划',
     tone: 'muted'
   })
   assert.deepEqual(overviewBotStatus({ status: 'PENDING_BINDING' }), {
