@@ -119,10 +119,18 @@ def test_preset_discovery_includes_shipping_roles():
         assert any("顶层字段恰好是 schema、task、run_id、summary、findings 五个" in item for item in registered)
     # 课题巡检的人设改过多版：全部已发布版本都要登记，否则旧环境不会升级。
     assert len(found["plane-topic-patrol"].superseded_system_prompts) >= 2
+    assert found["plane-weekly-report"].superseded_system_prompts
     assert all(
         not preset.superseded_system_prompts
         for slug, preset in found.items()
-        if slug not in {"plane-alert-judge", "plane-topic-patrol", "plane-experiment-watch", "plane-gfz-patrol"}
+        if slug
+        not in {
+            "plane-alert-judge",
+            "plane-topic-patrol",
+            "plane-experiment-watch",
+            "plane-gfz-patrol",
+            "plane-weekly-report",
+        }
     )
     gfz = found["plane-gfz-patrol"]
     assert gfz.bot is not None
