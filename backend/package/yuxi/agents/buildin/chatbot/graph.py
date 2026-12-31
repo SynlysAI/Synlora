@@ -36,6 +36,7 @@ from yuxi.agents.tool_approval import (
 from yuxi.agents.toolkits.service import get_tool_instances_by_category, resolve_configured_runtime_tools
 from yuxi.models.chat import load_chat_model, resolve_chat_model_spec
 from yuxi.services.bot_config import UNATTENDED_RUN_KINDS
+from yuxi.services.bot_collaboration_tools import build_capability_tools
 from yuxi.services.plane_context_service import is_schedule_surface, system_automation_context
 
 from .context import ChatBotContext
@@ -134,7 +135,8 @@ async def _build_middlewares(context, backend, *, bot_run: bool = False):
     )
     approval_mode = normalize_tool_approval_mode(getattr(context, "tool_approval_mode", "default"))
     plane_runtime = getattr(context, "plane_runtime", None) or {}
-    if plane_runtime.get("weekly_report"):
+    collaboration_runtime = getattr(context, "bot_collaboration", None)
+    if plane_runtime.get("weekly_report") and not isinstance(collaboration_runtime, dict):
         if bot_run:
             raise ValueError("周报运行必须使用封闭装配")
         approval_mode = "default"
@@ -189,8 +191,20 @@ class ChatbotAgent(BaseAgent):
                 if bot_memory:
                     middlewares.append(bot_memory)
         elif bot_runtime:
+            collaboration = getattr(context, "bot_collaboration", None)
             weekly_report = plane_runtime.get("weekly_report") if isinstance(plane_runtime, dict) else None
-            if isinstance(weekly_report, dict):
+            if isinstance(collaboration, dict):
+                # 协作运行只暴露契约中精确版本的能力工具，不混入原始 Plane MCP/周报写工具。
+                await sync_agent_context_skills(context)
+                backend = create_agent_composite_backend(context)
+                tools = await resolve_configured_runtime_tools(context, include_plane_mcp=False)
+                capability_tools = build_capability_tools(context, collaboration)
+                existing_names = {str(tool.name) for tool in tools}
+                if existing_names & {str(tool.name) for tool in capability_tools}:
+                    raise ValueError("协作能力工具名与已配置工具冲突")
+                tools = [*tools, *capability_tools]
+                middlewares = await _build_middlewares(context, backend, bot_run=True)
+            elif isinstance(weekly_report, dict):
                 tools = await _build_weekly_report_runtime_tools(context, weekly_report)
                 middlewares = _build_weekly_report_middlewares(
                     context,

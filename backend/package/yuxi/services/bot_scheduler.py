@@ -11,7 +11,7 @@ from sqlalchemy.exc import InvalidRequestError, MissingGreenlet
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.exc import ObjectDeletedError
 from yuxi.repositories.bot_repository import BotRepository
-from yuxi.services import bot_run_service, bot_service, plane_bot_client
+from yuxi.services import bot_collaboration_service, bot_run_service, bot_service, plane_bot_client
 from yuxi.services.bot_config import (
     BIND_MAX_ATTEMPTS,
     DECISION_SWEEP_LIMIT,
@@ -225,6 +225,9 @@ async def _execute_call(db, call: BotOutboxCall) -> None:
     if call.kind == "start_run":
         await bot_service.resume_queued_run(db, payload=payload)
         return
+    if call.kind == bot_collaboration_service.EXECUTE_PROPOSAL_CALL_KIND:
+        await bot_collaboration_service.execute_proposal_call(db, call)
+        return
     if call.kind == "bind":
         instance = await BotRepository(db).get_instance(str(payload.get("instance_id") or ""))
         user = await db.scalar(select(User).where(User.uid == str(payload.get("uid") or ""), User.is_deleted == 0))
@@ -311,6 +314,9 @@ async def _fail_call(db, call: BotOutboxCall, *, failure: Exception | None = Non
             error_message=message,
         )
         return
+    if call.kind == bot_collaboration_service.EXECUTE_PROPOSAL_CALL_KIND:
+        await bot_collaboration_service.fail_execution_attempt(db, call=call, failure=failure)
+        return
     if call.kind not in {"bind", "revoke_binding"}:
         return
     instance = await BotRepository(db).get_instance(str((call.payload or {}).get("instance_id") or ""))
@@ -345,16 +351,34 @@ async def process_outbox_calls(*, limit: int = 20) -> dict[str, int]:
             summary["processed"] += 1
             try:
                 await _execute_call(db, call)
-                await db.delete(call)
+                await BotRepository(db).delete_call(str(call.id))
                 await db.commit()
                 summary["succeeded"] += 1
             except Exception as exc:
+                if call.kind == bot_collaboration_service.EXECUTE_PROPOSAL_CALL_KIND:
+                    # 协作执行可能已提交重试状态；取消此时可删除 call，重新取锁避免覆盖已删除行。
+                    call = await db.scalar(
+                        select(BotOutboxCall)
+                        .where(BotOutboxCall.id == call_id)
+                        .with_for_update()
+                        .execution_options(populate_existing=True)
+                    )
+                    if call is None:
+                        continue
                 call.attempts = int(call.attempts) + 1
                 error_code = str(getattr(exc, "code", "") or type(exc).__name__)[:255]
                 call.last_error = error_code
                 call.updated_at = utc_now_naive()
                 # 只有临时容量不足可以无限等待；内部幂等冲突仍限制恢复次数。
-                if call.kind == "start_run" and error_code in bot_service.PERSISTENT_QUEUE_CODES:
+                if call.kind == "start_run" and (
+                    error_code in bot_service.PERSISTENT_QUEUE_CODES
+                    or error_code in bot_collaboration_service.TRANSIENT_COLLABORATION_CODES
+                ):
+                    limit_attempts = None
+                elif (
+                    call.kind == bot_collaboration_service.EXECUTE_PROPOSAL_CALL_KIND
+                    and error_code in bot_collaboration_service.TRANSIENT_COLLABORATION_CODES
+                ):
                     limit_attempts = None
                 elif call.kind in {"bind", "revoke_binding"}:
                     limit_attempts = BIND_MAX_ATTEMPTS
@@ -362,7 +386,7 @@ async def process_outbox_calls(*, limit: int = 20) -> dict[str, int]:
                     limit_attempts = OUTBOX_MAX_ATTEMPTS
                 if limit_attempts is not None and call.attempts >= limit_attempts:
                     await _fail_call(db, call, failure=exc)
-                    await db.delete(call)
+                    await BotRepository(db).delete_call(str(call.id))
                 else:
                     call.next_attempt_at = utc_now_naive() + timedelta(seconds=OUTBOX_RETRY_SECONDS)
                 await db.commit()

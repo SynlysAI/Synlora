@@ -207,6 +207,18 @@ async def prepare_run_execution(
     if bot_runtime:
         # Bot 运行元数据（实例、事项、种类）：装配与提示词按它分流，不进入 manifest。
         context.bot_runtime = bot_runtime
+        collaboration_meta = bot_runtime.get("collaboration") if isinstance(bot_runtime, dict) else None
+        if isinstance(collaboration_meta, dict) and collaboration_meta.get("required"):
+            from yuxi.services import bot_run_contract_service
+
+            collaboration_context = await bot_run_contract_service.load_contract_runtime_context(
+                db,
+                run_id=str(run.id),
+            )
+            if collaboration_context is None:
+                raise ValueError("协作运行缺少运行契约修订")
+            bot_run_contract_service.validate_contract_runtime_context(collaboration_context)
+            context.bot_collaboration = collaboration_context
     elif run.run_type not in {"subagent", "bot"}:
         from yuxi.services.plane_data_reference_service import resolve_plane_reference_access
 

@@ -428,3 +428,95 @@ async def test_compat_patch_keeps_empty_legacy_team_roster(monkeypatch):
     )
     assert result == {"instance_id": "instance-1"}
     assert captured["payload"] == {"team": {"department_ids": [], "user_uids": []}}
+
+
+@pytest.mark.asyncio
+async def test_collaboration_run_access_allows_requester_or_instance_owner(monkeypatch):
+    """运行契约与恢复只允许运行发起者或实例启用者读取。"""
+    router = _router()
+    item = SimpleNamespace(instance_id="instance-1")
+    run = SimpleNamespace(uid="runner")
+    user = SimpleNamespace(uid="viewer")
+
+    async def fake_get_item_for_run(*_args, **_kwargs):
+        return item, run
+
+    class Repo:
+        def __init__(self, _db):
+            pass
+
+        async def get_instance(self, instance_id):
+            assert instance_id == "instance-1"
+            return SimpleNamespace(owner_uid="owner")
+
+    monkeypatch.setattr(router.bot_service, "get_item_for_run", fake_get_item_for_run)
+    monkeypatch.setattr(router, "BotRepository", Repo)
+    with pytest.raises(BotError) as denied:
+        await router._require_collaboration_run_access(object(), user=user, run_id="run-1")
+    assert denied.value.code == "bot_run_not_found"
+
+    owner = SimpleNamespace(uid="owner")
+    assert await router._require_collaboration_run_access(object(), user=owner, run_id="run-1") == (item, run)
+    requester = SimpleNamespace(uid="runner")
+    assert await router._require_collaboration_run_access(object(), user=requester, run_id="run-1") == (item, run)
+
+
+@pytest.mark.asyncio
+async def test_proposal_accept_route_forwards_full_confirmation_binding(monkeypatch):
+    """接受接口把版本、摘要与强制规则完整交给服务层。"""
+    router = _router()
+    captured: dict[str, object] = {}
+
+    async def fake_accept(db, **kwargs):
+        captured.update({"db": db, **kwargs})
+        return {"proposal": {"status": "ACCEPTED"}}
+
+    monkeypatch.setattr(router, "_require_enabled", lambda: None)
+    monkeypatch.setattr(router.bot_collaboration_service, "accept_proposal", fake_accept)
+    db = object()
+    result = await router.accept_proposal(
+        proposal_id="proposal-1",
+        payload={
+            "request_id": "accept-route-1",
+            "proposal_version": 2,
+            "confirmation_digest": "a" * 64,
+            "confirmed_rules": ["plane.report.submit.confirmation.v1"],
+        },
+        user=SimpleNamespace(uid="user-1"),
+        db=db,
+    )
+    assert result == {"proposal": {"status": "ACCEPTED"}}
+    assert captured["db"] is db
+    assert captured["proposal_id"] == "proposal-1"
+    assert captured["request_id"] == "accept-route-1"
+    assert captured["proposal_version"] == 2
+    assert captured["confirmation_digest"] == "a" * 64
+    assert captured["confirmed_rules"] == ["plane.report.submit.confirmation.v1"]
+
+
+@pytest.mark.asyncio
+async def test_item_proposals_route_checks_item_access_before_listing(monkeypatch):
+    """事项提案列表先通过事项可见性，再读取提案投影。"""
+    router = _router()
+    calls: list[str] = []
+
+    async def denied_item(*_args, **_kwargs):
+        calls.append("item_access")
+        raise BotError("bot_item_not_found", "事项不存在或不可见")
+
+    async def fake_list(*_args, **_kwargs):
+        calls.append("list_proposals")
+        return []
+
+    monkeypatch.setattr(router, "_require_enabled", lambda: None)
+    monkeypatch.setattr(router.bot_service, "get_item_for_user", denied_item)
+    monkeypatch.setattr(router.bot_collaboration_service, "list_item_proposals", fake_list)
+    with pytest.raises(BotError) as failure:
+        await router.list_item_proposals(
+            item_id="item-1",
+            run_id=None,
+            user=SimpleNamespace(uid="user-1"),
+            db=object(),
+        )
+    assert failure.value.code == "bot_item_not_found"
+    assert calls == ["item_access"]

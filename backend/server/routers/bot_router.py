@@ -14,9 +14,11 @@ from yuxi.repositories.agent_repository import AgentRepository, is_published_tem
 from yuxi.repositories.bot_repository import BotRepository
 from yuxi.services import (
     bot_avatar_service,
+    bot_collaboration_service,
     bot_draft_service,
     bot_memory_service,
     bot_observability_service,
+    bot_run_contract_service,
     bot_service,
     bot_workspace_service,
 )
@@ -429,6 +431,129 @@ async def cancel_run(
     )
 
 
+async def _require_collaboration_run_access(db: AsyncSession, *, user: User, run_id: str):
+    """契约与恢复只对运行发起者或实例启用者开放。"""
+    item, run = await bot_service.get_item_for_run(db, user=user, run_id=run_id)
+    instance = await BotRepository(db).get_instance(str(item.instance_id))
+    if str(run.uid) != str(user.uid) and (instance is None or str(instance.owner_uid) != str(user.uid)):
+        raise BotError("bot_run_not_found", "运行不存在或不可见")
+    return item, run
+
+
+@bot_router.get("/items/{item_id}/proposals")
+async def list_item_proposals(
+    item_id: str,
+    run_id: str | None = None,
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """读取事项关联的提案引用、确认绑定与执行结果。"""
+    _require_enabled()
+    await bot_service.get_item_for_user(db, user=user, item_id=item_id)
+    proposals = await bot_collaboration_service.list_item_proposals(
+        db,
+        user=user,
+        item_id=item_id,
+        run_id=run_id,
+    )
+    return {"proposals": proposals}
+
+
+@bot_router.get("/runs/{run_id}/contract")
+async def get_run_contract(
+    run_id: str,
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """读取运行的最新追加式契约、修订历史与提案执行尝试。"""
+    _require_enabled()
+    await _require_collaboration_run_access(db, user=user, run_id=run_id)
+    contract = await bot_run_contract_service.get_run_contract(db, run_id=run_id)
+    return {
+        **contract,
+        "proposals": await bot_collaboration_service.list_run_proposals(
+            db,
+            run_id=run_id,
+            viewer_uid=str(user.uid),
+        ),
+    }
+
+
+@bot_router.post("/runs/{run_id}/recover")
+async def recover_run_collaboration(
+    run_id: str,
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """恢复到期的提案执行尝试，并返回最新的持久事实。"""
+    _require_enabled()
+    await _require_collaboration_run_access(db, user=user, run_id=run_id)
+    recovered = await bot_collaboration_service.recover_pending_executions(db, run_id=run_id)
+    await db.commit()
+    contract = await bot_run_contract_service.get_run_contract(db, run_id=run_id)
+    return {
+        **contract,
+        "recovered": recovered,
+        "proposals": await bot_collaboration_service.list_run_proposals(
+            db,
+            run_id=run_id,
+            viewer_uid=str(user.uid),
+        ),
+    }
+
+
+@bot_router.get("/proposals/{proposal_id}")
+async def get_proposal(
+    proposal_id: str,
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """读取一项提案的差异、确认与执行状态。"""
+    _require_enabled()
+    return await bot_collaboration_service.get_proposal_for_user(
+        db,
+        user=user,
+        proposal_id=proposal_id,
+    )
+
+
+@bot_router.post("/proposals/{proposal_id}/accept")
+async def accept_proposal(
+    proposal_id: str,
+    payload: dict = Body(...),
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """接受精确提案并登记唯一持久执行尝试；不再次调用模型。"""
+    _require_enabled()
+    return await bot_collaboration_service.accept_proposal(
+        db,
+        user=user,
+        proposal_id=proposal_id,
+        request_id=str(payload.get("request_id") or ""),
+        proposal_version=payload.get("proposal_version"),
+        confirmation_digest=payload.get("confirmation_digest"),
+        confirmed_rules=payload.get("confirmed_rules"),
+    )
+
+
+@bot_router.post("/proposals/{proposal_id}/reject")
+async def reject_proposal(
+    proposal_id: str,
+    payload: dict = Body(...),
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """拒绝对应的提案并取消尚未执行的尝试。"""
+    _require_enabled()
+    return await bot_collaboration_service.reject_proposal(
+        db,
+        user=user,
+        proposal_id=proposal_id,
+        request_id=str(payload.get("request_id") or ""),
+    )
+
+
 @bot_router.get("/plane-workspaces")
 async def list_plane_workspaces(
     user: User = Depends(get_required_user),
@@ -755,6 +880,25 @@ async def list_items(
     return {"items": items, "next_cursor": next_cursor}
 
 
+@bot_router.get("/{instance_id}/proposals")
+async def list_instance_proposals(
+    instance_id: str,
+    limit: int = Query(100, ge=1, le=100),
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """读取实例内当前用户可处理的提案引用与执行状态。"""
+    _require_enabled()
+    return {
+        "proposals": await bot_collaboration_service.list_instance_proposals(
+            db,
+            user=user,
+            instance_id=instance_id,
+            limit=limit,
+        )
+    }
+
+
 @bot_router.get("/{instance_id}/chat")
 async def list_chat(
     instance_id: str,
@@ -791,6 +935,7 @@ async def dispatch(
         request_id=str(payload.get("request_id") or ""),
         params=payload.get("params"),
         done_means=payload.get("done_means"),
+        collaboration=payload.get("collaboration"),
     )
     return bot_service.serialize_item(item, viewer_uid=str(user.uid))
 

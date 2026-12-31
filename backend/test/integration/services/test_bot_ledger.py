@@ -246,8 +246,8 @@ async def test_weekly_grant_is_rejected_for_unattended_run(env):
     assert excinfo.value.code == "bot_unattended_not_approved"
 
 
-async def test_policy_locked_instance_rejects_full_allow_from_create(env):
-    """正式提交必须审批，调用方不能用新建载荷绕过固定规则。"""
+async def test_weekly_instance_defaults_full_allow_and_preserves_explicit_choice(env):
+    """新的普通工具默认完全允许；强制规则独立安装，旧配置不被重写。"""
     weekly_slug = f"weekly-policy-{uuid.uuid4().hex[:8]}"
     weekly_declaration = {
         **DECLARATION,
@@ -290,33 +290,31 @@ async def test_policy_locked_instance_rejects_full_allow_from_create(env):
                 "visibility": "personal",
             },
         )
+        assert instance.approval_mode == "always_trust"
+
+        instance = await bot_service.update_instance(
+            db,
+            user=user,
+            instance=instance,
+            payload={
+                "request_id": f"weekly-update-{uuid.uuid4().hex[:12]}",
+                "revision": instance.revision,
+                "approval_mode": "default",
+            },
+        )
         assert instance.approval_mode == "default"
 
-        with pytest.raises(BotError) as update_failure:
-            await bot_service.update_instance(
-                db,
-                user=user,
-                instance=instance,
-                payload={
-                    "request_id": f"weekly-update-{uuid.uuid4().hex[:12]}",
-                    "revision": instance.revision,
-                    "approval_mode": "always_trust",
-                },
-            )
-        assert update_failure.value.code == "bot_invalid_request"
-
-        with pytest.raises(BotError) as failure:
-            await bot_service.create_instance(
-                db,
-                user=user,
-                payload={
-                    "request_id": f"weekly-create-{uuid.uuid4().hex[:12]}",
-                    "bot_slug": weekly_slug,
-                    "visibility": "personal",
-                    "approval_mode": "always_trust",
-                },
-            )
-    assert failure.value.code == "bot_invalid_request"
+        instance = await bot_service.update_instance(
+            db,
+            user=user,
+            instance=instance,
+            payload={
+                "request_id": f"weekly-update-{uuid.uuid4().hex[:12]}",
+                "revision": instance.revision,
+                "approval_mode": "always_trust",
+            },
+        )
+        assert instance.approval_mode == "always_trust"
 
 
 async def _link_plane_workspace(db, user: User, workspace_id: str) -> PlaneAccountLink:

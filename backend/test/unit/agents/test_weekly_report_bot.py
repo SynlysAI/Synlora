@@ -215,6 +215,7 @@ def test_weekly_token_never_enters_persisted_plane_runtime():
     )
     assert runtime["weekly_report"]["grant_id"] == "weekly-grant-1"
     assert "token" not in runtime["weekly_report"]
+    assert "url" not in runtime["weekly_report"]
     assert "pwr_do_not_persist" not in str(runtime)
 
 
@@ -320,7 +321,6 @@ def test_weekly_runtime_uses_allowlist_and_rejects_non_dict():
     }
     runtime = bot_run_service.bot_plane_runtime(instance=instance, grant=grant)
     assert runtime["weekly_report"] == {
-        "url": "https://plane.test/weekly-report-agent/mcp/",
         "grant_id": "grant-1",
         "allowed_actions": ["read_reports"],
         "allowed_tools": ["get_weekly_report_context"],

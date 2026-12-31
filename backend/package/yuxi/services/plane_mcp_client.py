@@ -424,7 +424,7 @@ async def build_plane_runtime_tools(
     if system_context is not None and not system_context.get("context_hash"):
         raise PlaneMcpError("科研系统 MCP 缺少上下文哈希")
     client = PlaneUnifiedMcpClient(
-        url=str(plane_mcp.get("url") or ""),
+        url=_resolved_plane_mcp_url(plane_mcp),
         token=token,
         timeout=CALL_TIMEOUT_SECONDS,
         **({"context_hash": system_context["context_hash"]} if system_context is not None else {}),
@@ -471,6 +471,8 @@ async def build_plane_weekly_report_tools(
     ):
         raise PlaneMcpError("周报 MCP 凭证格式无效")
     url = str(weekly_report.get("url") or "")
+    if not url:
+        url = str(expected_url or "")
     parsed = urlsplit(url)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         raise PlaneMcpError("周报 MCP 地址无效")
@@ -553,3 +555,16 @@ def _make_tool(
         response_format="content_and_artifact" if name == "plane_read_resource" else "content",
         metadata={"requires_approval": needs_approval},
     )
+
+
+def _resolved_plane_mcp_url(plane_mcp: dict[str, Any]) -> str:
+    """优先使用已验证地址；持久化运行只保留适配器可重建的引用。"""
+    url = str(plane_mcp.get("url") or "").strip()
+    if url:
+        return url
+    from yuxi.services.plane_auth_service import plane_config
+
+    base = (plane_config.plane_base_url or "").rstrip("/")
+    if not base:
+        raise PlaneMcpError("Plane MCP 地址未配置")
+    return f"{base}/api/mcp/"

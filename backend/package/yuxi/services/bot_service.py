@@ -132,6 +132,13 @@ UNATTENDED_CAPACITY_SKIP_REASONS = frozenset(
 RETRYABLE_AUTHORIZE_CODES = frozenset({"bot_grant_in_flight", "bot_request_conflict"})
 
 
+def _is_retryable_run_start_code(code: str) -> bool:
+    """判断运行准备失败是否应保留事项并进入持久退避队列。"""
+    from yuxi.services import bot_collaboration_service
+
+    return code in RETRYABLE_AUTHORIZE_CODES or code in bot_collaboration_service.TRANSIENT_COLLABORATION_CODES
+
+
 def _bot_run_service():
     """延迟导入运行服务，避免模块级循环。"""
     from yuxi.services import bot_run_service
@@ -230,12 +237,6 @@ async def resolve_bot(
     return agent, published, state
 
 
-def approval_mode_is_locked(published: dict[str, Any] | None) -> bool:
-    """判断目录声明是否有不可放宽的审批规则。"""
-    roles = (published or {}).get("capabilities", {}).get("roles", [])
-    return isinstance(roles, list) and "research.weekly_report" in roles
-
-
 def _initial_display(
     payload: dict[str, Any],
     *,
@@ -288,18 +289,14 @@ def _merge_notification_overrides(existing: Any, patch: dict[str, Any]) -> dict[
 
 
 def effective_approval_mode(instance: BotInstance) -> str:
-    """返回实例实际生效的审批模式；固定规则优先于实例覆盖。"""
+    """返回实例实际生效的普通工具确认方式；强制规则由执行层独立安装。"""
     snapshot = instance.manifest_snapshot or {}
-    if approval_mode_is_locked(snapshot):
-        return "default"
     configured = str(instance.approval_mode or snapshot.get("approval") or "")
     return configured if configured in ("default", "always_trust") else "default"
 
 
 def _approval_mode_source(instance: BotInstance) -> str:
-    """说明有效审批模式来自实例、固定定义还是历史保守默认。"""
-    if approval_mode_is_locked(instance.manifest_snapshot or {}):
-        return "definition_lock"
+    """说明普通工具确认方式来自实例配置还是历史保守默认。"""
     if instance.approval_mode:
         return "instance"
     if (instance.manifest_snapshot or {}).get("approval"):
@@ -349,12 +346,9 @@ def serialize_instance(
         payload["archived_at"] = format_utc_datetime(archived_at)
     if instance.approval_mode:
         payload["approval_mode"] = instance.approval_mode
-    locked = approval_mode_is_locked(snapshot)
     payload["effective_approval_mode"] = effective_approval_mode(instance)
     payload["approval_mode_source"] = _approval_mode_source(instance)
-    payload["approval_mode_locked"] = locked
-    if locked:
-        payload["approval_mode_lock_reason"] = "weekly_report_write_requires_approval"
+    payload["approval_mode_locked"] = False
     if can_manage is not None:
         payload["can_manage"] = bool(can_manage)
     if can_share is not None:
@@ -1681,11 +1675,7 @@ async def create_instance(
     approval_mode = payload.get("approval_mode")
     if approval_mode is not None and str(approval_mode) not in ("default", "always_trust"):
         raise BotError("bot_invalid_request", "approval_mode 只能是 default 或 always_trust")
-    if approval_mode_is_locked(published):
-        if "approval_mode" in payload and approval_mode not in (None, "default"):
-            raise BotError("bot_invalid_request", "正式提交必须审批，不能设为完全允许")
-        approval_mode = "default"
-    elif approval_mode is None:
+    if approval_mode is None:
         approval_mode = "always_trust"
     concurrency_limit = int(payload.get("concurrency_limit") or DEFAULT_CONCURRENCY_LIMIT)
     daily_limit = int(
@@ -2314,10 +2304,6 @@ async def update_instance(
         value = payload.get("approval_mode")
         if value is not None and str(value) not in ("default", "always_trust"):
             raise BotError("bot_invalid_request", "approval_mode 只能是 default 或 always_trust")
-        if approval_mode_is_locked(instance.manifest_snapshot) and value not in (None, "default"):
-            raise BotError("bot_invalid_request", "正式提交必须审批，不能设为完全允许")
-        if approval_mode_is_locked(instance.manifest_snapshot):
-            value = "default"
         instance.approval_mode = value
     if "display" in payload:
         display = payload.get("display")
@@ -2989,6 +2975,7 @@ async def create_item(
     params: dict[str, Any] | None = None,
     target: dict[str, Any] | None = None,
     done_means: str | None = None,
+    collaboration: dict[str, Any] | None = None,
 ) -> BotItem:
     """新建一条事项并写 ``item.created``；``done_means`` 记录完成标准。"""
     if source not in ITEM_SOURCES:
@@ -3030,6 +3017,7 @@ async def create_item(
             "evidence_refs": list(item.evidence_refs or []),
             "params": dict(params or {}),
             **({"target": dict(target)} if target else {}),
+            **({"collaboration_digest": _intent_hash(collaboration)} if collaboration is not None else {}),
         },
     )
     return item
@@ -3527,6 +3515,7 @@ async def _queue_run_start(
     envelope: dict[str, Any] | None,
     intent: str | None,
     automation_id: str | None = None,
+    collaboration: dict[str, Any] | None = None,
 ) -> None:
     """保留排队事项并登记可恢复的运行启动；Payload 不保存 Provider 凭据。"""
     payload = {
@@ -3540,6 +3529,7 @@ async def _queue_run_start(
         "envelope": envelope,
         "intent": intent,
         "automation_id": automation_id,
+        "collaboration": collaboration,
     }
     await BotRepository(db).enqueue_call(
         call_id=f"runstart:{item.id}",
@@ -3575,6 +3565,7 @@ async def _start_run_for_item(
     intent: str | None = None,
     queue_on_conflict: bool = True,
     automation_id: str | None = None,
+    collaboration: dict[str, Any] | None = None,
 ) -> bool:
     """取授权（需要 Plane 数据时）并起跑；授权失败即不运行。
 
@@ -3588,17 +3579,65 @@ async def _start_run_for_item(
     )
     run_service = _bot_run_service()
     grant: dict[str, Any] | None = None
+    run_user: User | None = None
+    queued_envelope = envelope
+    prepared_contract = None
+    run_id = None
     if instance.plane_workspace_id and kind != "memory_upkeep":
         # 记忆整理无工具、不读 Plane 数据，因此不取 grant。
-        user = await db.scalar(select(User).where(User.uid == str(run_uid), User.is_deleted == 0))
-        if user is None:
+        run_user = await db.scalar(select(User).where(User.uid == str(run_uid), User.is_deleted == 0))
+        if run_user is None:
             await _close(db, item=item, reason="failed", summary="运行身份不存在或已停用")
             await db.commit()
             raise BotError("bot_instance_invalid", "运行身份不存在或已停用")
+    if collaboration is not None:
+        try:
+            if not instance.plane_workspace_id or run_user is None:
+                raise BotError("bot_plane_binding_required", "协作运行需要 Plane 工作区与有效执行者")
+            from yuxi.services import bot_run_contract_service
+
+            run_id = str(uuid.uuid4())
+            prepared_contract = await bot_run_contract_service.prepare_collaboration_contract(
+                db,
+                instance=instance,
+                user=run_user,
+                run_id=run_id,
+                intent=intent or item.intent or item.title,
+                collaboration=collaboration,
+            )
+        except Exception as exc:
+            if isinstance(exc, BotError) and _is_retryable_run_start_code(exc.code):
+                if not queue_on_conflict:
+                    raise
+                await _queue_run_start(
+                    db,
+                    instance=instance,
+                    item=item,
+                    run_uid=run_uid,
+                    kind=kind,
+                    request_id=request_id,
+                    parent_run_id=parent_run_id,
+                    target=target,
+                    envelope=queued_envelope,
+                    intent=intent,
+                    automation_id=automation_id,
+                    collaboration=collaboration,
+                )
+                await db.commit()
+                return False
+            code, message, status_code = _run_start_failure(exc)
+            item.start_error_code = code
+            await _close(db, item=item, reason="failed", summary=f"运行创建失败：{message}"[:SUMMARY_LIMIT])
+            await db.commit()
+            if not isinstance(exc, (BotError, HTTPException)):
+                logger.exception("bot run start failed: item=%s instance=%s", item.id, instance.id)
+            details = exc.details if isinstance(exc, BotError) else None
+            raise BotStartFailed(code, message, item=item, details=details, status_code=status_code) from exc
+    if instance.plane_workspace_id and kind != "memory_upkeep":
         try:
             grant = await plane_bot_client.authorize_run(
                 db,
-                user=user,
+                user=run_user,
                 workspace_id=str(instance.plane_workspace_id),
                 instance_id=str(instance.id),
                 bot_slug=instance.bot_slug,
@@ -3628,6 +3667,7 @@ async def _start_run_for_item(
                     envelope=envelope,
                     intent=intent,
                     automation_id=automation_id,
+                    collaboration=collaboration,
                 )
                 await db.commit()
                 return False
@@ -3640,21 +3680,67 @@ async def _start_run_for_item(
             prompt = render_run_prompt(envelope, intent=intent)
             _require_topic_patrol_context(instance, envelope)
         approval_mode = effective_approval_mode(instance)
-        run, created = await run_service.start_bot_run(
-            db,
-            instance=instance,
-            item=item,
-            agent=agent,
-            run_uid=run_uid,
-            kind=kind,
-            prompt=prompt,
-            request_id=f"botrun:{item.id}",
-            grant=grant,
-            parent_run_id=parent_run_id,
-            approval_mode=approval_mode,
-        )
+        if prepared_contract is not None:
+            async with db.begin_nested():
+                await bot_run_contract_service.persist_prepared_contract(
+                    db,
+                    prepared=prepared_contract,
+                    instance=instance,
+                    item_id=str(item.id),
+                )
+                run, created = await run_service.start_bot_run(
+                    db,
+                    instance=instance,
+                    item=item,
+                    agent=agent,
+                    run_uid=run_uid,
+                    kind=kind,
+                    prompt=prompt,
+                    request_id=f"botrun:{item.id}",
+                    grant=grant,
+                    parent_run_id=parent_run_id,
+                    approval_mode=approval_mode,
+                    run_id=run_id,
+                )
+                _mark_run_collaboration_required(run, prepared_contract)
+                await db.flush()
+        else:
+            run, created = await run_service.start_bot_run(
+                db,
+                instance=instance,
+                item=item,
+                agent=agent,
+                run_uid=run_uid,
+                kind=kind,
+                prompt=prompt,
+                request_id=f"botrun:{item.id}",
+                grant=grant,
+                parent_run_id=parent_run_id,
+                approval_mode=approval_mode,
+            )
     except Exception as exc:
         # 模型、配置或会话创建失败：事项按 failed 收敛并随结果返回，不能只抛错留下悬挂事项。
+        if isinstance(exc, BotError) and collaboration is not None and _is_retryable_run_start_code(exc.code):
+            await _enqueue_grant_settle(db, instance=instance, item=item, grant=grant, run_uid=run_uid)
+            if not queue_on_conflict:
+                await db.commit()
+                raise
+            await _queue_run_start(
+                db,
+                instance=instance,
+                item=item,
+                run_uid=run_uid,
+                kind=kind,
+                request_id=request_id,
+                parent_run_id=parent_run_id,
+                target=target,
+                envelope=queued_envelope,
+                intent=intent,
+                automation_id=automation_id,
+                collaboration=collaboration,
+            )
+            await db.commit()
+            return False
         code, message, status_code = _run_start_failure(exc)
         item.start_error_code = code
         await _close(db, item=item, reason="failed", summary=f"运行创建失败：{message}"[:SUMMARY_LIMIT])
@@ -3671,6 +3757,19 @@ async def _start_run_for_item(
 
         await enqueue_agent_run(str(run.id))
     return True
+
+
+def _mark_run_collaboration_required(run: Any, prepared: Any) -> None:
+    """在运行快照中只记录协作契约引用，不复制能力描述或凭据。"""
+    metadata = dict(getattr(run, "origin_metadata", None) or {})
+    bot = dict(metadata.get("bot") or {})
+    bot["collaboration"] = {
+        "required": True,
+        "workspace_id": str(prepared.workspace_id),
+        "contract_revision": int(prepared.contract.revision),
+    }
+    metadata["bot"] = bot
+    run.origin_metadata = metadata
 
 
 async def resume_queued_run(db: AsyncSession, *, payload: dict[str, Any]) -> bool:
@@ -3774,11 +3873,12 @@ async def resume_queued_run(db: AsyncSession, *, payload: dict[str, Any]) -> boo
             intent=str(payload.get("intent") or "") or None,
             queue_on_conflict=False,
             automation_id=automation_id or None,
+            collaboration=(payload.get("collaboration") if isinstance(payload.get("collaboration"), dict) else None),
         )
     except BotStartFailed:
         return False
     except BotError as exc:
-        if exc.code in RETRYABLE_AUTHORIZE_CODES:
+        if _is_retryable_run_start_code(exc.code):
             raise
         await fail_queued_run(
             db,
@@ -3871,6 +3971,7 @@ async def _dispatch_replay_item(
     intent: str,
     explicit_params: dict[str, Any] | None,
     done_means: str | None,
+    collaboration: dict[str, Any] | None = None,
 ) -> BotItem | None:
     """查找并校验同一派发请求，防止跨用户或跨载荷返回旧事项。
 
@@ -3890,6 +3991,7 @@ async def _dispatch_replay_item(
         or (existing.intent or "") != intent
         or any(stored_params.get(key) != value for key, value in explicit.items())
         or (existing.done_means or "") != (done_means or "")
+        or created.get("collaboration_digest") != (_intent_hash(collaboration) if collaboration is not None else None)
     ):
         raise BotError("bot_request_conflict", "request_id 已被不同载荷复用")
     return existing
@@ -3905,12 +4007,17 @@ async def dispatch(
     params: dict[str, Any] | None = None,
     parent_run_id: str | None = None,
     done_means: str | None = None,
+    collaboration: dict[str, Any] | None = None,
 ) -> BotItem:
     """直接派发一件事：校验可见性、建事项、取授权并起跑。"""
     require_enabled()
     request_id = _require_request_id(request_id)
     intent_text = _require_text(intent, "intent", INTENT_LIMIT)
     done_means_text = _require_text(done_means, "done_means", DONE_MEANS_LIMIT, required=False) or None
+    if collaboration is not None:
+        from yuxi.services.bot_run_contract_service import normalize_collaboration_request
+
+        collaboration = normalize_collaboration_request(collaboration)
     explicit_params = params
     params = await _dispatch_params(db, instance=instance, params=params)
     await require_askable(db, user=user, instance=instance)
@@ -3922,6 +4029,7 @@ async def dispatch(
         intent=intent_text,
         explicit_params=explicit_params,
         done_means=done_means_text,
+        collaboration=collaboration,
     )
     if existing is not None:
         return existing
@@ -3934,6 +4042,7 @@ async def dispatch(
         intent=intent_text,
         explicit_params=explicit_params,
         done_means=done_means_text,
+        collaboration=collaboration,
     )
     if existing is not None:
         return existing
@@ -3956,6 +4065,7 @@ async def dispatch(
         request_id=request_id,
         params=params,
         done_means=done_means_text,
+        collaboration=collaboration,
     )
     context = {"source": "dispatch", "intent": intent_text}
     if chat_history:
@@ -3979,6 +4089,7 @@ async def dispatch(
             parent_run_id=parent_run_id,
             envelope=envelope,
             intent=intent_text,
+            collaboration=collaboration,
         )
     except BotStartFailed as exc:
         return exc.item
@@ -4187,6 +4298,9 @@ async def close_item_action(
         raise BotError("bot_item_already_closed", "事项已关闭，请刷新后查看")
     if reason == "dismissed" and item.status != "SUGGESTED":
         raise BotError("bot_invalid_request", "只有建议事项可以忽略")
+    from yuxi.services import bot_collaboration_service
+
+    await bot_collaboration_service.cancel_pending_proposals(db, item_id=str(item.id))
     run_service = _bot_run_service()
     if item.run_id and item.status in ("PLANNED", "IN_PROGRESS", "NEEDS_YOU"):
         run_uid = await _run_uid_for_item(db, item=item)
@@ -5065,6 +5179,9 @@ async def recent_dedup_exists(db: AsyncSession, *, instance_id: str, dedup_key: 
 
 async def expire_decision(db: AsyncSession, *, item: BotItem) -> None:
     """决策过期：运行仍在等待时先取消运行，再关闭事项，不留悬挂中断。"""
+    from yuxi.services import bot_collaboration_service
+
+    await bot_collaboration_service.cancel_pending_proposals(db, item_id=str(item.id))
     run_service = _bot_run_service()
     if item.run_id and item.status == "NEEDS_YOU":
         run_uid = await _run_uid_for_item(db, item=item)

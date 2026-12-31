@@ -612,6 +612,7 @@ async def dispatch(
         request_id=str(payload.get("request_id") or ""),
         params=payload.get("params"),
         done_means=payload.get("done_means"),
+        collaboration=payload.get("collaboration"),
     )
     return bot_service.serialize_item(item, viewer_uid=str(user.uid))
 

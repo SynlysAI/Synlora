@@ -94,7 +94,12 @@ def get_tool_instances_by_category(category: str) -> list[Any]:
     return tools
 
 
-async def resolve_configured_runtime_tools(context, *, unattended: bool = False) -> list[Any]:
+async def resolve_configured_runtime_tools(
+    context,
+    *,
+    unattended: bool = False,
+    include_plane_mcp: bool = True,
+) -> list[Any]:
     """按智能体配置装配运行时工具。
 
     Args:
@@ -187,7 +192,7 @@ async def resolve_configured_runtime_tools(context, *, unattended: bool = False)
 
     # Plane 统一 MCP（会话级短期凭证，只读工具面）；失败降级为空集不阻断装配
     plane_runtime = getattr(context, "plane_runtime", None)
-    if plane_runtime and plane_runtime.get("plane_mcp"):
+    if include_plane_mcp and plane_runtime and plane_runtime.get("plane_mcp"):
         from yuxi.services.plane_mcp_client import build_plane_runtime_tools
 
         for tool in await build_plane_runtime_tools(context.thread_id, plane_runtime["plane_mcp"]):

@@ -623,9 +623,10 @@ async def persist_agent_run_record(
     channel: str = "web",
     external_id: str | None = None,
     origin_metadata: dict[str, Any] | None = None,
+    run_id: str | None = None,
 ) -> tuple[Any, bool]:
     """登记一条 AgentRun 并绑定已创建的输入消息，返回是否为本次新建。"""
-    run_id = str(uuid.uuid4())
+    run_id = str(run_id or uuid.uuid4())
     try:
         async with db.begin_nested():
             run = await AgentRunRepository(db).create_run(

@@ -103,14 +103,18 @@ def bot_plane_runtime(*, instance: BotInstance, grant: dict[str, Any] | None) ->
         runtime["research_context"] = research_context
     plane_mcp = grant.get("plane_mcp")
     if isinstance(plane_mcp, dict):
-        runtime["plane_mcp"] = plane_mcp
+        runtime["plane_mcp"] = {
+            key: plane_mcp.get(key)
+            for key in ("connection_id", "allowed_tools")
+            if key in plane_mcp
+        }
     weekly_report = grant.get("weekly_report")
     if weekly_report is not None:
         if not isinstance(weekly_report, dict):
             raise BotError("plane_mcp_error", "周报授权格式无效")
         runtime["weekly_report"] = {
             key: weekly_report.get(key)
-            for key in ("url", "grant_id", "allowed_actions", "allowed_tools", "expires_at")
+            for key in ("grant_id", "allowed_actions", "allowed_tools", "expires_at")
             if key in weekly_report
         }
     return runtime
@@ -138,6 +142,7 @@ async def start_bot_run(
     grant: dict[str, Any] | None = None,
     parent_run_id: str | None = None,
     approval_mode: str | None = None,
+    run_id: str | None = None,
 ) -> tuple[AgentRun, bool]:
     """为一条事项创建独立会话与 ``run_type=bot`` 运行（不提交、不入队）。
 
@@ -153,6 +158,7 @@ async def start_bot_run(
         grant: Plane 授权结果；纯 Synlora 实例为空。
         parent_run_id: 主会话派发时的父运行。
         approval_mode: 会话驱动的审批模式覆盖；无值守运行固定完全信任。
+        run_id: 可选的预分配运行 ID；协作运行在创建前准备契约时使用。
 
     Returns:
         ``(run, 是否本次新建)``；调用方提交后负责入队。
@@ -200,8 +206,6 @@ async def start_bot_run(
     backend = get_agent_backend(agent.backend_id)
     # 无值守运行固定完全信任（只读装配下没有可审批的写工具）。
     requested_mode = "always_trust" if kind in UNATTENDED_RUN_KINDS else approval_mode
-    if weekly_report is not None:
-        requested_mode = "default"
     model_spec, tool_approval_mode = await agent_run_service.resolve_agent_run_config(
         None,
         requested_mode,
@@ -256,6 +260,7 @@ async def start_bot_run(
         channel=BOT_RUN_CHANNEL,
         external_id=str(item.id),
         origin_metadata=origin_metadata,
+        run_id=run_id,
     )
     if created and grant:
         mcp_token = str(grant.get("mcp_token") or "")
@@ -310,6 +315,9 @@ async def cancel_bot_run(db: AsyncSession, *, item: BotItem, run_uid: str) -> bo
     """
     if not item.run_id:
         return False
+    from yuxi.services import bot_collaboration_service
+
+    await bot_collaboration_service.cancel_pending_proposals(db, run_id=str(item.run_id), item_id=str(item.id))
     repo = AgentRunRepository(db)
     run = await repo.lock_run_for_user(item.run_id, str(run_uid))
     if run is None:

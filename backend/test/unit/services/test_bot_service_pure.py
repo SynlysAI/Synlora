@@ -467,10 +467,19 @@ def test_serialize_instance_reports_effective_approval_policy():
             },
         )
     )
-    assert weekly["effective_approval_mode"] == "default"
-    assert weekly["approval_mode_source"] == "definition_lock"
-    assert weekly["approval_mode_locked"] is True
-    assert weekly["approval_mode_lock_reason"] == "weekly_report_write_requires_approval"
+    assert weekly["effective_approval_mode"] == "always_trust"
+    assert weekly["approval_mode_source"] == "instance"
+    assert weekly["approval_mode_locked"] is False
+    assert "approval_mode_lock_reason" not in weekly
+
+    legacy = bot_service.serialize_instance(
+        _instance(
+            approval_mode="default",
+            manifest_snapshot={"capabilities": {"roles": ["research.weekly_report"]}},
+        )
+    )
+    assert legacy["effective_approval_mode"] == "default"
+    assert legacy["approval_mode_source"] == "instance"
 
 
 def test_serialize_event_keeps_trusted_mirror_and_redacts_user_view():

@@ -1011,11 +1011,12 @@ async def process_agent_run(ctx, run_id: str):
             if await _is_cancel_requested(run_id):
                 raise asyncio.CancelledError(f"run {run_id} cancelled during preparation")
             logger.error(f"Failed to persist AgentRun manifest: run={run_id}", exc_info=True)
+            error_type = str(getattr(manifest_error, "code", "") or "manifest_persist_failed")
             await mark_run_terminal(
                 run_id,
                 "failed",
-                error_type="manifest_persist_failed",
-                error_message=f"运行清单固化失败，执行未开始：{manifest_error}",
+                error_type=error_type,
+                error_message=f"运行准备失败，执行未开始：{manifest_error}",
                 worker_id=worker_id,
             )
             return
