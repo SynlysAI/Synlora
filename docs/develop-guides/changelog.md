@@ -24,7 +24,7 @@
 - 周报 Bot 结果信封提取容忍 `report.markdown` 等字符串内的未转义换行，仍严格校验 `plane-agent-result.v1` 顶层字段与 `report.markdown` 结构，避免模型格式小瑕导致已成功的变更申请被判 `bot_result_invalid`。
 - 有提交历史的周报申请进入 Plane 审阅队列，草稿且无提交历史的变更由 Plane 自动生效；周报令牌不进入持久审批元数据、事项或日志。
 - 存量 `plane-weekly-report` 智能体的旧人设（0.33 及更早）通过 `superseded_system_prompts` 在下次启动时自动升级；存量 Bot 实例的 `manifest_snapshot` 仍固定在旧修订，需经 `POST /api/v1/bots/{instance_id}/definition/upgrade`（或 Plane 统一 MCP 的 `plane_set_bot_definition_revision`）升级后才能派发 `change_period` / `void`，新建实例直接使用新声明。
-- 需配套 Plane 17.3.0 使用；未部署 92 与 93，真实生产链路待发布授权后验证。决策见 [周报变更的专用 MCP 与 Bot 接入](./decisions/implemented/2026-12-31-weekly-report-change-bot.md)。
+- 需配套 Plane 17.3.0 使用；2026-12-31 已在 92 测试机部署验证（Plane 17.3.0 + Synlora 0.37.0.dev1，含存量周报 Bot 定义修订升级、change_period/void 真实派发与 HITL、审批/恢复、专用 MCP opt-in 与 Dock/审批中心 UI）；93 未部署。决策见 [周报变更的专用 MCP 与 Bot 接入](./decisions/implemented/2026-12-31-weekly-report-change-bot.md)。
 
 ## v0.36.0.dev1
 

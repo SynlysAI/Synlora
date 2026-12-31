@@ -58,4 +58,4 @@ Owner：backend/package/yuxi/agents/presets/plane_automation/weekly_report.py
 - Synlora Web 全量 `test:unit`：`648 passed`；周报动作表单在 `bot-workspace` 夹具的真实 Chromium 页面中
   完成切换、填写与发送，派发载荷为固定的 `change_period`、大小写规范后的来源/目标周期、原因代码和说明；
   390px 深色视口无横向溢出，发送成功只调用一次派发并清空周期输入。
-- 未部署，未修改 93 生产数据；真实浏览器与真实生产链路待发布授权后验证。
+- 2026-12-31 已在 92 测试机部署验证（Plane 17.3.0 + Synlora 0.37.0.dev1）：草稿自动生效、互换、撤回重提、独立审阅、作废/恢复、专用 MCP opt-in、Bot change_period/void 与 HITL、Dock 表单和审批中心 UI 均通过真实浏览器/接口验收；存量周报 Bot 实例已升级到定义修订 b25bb0fe；测试中暴露并修复了 preview/request 字段提示不足、结果信封未转义换行与审批中心 i18n 占位符问题。未部署 93，未修改 93 生产数据。
