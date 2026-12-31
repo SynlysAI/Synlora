@@ -51,6 +51,17 @@ def test_weekly_report_prompt_omits_generic_filesystem_and_bot_dispatch_rules():
     assert "# Bot Run Rules" not in prompt
 
 
+def test_weekly_report_registers_legacy_prompt_for_existing_agents():
+    preset = get_agent_preset("plane-weekly-report")
+    assert preset is not None
+    assert len(preset.superseded_system_prompts) == 1
+    legacy = preset.superseded_system_prompts[0]
+    assert "change_period" not in legacy
+    assert "preview_weekly_report_change" not in legacy
+    assert "change_period" in preset.context["system_prompt"]
+    assert preset.context["system_prompt"] != legacy
+
+
 def test_weekly_report_support_tool_exists_in_real_buildin_registry():
     names = {str(tool.name) for tool in chatbot_graph.get_tool_instances_by_category("buildin")}
     assert set(chatbot_graph.WEEKLY_REPORT_SUPPORT_TOOL_NAMES) <= names

@@ -2,7 +2,7 @@
 
 状态：implemented
 类型：feature
-Owner：`backend/package/yuxi/agents/presets/plane_automation/weekly_report.py`
+Owner：backend/package/yuxi/agents/presets/plane_automation/weekly_report.py
 
 ## 问题
 
@@ -28,6 +28,8 @@ Owner：`backend/package/yuxi/agents/presets/plane_automation/weekly_report.py`
   `tool_approval` 对申请与撤回强制执行人工确认，`bot_run_service` 将审批期限绑定到周报 grant，
   并把精确变更摘要投影到 Dock 审批卡。Dock 的主对话只为周报 Bot 显示动作、来源/目标周期与说明字段，
   默认仍是保存草稿，周期纠正和作废必须先通过该表单明确传入参数。
+- 存量 `plane-weekly-report` 智能体的旧人设通过 `superseded_system_prompts` 在下次启动时自动升级；
+  存量 Bot 实例的 `manifest_snapshot` 仍固定在旧修订，需要升级定义修订后才会包含 `change_period` / `void` 参数，新建实例直接使用新声明。
 - 周报正式作废只软删除并保留快照、审阅、回执和业务引用；MCP 与 Bot 不提供硬删除或恢复入口。
 
 ## 替代方案
