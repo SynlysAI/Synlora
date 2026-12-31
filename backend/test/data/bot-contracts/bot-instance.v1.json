@@ -186,15 +186,33 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
-            "mode": { "enum": ["owner", "ask_scope", "roles"] },
+            "mode": { "enum": ["owner", "ask_scope", "roles", "users"] },
             "roles": {
               "type": "array",
               "items": { "$ref": "#/$defs/identifier" },
               "uniqueItems": true,
               "maxItems": 20
             },
+            "user_ids": {
+              "type": "array",
+              "items": { "type": "string", "format": "uuid" },
+              "uniqueItems": true,
+              "maxItems": 100
+            },
             "include_owner": { "type": "boolean" }
-          }
+          },
+          "allOf": [
+            {
+              "if": { "properties": { "mode": { "const": "users" } }, "required": ["mode"] },
+              "then": {
+                "properties": { "user_ids": { "minItems": 1 } },
+                "required": ["user_ids"]
+              },
+              "else": {
+                "properties": { "user_ids": { "maxItems": 0 } }
+              }
+            }
+          ]
         },
         "escalation": {
           "type": "object",
