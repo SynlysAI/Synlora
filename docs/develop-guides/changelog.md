@@ -4,6 +4,16 @@
 
 同一版本的多次更新按功能归并。后续修复某项功能引入的问题时，直接更新原条目，避免同一问题在多个位置重复出现。当前版本的条目优先说明用户影响、操作变化和验证边界；实现细节只保留对升级、排障或贡献有帮助的部分。
 
+## v0.38.0.dev1
+
+### 通用协作 Agent Bot：共享契约、只读发现与排队恢复
+
+- 新增 `bot-collaboration.v1` 共享运行契约、规范 Schema、21 项正负向量与 2 项规范摘要向量；Synlora 以 Pydantic 模型与同内容快照校验同一输入，拒绝未知字段、Provider 凭据、无时区期限与错误摘要，并冻结 UTF-8/UTC `Z` 的跨服务摘要规则。
+- 四处看看结果收敛为只读发现：历史 `SUGGESTED` 通过幂等迁移转为发现并追加 `item.closed` 事件，旧“接受建议”入口不再启动模型；授权容量不足在持久外呼队列中排队并由 worker 恢复，恢复前重新校验实例开关、并发、无值守批准与每日额度，容量仍满继续等待，开关/权限/额度失效则收敛关闭。
+- 结果信封不再原样进入回答正文或事项列表；未经文件服务确认的 `outputs/...` 路径在对话、事项列表与运行页统一标记为未确认；摘要、报告和结论文本里的路径合并检查，对象型结果不再显示为 `[object Object]`。
+- 取消排队事项与 worker 采用相同的 call → item 锁序，避免并发取消与恢复互相等待；对话、事项列表与运行页复用同一安全展示规则。
+- 需配套 Plane 17.4.0 使用（Bot 协作领域事实、项目文件真实写入、通知角色与科研任务命令）。详细边界与已验证范围见 [通用协作 Agent Bot 工程实施计划](./bot-collaboration-agent-delivery.md)；未部署 92 与 93。
+
 ## v0.37.0.dev1
 
 ### 周报 Bot 支持周期纠正与作废申请
@@ -11,6 +21,7 @@
 - `plane-weekly-report` Bot 新增人工派发的 `change_period`、`void` 动作：Agent Dock 主对话只为周报 Bot 显示周报动作与来源/目标周期、说明字段，默认仍为保存草稿；Plane 在签发一小时周报 grant 前解析唯一来源报告并校验目标周期、占用、未来周期与 revision，把报告、来源/目标、期望 revision 与固定 `client_request_id` 绑定到本次运行。
 - 周报 Bot 运行期只装配预览、申请、读取三个变更工具，申请与撤回进入 HITL 强制确认；Dock 审批卡展示可读的周期变化与原因，周报类审批期限与一小时 grant 对齐。模型不能批准申请，运行也不能撤回或改换报告、目标与申请键；无值守和自动化运行仍被拒绝。
 - `preview_weekly_report_change` / `request_weekly_report_change` 的 prompt 与工具描述明确 items 字段为 `source_period_key`（或 `report_id`）、`target_period_key`（仅周期映射）与 `expected_revision`（仅 request），避免模型猜测 `period_key` 或 `from_period_key`。
+- 周报 Bot 结果信封提取容忍 `report.markdown` 等字符串内的未转义换行，仍严格校验 `plane-agent-result.v1` 顶层字段与 `report.markdown` 结构，避免模型格式小瑕导致已成功的变更申请被判 `bot_result_invalid`。
 - 有提交历史的周报申请进入 Plane 审阅队列，草稿且无提交历史的变更由 Plane 自动生效；周报令牌不进入持久审批元数据、事项或日志。
 - 存量 `plane-weekly-report` 智能体的旧人设（0.33 及更早）通过 `superseded_system_prompts` 在下次启动时自动升级；存量 Bot 实例的 `manifest_snapshot` 仍固定在旧修订，需经 `POST /api/v1/bots/{instance_id}/definition/upgrade`（或 Plane 统一 MCP 的 `plane_set_bot_definition_revision`）升级后才能派发 `change_period` / `void`，新建实例直接使用新声明。
 - 需配套 Plane 17.3.0 使用；未部署 92 与 93，真实生产链路待发布授权后验证。决策见 [周报变更的专用 MCP 与 Bot 接入](./decisions/implemented/2026-12-31-weekly-report-change-bot.md)。

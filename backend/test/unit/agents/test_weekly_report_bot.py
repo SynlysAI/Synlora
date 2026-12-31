@@ -379,3 +379,13 @@ def test_weekly_report_envelope_validation():
     assert bot_run_service.valid_weekly_report_envelope(valid, item=item) is True
     assert bot_run_service.valid_weekly_report_envelope({**valid, "report": {}}, item=item) is False
     assert bot_run_service.valid_weekly_report_envelope({**valid, "run_id": "bot:other"}, item=item) is False
+
+
+def test_extract_result_envelope_tolerates_unescaped_newlines_in_markdown():
+    text = (
+        '{"schema":"plane-agent-result.v1","task":"research.weekly_report",'
+        '"run_id":"bot:item-1","summary":"周报已保存","report":{"markdown":"## 本周完成\n\nline"}}'
+    )
+    envelope = bot_run_service.extract_result_envelope(text)
+    assert envelope is not None
+    assert envelope["report"]["markdown"] == "## 本周完成\n\nline"

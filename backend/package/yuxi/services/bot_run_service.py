@@ -460,7 +460,7 @@ def _weekly_change_approval_summary(args: dict[str, Any]) -> str:
 
 
 def extract_result_envelope(text: str) -> dict[str, Any] | None:
-    """从最终回复中取出 ``plane-agent-result.v1`` 信封；不是信封时返回 None。"""
+    """从最终回复中取出 ``plane-agent-result.v1`` 信封；容忍字符串内的未转义控制字符。"""
     if not text:
         return None
     candidate = text.strip()
@@ -468,10 +468,14 @@ def extract_result_envelope(text: str) -> dict[str, Any] | None:
     end = candidate.rfind("}")
     if start < 0 or end <= start:
         return None
+    raw = candidate[start : end + 1]
     try:
-        payload = json.loads(candidate[start : end + 1])
+        payload = json.loads(raw)
     except (TypeError, ValueError):
-        return None
+        try:
+            payload = json.loads(raw, strict=False)
+        except (TypeError, ValueError):
+            return None
     if not isinstance(payload, dict) or payload.get("schema") != RESULT_ENVELOPE_SCHEMA:
         return None
     return payload
