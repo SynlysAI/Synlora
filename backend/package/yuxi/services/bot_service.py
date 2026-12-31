@@ -122,8 +122,14 @@ CHAT_HISTORY_ITEMS = 6
 CHAT_HISTORY_TEXT_LIMIT = 1200
 TOPIC_PATROL_ROLE = "research.topic_patrol"
 PLANE_AUTOMATION_KINDS = frozenset({"SCHEDULE", "EVENT", "LOOK_AROUND"})
-# 授权失败里属于瞬时冲突、可原样重试的错误码；其余授权失败按 failed 收敛。
-RETRYABLE_AUTHORIZE_CODES = frozenset({"bot_grant_in_flight"})
+# 两类冲突首次出现时都保留事项并自动恢复；授权容量不足可持续排队，
+# 内部请求冲突只做有限次恢复，避免失效的幂等请求永久占用队列。
+PERSISTENT_QUEUE_AUTHORIZE_CODES = frozenset({"bot_grant_in_flight"})
+PERSISTENT_QUEUE_CODES = PERSISTENT_QUEUE_AUTHORIZE_CODES | {"bot_run_busy"}
+UNATTENDED_CAPACITY_SKIP_REASONS = frozenset(
+    {"concurrency_limit", "user_concurrency_limit", "instance_busy", "unattended_running"}
+)
+RETRYABLE_AUTHORIZE_CODES = frozenset({"bot_grant_in_flight", "bot_request_conflict"})
 
 
 def _bot_run_service():
@@ -714,9 +720,7 @@ def in_synlora_scope(instance: BotInstance, user: User) -> bool:
     # 快照里与该 Plane 工作区关联的账号。
     if getattr(instance, "scope_pending", False):
         return is_owner(instance, user)
-    if list(getattr(instance, "team_org_unit_ids", None) or []) or getattr(
-        instance, "team_all_workspace", False
-    ):
+    if list(getattr(instance, "team_org_unit_ids", None) or []) or getattr(instance, "team_all_workspace", False):
         return str(user.uid) in {str(uid) for uid in (instance.team_member_uids or [])}
     return _team_matches(instance, user)
 
@@ -1068,9 +1072,7 @@ async def list_scope_approvals(
         raise BotError("bot_forbidden", "只有主 PI 或管理员可以执行该操作")
     approvals: list[dict[str, Any]] = []
     for candidate in authorized:
-        approvals.extend(
-            await bot_scope_service.list_pending_approvals(db, plane_workspace_id=candidate, limit=limit)
-        )
+        approvals.extend(await bot_scope_service.list_pending_approvals(db, plane_workspace_id=candidate, limit=limit))
     approvals.sort(key=lambda item: str(item.get("created_at") or ""))
     return approvals[: max(1, min(int(limit), 200))]
 
@@ -1122,9 +1124,7 @@ async def list_scope_options(db: AsyncSession, *, user: User, workspace_id: str 
     units = team_units(scopes.get("manageable_units"))
     manageable_ids = {item["org_unit_id"] for item in units}
     requestable_units = [
-        item
-        for item in team_units(scopes.get("memberships"))
-        if item["org_unit_id"] not in manageable_ids
+        item for item in team_units(scopes.get("memberships")) if item["org_unit_id"] not in manageable_ids
     ]
     return {
         "workspace_id": str(scopes.get("workspace_id") or target),
@@ -1621,9 +1621,7 @@ async def _ensure_pending_scope_approval(
         request_id: 本次创建的幂等键。
         commit: 是否由本函数提交事务；``False`` 时由调用方事务负责提交。
     """
-    existing = await bot_scope_service.find_pending_approval(
-        db, instance_id=str(instance.id), scope=scope
-    )
+    existing = await bot_scope_service.find_pending_approval(db, instance_id=str(instance.id), scope=scope)
     if existing is not None:
         return
     await bot_scope_service.supersede_pending_approvals(db, instance_id=str(instance.id))
@@ -1757,9 +1755,7 @@ async def create_instance(
         org_unit_ids=scope_request["org_unit_ids"],
         all_workspace=scope_request["all_workspace"],
     )
-    archived_scope = await repo.list_archived_instances_for_scope(
-        bot_slug=bot_slug, scope_key=effective_scope_key
-    )
+    archived_scope = await repo.list_archived_instances_for_scope(bot_slug=bot_slug, scope_key=effective_scope_key)
     if plane_workspace is None and archived_scope:
         archived = archived_scope[0]
         if archived.plane_workspace_id:
@@ -1995,14 +1991,10 @@ async def create_instance(
             bot_scope_service.mark_scope_pending(instance)
         else:
             bot_scope_service.apply_scope(instance, resolution=resolution)
-        await bot_scope_service.supersede_pending_approvals(
-            db, instance_id=str(instance.id), note="范围已变更"
-        )
+        await bot_scope_service.supersede_pending_approvals(db, instance_id=str(instance.id), note="范围已变更")
     else:
         bot_scope_service.reset_scope(instance)
-        await bot_scope_service.supersede_pending_approvals(
-            db, instance_id=str(instance.id), note="实例已不是团队范围"
-        )
+        await bot_scope_service.supersede_pending_approvals(db, instance_id=str(instance.id), note="实例已不是团队范围")
     if resolution is not None and resolution["pending"]:
         approval = await bot_scope_service.create_scope_approval(
             db,
@@ -2090,9 +2082,7 @@ async def bind_instance_now(db: AsyncSession, *, instance: BotInstance) -> bool:
     if not instance.plane_workspace_id:
         return True
     # 绑定在提交后才执行，期间实例可能已被归档：重读归档标记，避免把已移除实例重新绑到 Plane。
-    archived_at = await db.scalar(
-        select(BotInstance.archived_at).where(BotInstance.id == str(instance.id))
-    )
+    archived_at = await db.scalar(select(BotInstance.archived_at).where(BotInstance.id == str(instance.id)))
     if archived_at is not None:
         instance.archived_at = archived_at
         return True
@@ -2387,14 +2377,10 @@ async def update_instance(
             bot_scope_service.mark_scope_pending(instance)
         else:
             bot_scope_service.apply_scope(instance, resolution=resolution)
-        await bot_scope_service.supersede_pending_approvals(
-            db, instance_id=str(instance.id), note="范围已变更"
-        )
+        await bot_scope_service.supersede_pending_approvals(db, instance_id=str(instance.id), note="范围已变更")
     elif requested_visibility != "team":
         bot_scope_service.reset_scope(instance)
-        await bot_scope_service.supersede_pending_approvals(
-            db, instance_id=str(instance.id), note="实例已不是团队范围"
-        )
+        await bot_scope_service.supersede_pending_approvals(db, instance_id=str(instance.id), note="实例已不是团队范围")
     instance.plane_workspace_id = new_plane_ws or None
     instance.plane_workspace_key = new_plane_ws
     instance.plane_workspace_slug = str((plane_workspace or {}).get("workspace_slug") or "")
@@ -2456,9 +2442,7 @@ async def archive_instance(
         raise BotError("bot_forbidden", "工作区实例请在 Plane「工作区设置 › Bot」中下架")
     if not is_owner(instance, user):
         raise BotError("bot_forbidden", "只有启用者可以移除该 Bot")
-    return await _apply_archive(
-        db, instance=instance, payload=payload, action="archive", actor_uid=str(user.uid)
-    )
+    return await _apply_archive(db, instance=instance, payload=payload, action="archive", actor_uid=str(user.uid))
 
 
 async def _apply_archive(
@@ -2526,9 +2510,7 @@ async def _apply_archive(
     instance.last_intent_hash = intent_hash
     instance.updated_at = now
     # 归档后不能再裁决该实例的范围申请：同事务把待裁决申请置为已取代，避免留在审批列表里。
-    await bot_scope_service.supersede_pending_approvals(
-        db, instance_id=str(instance.id), note="实例已归档"
-    )
+    await bot_scope_service.supersede_pending_approvals(db, instance_id=str(instance.id), note="实例已归档")
     if before_commit is not None:
         await before_commit()
     await db.commit()
@@ -3204,13 +3186,17 @@ async def complete_item(
     summary: str,
     source_key: str | None = None,
 ) -> None:
-    """运行成功终态：写结果；四处看看转建议，其余关闭为完成。"""
+    """运行成功终态：写结果；四处看看保留为只读发现，其余关闭为完成。"""
     from yuxi.services.bot_run_service import envelope_evidence_refs
 
     item.run_status = str(run.status)
     item.summary = (summary or "")[:SUMMARY_LIMIT] or None
     if envelope is not None:
-        item.result = {"envelope": envelope, "landed_refs": []}
+        item.result = {
+            "envelope": envelope,
+            "landed_refs": [],
+            **({"kind": "finding"} if item.source == "LOOK_AROUND" else {}),
+        }
         item.evidence_refs = envelope_evidence_refs(envelope)
     await append_item_event(
         db,
@@ -3258,9 +3244,9 @@ async def complete_item(
             )
             return
         if look_around_duplicate:
-            await _close(db, item=item, reason="superseded", summary="与近期建议重复，已合并", source_key=source_key)
+            await _close(db, item=item, reason="superseded", summary="与近期发现重复，已合并", source_key=source_key)
             return
-        await _set_status(db, item=item, status="SUGGESTED", source_key=source_key)
+        await _close(db, item=item, reason="completed", source_key=source_key)
         return
     if item.source == "MEMORY_UPKEEP":
         from yuxi.services import bot_memory_service
@@ -3528,6 +3514,51 @@ async def _enqueue_grant_settle(
     )
 
 
+async def _queue_run_start(
+    db: AsyncSession,
+    *,
+    instance: BotInstance,
+    item: BotItem,
+    run_uid: str,
+    kind: str,
+    request_id: str,
+    parent_run_id: str | None,
+    target: dict[str, Any] | None,
+    envelope: dict[str, Any] | None,
+    intent: str | None,
+    automation_id: str | None = None,
+) -> None:
+    """保留排队事项并登记可恢复的运行启动；Payload 不保存 Provider 凭据。"""
+    payload = {
+        "instance_id": str(instance.id),
+        "item_id": str(item.id),
+        "run_uid": str(run_uid),
+        "kind": kind,
+        "request_id": request_id,
+        "parent_run_id": parent_run_id,
+        "target": target,
+        "envelope": envelope,
+        "intent": intent,
+        "automation_id": automation_id,
+    }
+    await BotRepository(db).enqueue_call(
+        call_id=f"runstart:{item.id}",
+        kind="start_run",
+        payload=payload,
+        next_attempt_at=utc_now_naive() + timedelta(seconds=OUTBOX_RETRY_SECONDS),
+    )
+    await append_item_event(
+        db,
+        item=item,
+        event_type="item.progress",
+        payload={
+            "phase": "queued",
+            "text": "等待执行容量，系统会自动继续",
+        },
+        source_key=f"runqueue:{item.id}",
+    )
+
+
 async def _start_run_for_item(
     db: AsyncSession,
     *,
@@ -3542,11 +3573,13 @@ async def _start_run_for_item(
     target: dict[str, Any] | None = None,
     envelope: dict[str, Any] | None = None,
     intent: str | None = None,
-) -> None:
+    queue_on_conflict: bool = True,
+    automation_id: str | None = None,
+) -> bool:
     """取授权（需要 Plane 数据时）并起跑；授权失败即不运行。
 
-    并发授权超限是瞬时冲突：回滚本次未提交的事项、状态与幂等源键后原样抛出，事项保持可重试；
-    其余授权失败把事项收敛为 ``failed`` 并提交。
+    授权容量和内部并发冲突保留在 ``PLANNED`` 并登记持久重试；
+    其余授权失败把事项收敛为 ``failed`` 并提交。返回是否已经真正创建 Run。
     """
     if prompt is None and envelope is None:
         raise BotError("bot_invalid_request", "运行缺少任务输入")
@@ -3576,8 +3609,28 @@ async def _start_run_for_item(
             )
         except BotError as exc:
             if exc.code in RETRYABLE_AUTHORIZE_CODES:
-                await db.rollback()
-                raise
+                if not queue_on_conflict:
+                    raise
+                if automation_id:
+                    automation = await BotRepository(db).get_automation(automation_id, lock=True)
+                    if automation is None or not automation.enabled:
+                        await db.rollback()
+                        raise BotError("bot_automation_invalid", "自动化在取得授权前已停用") from exc
+                await _queue_run_start(
+                    db,
+                    instance=instance,
+                    item=item,
+                    run_uid=run_uid,
+                    kind=kind,
+                    request_id=request_id,
+                    parent_run_id=parent_run_id,
+                    target=target,
+                    envelope=envelope,
+                    intent=intent,
+                    automation_id=automation_id,
+                )
+                await db.commit()
+                return False
             await _close(db, item=item, reason="failed", summary="授权失败，本次没有运行")
             await db.commit()
             raise
@@ -3617,6 +3670,150 @@ async def _start_run_for_item(
         from yuxi.services.agent_run_service import enqueue_agent_run
 
         await enqueue_agent_run(str(run.id))
+    return True
+
+
+async def resume_queued_run(db: AsyncSession, *, payload: dict[str, Any]) -> bool:
+    """恢复一条排队事项；瞬时容量不足继续排队，权限、开关或配额失效则收敛。"""
+    item_id = str(payload.get("item_id") or "")
+    instance_id = str(payload.get("instance_id") or "")
+    run_uid = str(payload.get("run_uid") or "")
+    kind = str(payload.get("kind") or "")
+    request_id = str(payload.get("request_id") or "")
+    if not all((item_id, instance_id, run_uid, kind, request_id)):
+        raise BotError("bot_invalid_request", "排队运行缺少恢复载荷")
+    repo = BotRepository(db)
+    item = await repo.get_item(item_id, lock=True)
+    if item is None or item.status != "PLANNED" or item.run_id:
+        return False
+    instance = await repo.get_instance(instance_id)
+    user = await db.scalar(select(User).where(User.uid == run_uid, User.is_deleted == 0))
+    if instance is None or user is None:
+        await _close(db, item=item, reason="failed", summary="排队期间运行身份或 Bot 已不可用")
+        await db.commit()
+        return False
+    automation_id = str(payload.get("automation_id") or "")
+    automation = None
+    if automation_id:
+        automation = await repo.get_automation(automation_id, lock=True)
+        if automation is None or not automation.enabled or str(automation.instance_id) != instance_id:
+            await _close(db, item=item, reason="cancelled", summary="排队期间自动化已停用")
+            await db.commit()
+            return False
+    try:
+        await _require_run_admissible(db, user=user, instance=instance)
+    except BotError as exc:
+        if exc.code == "plane_unavailable":
+            raise
+        await _close(db, item=item, reason="failed", summary=f"排队期间实例已不可运行：{exc.message}")
+        await db.commit()
+        return False
+    if automation is not None:
+        from yuxi.services.bot_scheduler import _skip_reason
+
+        reason = await _skip_reason(db, instance=instance, automation=automation, now=utc_now_naive())
+        if reason in UNATTENDED_CAPACITY_SKIP_REASONS:
+            raise BotError("bot_run_busy", "排队中的运行仍在等待执行容量")
+        if reason in {"quota_exceeded", "quota_disabled"}:
+            await fail_queued_run(
+                db,
+                item_id=item_id,
+                error_code="bot_quota_exceeded",
+                error_message="排队期间已超出实例当日无值守上限",
+            )
+            await db.commit()
+            return False
+        if reason is not None:
+            cancelled = reason in {
+                "instance_inactive",
+                "instance_unpublishing",
+                "look_around_disabled",
+                "memory_disabled",
+                "memory_upkeep_disabled",
+            }
+            summary = {
+                "look_around_disabled": "排队期间四处看看已关闭",
+                "memory_disabled": "排队期间实例记忆已关闭",
+                "memory_upkeep_disabled": "排队期间夜间记忆整理已关闭",
+                "automation_not_approved": "排队期间 Bot 无值守批准已失效",
+                "plane_binding_required": "排队期间 Bot 已失去 Plane 工作区绑定",
+                "bot_not_found": "排队期间 Bot 定义已不可用",
+            }.get(reason, "排队期间实例已不可运行")
+            await _close(
+                db,
+                item=item,
+                reason="cancelled" if cancelled else "failed",
+                summary=summary,
+            )
+            await db.commit()
+            return False
+    else:
+        if item.source == "DISPATCH":
+            try:
+                await require_askable(db, user=user, instance=instance)
+            except BotError as exc:
+                if exc.code == "plane_unavailable":
+                    raise
+                await _close(db, item=item, reason="failed", summary=f"排队期间已不可派发：{exc.message}")
+                await db.commit()
+                return False
+        await _require_run_capacity(db, instance=instance, run_uid=run_uid, lock=True)
+    try:
+        agent, _published, _state = await resolve_bot(db, bot_slug=instance.bot_slug)
+        return await _start_run_for_item(
+            db,
+            instance=instance,
+            item=item,
+            agent=agent,
+            run_uid=run_uid,
+            kind=kind,
+            request_id=request_id,
+            parent_run_id=str(payload.get("parent_run_id") or "") or None,
+            target=payload.get("target") if isinstance(payload.get("target"), dict) else None,
+            envelope=payload.get("envelope") if isinstance(payload.get("envelope"), dict) else None,
+            intent=str(payload.get("intent") or "") or None,
+            queue_on_conflict=False,
+            automation_id=automation_id or None,
+        )
+    except BotStartFailed:
+        return False
+    except BotError as exc:
+        if exc.code in RETRYABLE_AUTHORIZE_CODES:
+            raise
+        await fail_queued_run(
+            db,
+            item_id=item_id,
+            error_code=exc.code,
+            error_message=exc.message,
+        )
+        await db.commit()
+        return False
+
+
+async def fail_queued_run(
+    db: AsyncSession,
+    *,
+    item_id: str,
+    error_code: str,
+    error_message: str,
+) -> None:
+    """重试队列耗尽时关闭仍排队的事项，保留稳定失败原因。"""
+    item = await BotRepository(db).get_item(str(item_id), lock=True)
+    if item is None or item.status != "PLANNED" or item.run_id:
+        return
+    if error_code == "bot_request_conflict":
+        public_code = "bot_run_start_failed"
+        public_message = "系统多次恢复仍未完成运行启动，请重新发起"
+    else:
+        public_code = error_code
+        public_message = error_message
+    item.start_error_code = public_code[:64]
+    await _close(
+        db,
+        item=item,
+        reason="failed",
+        summary=public_message[:SUMMARY_LIMIT],
+    )
 
 
 def _run_start_failure(exc: Exception) -> tuple[str, str, int]:
@@ -3969,6 +4166,8 @@ async def close_item_action(
     if instance is None:
         raise BotError("bot_item_not_found", "事项不存在或不可见")
     await require_manage_instance(db, user=user, instance=instance)
+    # 与 outbox worker 保持 call -> item 的固定锁序，避免取消与恢复互相死锁。
+    await BotRepository(db).lock_call(f"runstart:{item.id}")
     item = await _lock_item_for_action(db, item=item)
     if item.status == "CLOSED":
         # 同一 request_id 的重放返回原事项；新的关闭请求必须显式冲突，不能悄悄丢弃 close_note。
@@ -4001,6 +4200,8 @@ async def close_item_action(
         )
         await db.commit()
         return item
+    if item.status == "PLANNED":
+        await BotRepository(db).delete_call(f"runstart:{item.id}")
     await _close(
         db,
         item=item,
@@ -4131,7 +4332,7 @@ async def rerun_item(
 
 
 async def accept_suggestion(db: AsyncSession, *, user: User, item: BotItem, request_id: str) -> BotItem:
-    """接受建议：事项转计划并以 owner 身份起一次派发类运行。"""
+    """拒绝把发现当成操作执行；只有领域返回的精确提案才能进入新执行链。"""
     require_enabled()
     request_id = _require_request_id(request_id)
     instance = await BotRepository(db).get_instance(str(item.instance_id))
@@ -4140,54 +4341,10 @@ async def accept_suggestion(db: AsyncSession, *, user: User, item: BotItem, requ
     await require_manage_instance(db, user=user, instance=instance)
     if getattr(instance, "archived_at", None):
         raise BotError("bot_instance_archived", "该 Bot 已移除，请先重新启用")
-    repo = BotRepository(db)
-    item = await _lock_item_for_action(db, item=item)
-    accept_source_key = f"bot-accept:{item.id}:{request_id}"
-    previous = await repo.get_event_by_source_key(accept_source_key)
-    if previous is not None:
-        previous_payload = previous.payload if isinstance(previous.payload, dict) else {}
-        if str(previous_payload.get("request_id") or "") != str(request_id) or str(
-            previous_payload.get("requested_by") or ""
-        ) != str(user.uid):
-            raise BotError("bot_request_conflict", "request_id 已被不同接受载荷复用")
-        return item
-    if item.status != "SUGGESTED":
-        raise BotError("bot_invalid_request", "只有建议事项可以接受")
-    await _require_run_admissible(db, user=user, instance=instance)
-    await _require_run_capacity(db, instance=instance, run_uid=str(user.uid))
-    agent, _published, _state = await resolve_bot(db, bot_slug=instance.bot_slug)
-    # 参数先解析并校验，失败时事项保持 SUGGESTED，不留没有运行的 PLANNED 状态。
-    params = await _dispatch_params(db, instance=instance, params=None)
-    await _set_status(
-        db,
-        item=item,
-        status="PLANNED",
-        source_key=accept_source_key,
-        extra_payload={"request_id": request_id, "requested_by": str(user.uid)},
+    raise BotError(
+        "bot_invalid_request",
+        "发现只提供依据，不能直接执行；处理它需要领域生成带对象和差异的操作提案",
     )
-    envelope = build_task_envelope(
-        # 建议来自巡检本身，沿用实例主角色；与 LOOK_AROUND 事项重跑的任务键保持一致。
-        task=_task_key(instance),
-        run_id=f"bot:{item.id}",
-        scope=_scope_for(instance),
-        params=params,
-        context={"source": "suggestion", "suggestion": item.summary or "", "intent": item.title},
-    )
-    try:
-        await _start_run_for_item(
-            db,
-            instance=instance,
-            item=item,
-            agent=agent,
-            run_uid=str(user.uid),
-            kind="dispatch",
-            request_id=request_id,
-            envelope=envelope,
-            intent=item.title,
-        )
-    except BotStartFailed as exc:
-        return exc.item
-    return item
 
 
 # ---------------------------------------------------------------------------
@@ -4805,6 +4962,7 @@ async def start_unattended_run(
             if source == "LOOK_AROUND"
             else None
         ),
+        automation_id=str(automation.id),
     )
     return item
 
@@ -4889,7 +5047,7 @@ async def run_automation_now(
         automation.last_run_at = utc_now_naive()
         await db.commit()
         return exc.item
-    automation.last_status = "started"
+    automation.last_status = "queued" if item.status == "PLANNED" else "started"
     automation.last_item_id = str(item.id)
     automation.last_run_at = utc_now_naive()
     await db.commit()
@@ -5151,6 +5309,8 @@ __all__ = [
     "rerun_item",
     "rollback_plans",
     "run_automation_now",
+    "resume_queued_run",
+    "fail_queued_run",
     "serialize_automation",
     "serialize_event",
     "serialize_instance",

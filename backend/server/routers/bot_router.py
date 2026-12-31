@@ -356,7 +356,7 @@ async def accept_item(
     user: User = Depends(get_required_user),
     db: AsyncSession = Depends(get_db),
 ) -> dict[str, Any]:
-    """接受建议并起跑。"""
+    """兼容旧入口并拒绝把只读发现当成领域操作执行。"""
     item = await bot_service.get_item_for_user(db, user=user, item_id=item_id)
     item = await bot_service.accept_suggestion(
         db,

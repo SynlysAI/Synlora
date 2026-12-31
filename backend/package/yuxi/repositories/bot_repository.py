@@ -713,6 +713,10 @@ class BotRepository:
     async def delete_call(self, call_id: str) -> None:
         await self.db.execute(delete(BotOutboxCall).where(BotOutboxCall.id == str(call_id)))
 
+    async def lock_call(self, call_id: str) -> BotOutboxCall | None:
+        """按 call -> item 的固定锁序锁定外呼行，供取消与 worker 共用。"""
+        return await self.db.scalar(select(BotOutboxCall).where(BotOutboxCall.id == str(call_id)).with_for_update())
+
     # ------------------------------------------------------------------ 工作区操作
     async def get_workspace_operation(self, request_id: str, *, lock: bool = False) -> BotWorkspaceOperation | None:
         """按稳定操作编号读取跨服务操作账本。"""

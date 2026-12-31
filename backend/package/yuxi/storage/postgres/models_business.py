@@ -1875,7 +1875,7 @@ class BotMemoryRevision(Base):
 
 
 class BotOutboxCall(Base):
-    """Bot 对 Plane 的异步调用重试队列（bind / settle / subscriptions）。"""
+    """Bot 持久异步动作：Plane 调用与容量受限后的排队运行启动。"""
 
     __tablename__ = "bot_outbox_calls"
     __table_args__ = (Index("ix_bot_outbox_calls_due", "next_attempt_at"),)

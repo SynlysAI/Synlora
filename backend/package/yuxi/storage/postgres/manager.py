@@ -23,9 +23,44 @@ from yuxi.utils import logger
 from yuxi.utils.singleton import SingletonMeta
 
 AGENT_RUN_TERMINAL_STATUS_SQL = ", ".join(f"'{status}'" for status in AGENT_RUN_TERMINAL_STATUSES)
-BUSINESS_SCHEMA_VERSION = 25
+BUSINESS_SCHEMA_VERSION = 26
 KNOWLEDGE_SCHEMA_VERSION = 2
 SCHEMA_VERSION_TABLE = "yuxi_schema_migrations"
+BOT_FINDINGS_MIGRATION_SQL = """
+WITH migrated AS (
+    UPDATE bot_items
+    SET status = 'CLOSED',
+        closed_reason = 'completed',
+        closed_at = COALESCE(closed_at, updated_at),
+        result = CASE
+            WHEN result IS NULL THEN '{"kind":"finding"}'::jsonb
+            ELSE jsonb_set(result, '{kind}', '"finding"'::jsonb, true)
+        END
+    WHERE source = 'LOOK_AROUND' AND status = 'SUGGESTED'
+    RETURNING id, instance_id, closed_at, evidence_refs
+)
+INSERT INTO bot_item_events (
+    item_id,
+    instance_id,
+    type,
+    payload,
+    source_key,
+    created_at
+)
+SELECT
+    id,
+    instance_id,
+    'item.closed',
+    jsonb_build_object(
+        'closed_reason', 'completed',
+        'evidence_refs', COALESCE(evidence_refs, '[]'::jsonb),
+        'migration', 'legacy_finding'
+    ),
+    'legacy-finding:' || id,
+    closed_at
+FROM migrated
+ON CONFLICT (source_key) DO NOTHING
+"""
 # 常驻 Bot 账本表：迁移时按模型定义创建，避免手写 DDL 与模型漂移。
 BOT_LEDGER_TABLES = (
     "bot_instances",
@@ -973,6 +1008,27 @@ class PostgresManager(metaclass=SingletonMeta):
                     VALUES ('business', 25, CURRENT_TIMESTAMP)
                     ON CONFLICT (domain) DO UPDATE
                     SET version = 25, applied_at = EXCLUDED.applied_at
+                """)
+            )
+
+    async def upgrade_bot_findings_schema(self) -> None:
+        """把旧的待接受建议迁移为只读历史发现，并原子记录 business v26。"""
+        self._check_initialized()
+        async with self.async_engine.begin() as conn:
+            version = await conn.scalar(
+                text(f"SELECT version FROM {SCHEMA_VERSION_TABLE} WHERE domain = 'business' FOR UPDATE")
+            )
+            if version == BUSINESS_SCHEMA_VERSION:
+                return
+            if version not in (None, 25):
+                raise RuntimeError(f"Unsupported business schema version: {version}")
+            await conn.execute(text(BOT_FINDINGS_MIGRATION_SQL))
+            await conn.execute(
+                text(f"""
+                    INSERT INTO {SCHEMA_VERSION_TABLE} (domain, version, applied_at)
+                    VALUES ('business', 26, CURRENT_TIMESTAMP)
+                    ON CONFLICT (domain) DO UPDATE
+                    SET version = 26, applied_at = EXCLUDED.applied_at
                 """)
             )
 

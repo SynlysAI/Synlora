@@ -769,15 +769,15 @@ async def test_start_run_merges_plane_context_and_passes_params(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_start_run_rolls_back_on_retryable_authorize_failure(monkeypatch):
-    """并发授权超限是瞬时冲突：回滚本次改动，不关闭事项、不提交。"""
+async def test_start_run_queues_on_retryable_authorize_failure(monkeypatch):
+    """并发授权超限保留排队事项并提交可恢复启动，不关闭任务。"""
     captured: dict = {}
 
     async def busy_authorize_run(*args, **kwargs):
         raise BotError("bot_grant_in_flight", "该实例的并发授权已达上限，请稍后再试")
 
-    async def fake_close(*args, **kwargs):
-        captured["closed"] = True
+    async def fake_queue(*args, **kwargs):
+        captured["queued"] = True
 
     class FakeDB:
         async def scalar(self, stmt):
@@ -786,11 +786,8 @@ async def test_start_run_rolls_back_on_retryable_authorize_failure(monkeypatch):
         async def commit(self):
             captured["committed"] = True
 
-        async def rollback(self):
-            captured["rolled_back"] = True
-
     monkeypatch.setattr(bot_service.plane_bot_client, "authorize_run", busy_authorize_run)
-    monkeypatch.setattr(bot_service, "_close", fake_close)
+    monkeypatch.setattr(bot_service, "_queue_run_start", fake_queue)
     envelope = bot_service.build_task_envelope(
         task="research.topic_patrol",
         run_id="bot:item",
@@ -799,21 +796,20 @@ async def test_start_run_rolls_back_on_retryable_authorize_failure(monkeypatch):
         context={"source": "dispatch"},
     )
 
-    with pytest.raises(BotError) as failure:
-        await bot_service._start_run_for_item(
-            FakeDB(),
-            instance=_instance(plane_workspace_id="w1"),
-            item=_item(),
-            agent=SimpleNamespace(),
-            run_uid="u1",
-            kind="dispatch",
-            request_id="req-retryable",
-            envelope=envelope,
-            intent="巡检本课题",
-        )
+    started = await bot_service._start_run_for_item(
+        FakeDB(),
+        instance=_instance(plane_workspace_id="w1"),
+        item=_item(),
+        agent=SimpleNamespace(),
+        run_uid="u1",
+        kind="dispatch",
+        request_id="req-retryable",
+        envelope=envelope,
+        intent="巡检本课题",
+    )
 
-    assert failure.value.code == "bot_grant_in_flight"
-    assert captured == {"rolled_back": True}
+    assert started is False
+    assert captured == {"committed": True, "queued": True}
 
 
 @pytest.mark.asyncio

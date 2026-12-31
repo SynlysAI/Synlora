@@ -188,7 +188,7 @@ async def claim_and_run_due_automations(*, limit: int = 20) -> dict[str, int]:
                 summary["failed"] += 1
                 logger.error("bot automation run failed: automation=%s", automation.id, exc_info=True)
                 continue
-            automation.last_status = "started"
+            automation.last_status = "queued" if item.status == "PLANNED" else "started"
             automation.last_item_id = str(item.id)
             automation.last_run_at = now
             await db.commit()
@@ -222,6 +222,9 @@ async def _execute_call(db, call: BotOutboxCall) -> None:
     """执行一次对 Plane 的异步调用；失败抛错由调用方计数与重试。"""
     payload = call.payload or {}
     workspace_id = str(payload.get("workspace_id") or "")
+    if call.kind == "start_run":
+        await bot_service.resume_queued_run(db, payload=payload)
+        return
     if call.kind == "bind":
         instance = await BotRepository(db).get_instance(str(payload.get("instance_id") or ""))
         user = await db.scalar(select(User).where(User.uid == str(payload.get("uid") or ""), User.is_deleted == 0))
@@ -298,6 +301,16 @@ async def _execute_call(db, call: BotOutboxCall) -> None:
 
 async def _fail_call(db, call: BotOutboxCall, *, failure: Exception | None = None) -> None:
     """重试耗尽后的收敛：保留原状态并记录接入失败，避免把临时故障伪装成销绑。"""
+    if call.kind == "start_run":
+        code = str(getattr(failure, "code", "") or "bot_run_queue_failed")
+        message = str(getattr(failure, "message", "") or "运行启动队列重试失败")
+        await bot_service.fail_queued_run(
+            db,
+            item_id=str((call.payload or {}).get("item_id") or ""),
+            error_code=code,
+            error_message=message,
+        )
+        return
     if call.kind not in {"bind", "revoke_binding"}:
         return
     instance = await BotRepository(db).get_instance(str((call.payload or {}).get("instance_id") or ""))
@@ -317,7 +330,7 @@ async def _fail_call(db, call: BotOutboxCall, *, failure: Exception | None = Non
 
 
 async def process_outbox_calls(*, limit: int = 20) -> dict[str, int]:
-    """处理到期的 Plane 调用重试（bind / settle / subscriptions）。"""
+    """处理到期的 Plane 调用与排队运行启动。"""
     summary = {"processed": 0, "succeeded": 0, "failed": 0}
     if not bots_enabled():
         return summary
@@ -337,10 +350,17 @@ async def process_outbox_calls(*, limit: int = 20) -> dict[str, int]:
                 summary["succeeded"] += 1
             except Exception as exc:
                 call.attempts = int(call.attempts) + 1
-                call.last_error = type(exc).__name__[:255]
+                error_code = str(getattr(exc, "code", "") or type(exc).__name__)[:255]
+                call.last_error = error_code
                 call.updated_at = utc_now_naive()
-                limit_attempts = BIND_MAX_ATTEMPTS if call.kind in {"bind", "revoke_binding"} else OUTBOX_MAX_ATTEMPTS
-                if call.attempts >= limit_attempts:
+                # 只有临时容量不足可以无限等待；内部幂等冲突仍限制恢复次数。
+                if call.kind == "start_run" and error_code in bot_service.PERSISTENT_QUEUE_CODES:
+                    limit_attempts = None
+                elif call.kind in {"bind", "revoke_binding"}:
+                    limit_attempts = BIND_MAX_ATTEMPTS
+                else:
+                    limit_attempts = OUTBOX_MAX_ATTEMPTS
+                if limit_attempts is not None and call.attempts >= limit_attempts:
                     await _fail_call(db, call, failure=exc)
                     await db.delete(call)
                 else:
@@ -425,7 +445,7 @@ async def process_bot_trigger(db, *, trigger: dict[str, Any]) -> dict[str, Any]:
             skipped += 1
             logger.info("bot trigger run denied: instance=%s code=%s", instance_id, exc.code)
             continue
-        automation.last_status = "started"
+        automation.last_status = "queued" if item.status == "PLANNED" else "started"
         automation.last_item_id = str(item.id)
         automation.last_run_at = now
         await db.commit()
