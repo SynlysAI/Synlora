@@ -426,13 +426,14 @@
                 </template>
 
                 <label class="field">
-                  <span>执行权限</span>
-                  <select v-model="form.approvalMode" :disabled="approvalLocked">
+                  <span>普通工具确认</span>
+                  <select v-model="form.approvalMode">
                     <option value="always_trust">完全允许</option>
                     <option value="default">关键审批</option>
                   </select>
-                  <small v-if="approvalLocked">正式提交必须审批，此规则不可关闭。</small>
-                  <small v-else> 完全允许不会逐次确认，但仍受账号和工具权限约束。 </small>
+                  <small>
+                    完全允许只适用于普通可选工具；强制规则、账号与资源权限始终独立生效。
+                  </small>
                 </label>
               </template>
 
@@ -946,9 +947,6 @@ const adminOnlyContextKeys = [
   'tool_token_limit',
   'model_retry_times'
 ]
-const approvalLocked = computed(() =>
-  (selectedTemplate.value?.bot?.capabilities?.roles || []).includes('research.weekly_report')
-)
 const templateAutomationState = computed(() => selectedTemplate.value?.automation_state || 'none')
 const automationBlocked = computed(() =>
   sourceMode.value === 'template' ? templateAutomationState.value !== 'approved' : true
@@ -1179,9 +1177,6 @@ const chooseTemplate = (template) => {
   })
   form.memoryEnabled = Boolean(template.bot?.memory?.enabled)
   form.notification = cloneBotNotification(template.bot?.notification_defaults || {})
-  if ((template.bot?.capabilities?.roles || []).includes('research.weekly_report')) {
-    form.approvalMode = 'default'
-  }
   if (props.initialWorkspaceId) {
     form.visibility = 'workspace'
     form.workspaceId = props.initialWorkspaceId
@@ -1272,11 +1267,7 @@ const loadWorkspaceMembers = async () => {
 const accessSummary = () => {
   const visibility =
     visibilityOptions.find((option) => option.value === form.visibility)?.label || '个人'
-  const approval = approvalLocked.value
-    ? '关键审批 · 固定'
-    : form.approvalMode === 'always_trust'
-      ? '完全允许'
-      : '关键审批'
+  const approval = form.approvalMode === 'always_trust' ? '完全允许' : '关键审批'
   return `${visibility} · ${approval}`
 }
 
@@ -1430,11 +1421,7 @@ const reviewGroups = computed(() => [
       },
       {
         label: '执行权限',
-        value: approvalLocked.value
-          ? '关键审批（固定）'
-          : form.approvalMode === 'always_trust'
-            ? '完全允许'
-            : '关键审批'
+        value: form.approvalMode === 'always_trust' ? '完全允许' : '关键审批'
       }
     ]
   },
@@ -1490,7 +1477,7 @@ const notificationPayload = () => sanitizeBotNotification(form.notification)
 const instancePayload = () => {
   const payload = {
     visibility: form.visibility,
-    approval_mode: approvalLocked.value ? 'default' : form.approvalMode,
+    approval_mode: form.approvalMode,
     memory_enabled: form.memoryEnabled,
     memory_upkeep_enabled:
       form.memoryEnabled && !automationBlocked.value && form.memoryUpkeepEnabled,

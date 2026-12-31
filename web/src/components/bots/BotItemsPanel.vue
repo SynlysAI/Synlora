@@ -77,6 +77,16 @@
               @answer="answer(item, $event)"
             />
 
+            <BotProposalCard
+              v-for="proposal in proposalsFor(item.item_id)"
+              :key="proposal.proposal_id"
+              :proposal="proposal"
+              :busy="proposalBusyId === proposal.proposal_id"
+              :can-act="proposal.can_accept !== false"
+              @accept="acceptProposal(proposal, $event)"
+              @reject="rejectProposal(proposal)"
+            />
+
             <div class="item-actions">
               <button
                 v-if="item.run?.run_id || item.evidence_refs?.length"
@@ -178,6 +188,7 @@ import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { ChevronDown, ChevronRight, Loader2, RotateCcw } from '@lucide/vue'
 import { botApi } from '@/apis/bot_api'
 import BotDecisionCard from '@/components/bots/BotDecisionCard.vue'
+import BotProposalCard from '@/components/bots/BotProposalCard.vue'
 import BotTimeline from '@/components/bots/BotTimeline.vue'
 import { botItemUnverifiedPaths, botReadableItemSummary } from '@/utils/botChat'
 import { useVisiblePolling } from '@/composables/useVisiblePolling'
@@ -192,20 +203,44 @@ const props = defineProps({
 const emit = defineEmits(['changed'])
 
 const items = ref([])
+const proposals = ref([])
 const loading = ref(false)
 const error = ref('')
 const syncWarning = ref('')
 const closedOpen = ref(false)
 const expandedItemId = ref('')
 const answeringId = ref('')
+const proposalBusyId = ref('')
 const rerunningId = ref('')
 const actingId = ref('')
 const closeDraft = ref(null)
 const runDetail = reactive({})
 let requestVersion = 0
+let proposalsVersion = 0
 let missingFocusId = ''
 
 const visibleGroups = computed(() => groupBotItems(items.value))
+const proposalsFor = (itemId) =>
+  proposals.value.filter((proposal) => String(proposal.item_id || '') === String(itemId))
+
+const loadProposals = async (instanceId) => {
+  if (typeof botApi.listProposals !== 'function') return
+  const version = ++proposalsVersion
+  try {
+    const response = await botApi.listProposals(instanceId)
+    if (version !== proposalsVersion || props.instance.instance_id !== instanceId) return
+    proposals.value = Array.isArray(response?.proposals) ? response.proposals : []
+  } catch {
+    // 提案读取失败不覆盖现有事项和已展示状态，下一次轮询继续恢复。
+  }
+}
+
+const replaceProposal = (updated) => {
+  if (!updated?.proposal_id) return
+  proposals.value = proposals.value.map((proposal) =>
+    proposal.proposal_id === updated.proposal_id ? updated : proposal
+  )
+}
 
 const groupLabel = (group) => {
   if (group.status !== 'NEEDS_YOU') return group.label
@@ -270,6 +305,7 @@ const loadItems = async ({ quiet = false } = {}) => {
     const response = await botApi.listItems(requestedInstanceId)
     if (version !== requestVersion) return
     items.value = Array.isArray(response?.items) ? response.items : []
+    void loadProposals(requestedInstanceId)
     error.value = ''
     syncWarning.value = ''
     const focused = items.value.find((item) => item.item_id === props.focusItemId)
@@ -320,6 +356,45 @@ const answer = async (item, payload) => {
     error.value = failure?.response?.data?.detail?.message || failure?.message || '回答未提交'
   } finally {
     answeringId.value = ''
+  }
+}
+
+const acceptProposal = async (proposal, payload = {}) => {
+  if (proposalBusyId.value) return
+  proposalBusyId.value = proposal.proposal_id
+  error.value = ''
+  try {
+    const response = await botApi.acceptProposal(proposal.proposal_id, payload)
+    if (response?.proposal) replaceProposal(response.proposal)
+    emit('changed')
+    await loadProposals(props.instance.instance_id)
+  } catch (failure) {
+    error.value =
+      failure?.response?.data?.detail?.message ||
+      failure?.response?.data?.message ||
+      failure?.message ||
+      '提案确认失败'
+  } finally {
+    proposalBusyId.value = ''
+  }
+}
+
+const rejectProposal = async (proposal) => {
+  if (proposalBusyId.value) return
+  proposalBusyId.value = proposal.proposal_id
+  error.value = ''
+  try {
+    replaceProposal(await botApi.rejectProposal(proposal.proposal_id))
+    emit('changed')
+    await loadProposals(props.instance.instance_id)
+  } catch (failure) {
+    error.value =
+      failure?.response?.data?.detail?.message ||
+      failure?.response?.data?.message ||
+      failure?.message ||
+      '提案拒绝失败'
+  } finally {
+    proposalBusyId.value = ''
   }
 }
 
@@ -388,6 +463,8 @@ watch(
   () => props.instance.instance_id,
   () => {
     items.value = []
+    proposals.value = []
+    proposalsVersion += 1
     expandedItemId.value = ''
     closedOpen.value = false
     error.value = ''

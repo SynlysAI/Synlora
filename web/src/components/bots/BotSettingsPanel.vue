@@ -123,15 +123,17 @@
             <p>关键审批会在写入或删除等操作前确认；完全允许仍受账号和工具权限约束。</p>
           </div>
           <label class="field">
-            <span>默认审批模式</span>
+            <span>普通工具确认</span>
             <select
               v-model="form.approvalMode"
-              :disabled="!canManage || weeklyReportLocked"
+              :disabled="!canManage"
             >
               <option value="default">关键审批</option>
               <option value="always_trust">完全允许</option>
             </select>
-            <small v-if="weeklyReportLocked">正式提交必须审批，此规则不可关闭。</small>
+            <small>
+              完全允许只适用于普通可选工具；强制规则、账号与资源权限始终独立生效。
+            </small>
           </label>
         </section>
 
@@ -707,12 +709,7 @@ const automationGuide = computed(() => {
   if (state === 'blocked') return '这个 Bot 的自动化在当前配置下不可用。'
   return '这个 Bot 的自动化尚未获得批准，可先保存记忆设置，两个周期任务会保持关闭。'
 })
-const weeklyReportLocked = computed(() =>
-  (props.instance.bot?.capabilities?.roles || []).includes('research.weekly_report')
-)
-const approvalChanged = computed(
-  () => !weeklyReportLocked.value && form.approvalMode !== hydratedApprovalMode.value
-)
+const approvalChanged = computed(() => form.approvalMode !== hydratedApprovalMode.value)
 const canEditContext = (key) =>
   Boolean(
     definition.value.editable &&
@@ -1017,9 +1014,7 @@ const hydrateSection = (section) => {
       : []
     form.resultKind = capabilities.result_kind || 'report'
   } else if (section === 'access') {
-    form.approvalMode = weeklyReportLocked.value
-      ? 'default'
-      : instance.approval_mode || bot.approval || 'default'
+    form.approvalMode = instance.approval_mode || bot.approval || 'default'
     form.visibility = instance.visibility || 'personal'
     const scope = scopeFormValue()
     form.scope = { ...scope, reason: '' }
@@ -1135,7 +1130,7 @@ const saveAccess = () => {
       notificationBaseline: hydratedNotification.value,
       scopeBaseline: hydratedScope.value,
       workspaceLocked: workspaceLocked.value,
-      approvalLocked: weeklyReportLocked.value
+      approvalLocked: false
     })
   )
 }

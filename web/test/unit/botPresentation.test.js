@@ -54,13 +54,13 @@ test('非发起人的待决策事项不显示为待我处理', () => {
   )
 })
 
-test('工作约定只呈现真实字段，周报审批保持锁定', () => {
-  assert.equal(botApprovalLabel(instance), '关键审批 · 固定')
+test('工作约定只呈现真实字段，普通确认与强制规则分开', () => {
+  assert.equal(botApprovalLabel(instance), '完全允许')
   const agreement = Object.fromEntries(
     botWorkAgreement(instance).map((item) => [item.label, item.value])
   )
   assert.equal(agreement['谁能问'], '指定 2 位成员')
-  assert.equal(agreement['审批'], '关键审批 · 固定')
+  assert.equal(agreement['审批'], '完全允许')
   assert.equal(agreement['能力'], '科研只读')
   assert.equal(agreement['自动化'], '自动化待批准')
   assert.equal(agreement['记忆'], '已开启 · 修订需审阅')
@@ -298,6 +298,39 @@ test('记忆整理事件先显示待审，确认后才显示已生效', () => {
   assert.equal(timeline.entries[2].label, '记忆整理 v4 已退回')
   assert.equal(timeline.entries[2].detail, '当前生效记忆保持不变')
   assert.equal(timeline.entries[2].tone, 'muted')
+})
+
+test('提案事件以通用时间线展示确认、执行与失效', () => {
+  const timeline = buildBotTimeline([
+    {
+      seq: 1,
+      type: 'item.proposal',
+      created_at: '2026-12-31T08:00:00Z',
+      payload: {
+        action_key: 'report.submit',
+        diff: { summary: '提交本人周报' }
+      }
+    },
+    {
+      seq: 2,
+      type: 'item.proposal.accepted',
+      created_at: '2026-12-31T08:01:00Z',
+      payload: {}
+    },
+    {
+      seq: 3,
+      type: 'item.proposal.executed',
+      created_at: '2026-12-31T08:02:00Z',
+      payload: {}
+    }
+  ])
+
+  assert.deepEqual(
+    timeline.entries.map((entry) => entry.label),
+    ['已生成操作提案', '已接受操作提案', '操作提案已执行']
+  )
+  assert.equal(timeline.entries[0].detail, 'report.submit · 提交本人周报')
+  assert.equal(timeline.entries[2].tone, 'success')
 })
 
 test('生命周期状态区分归档、旧绑定失败与可重试接入', () => {

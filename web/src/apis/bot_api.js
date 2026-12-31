@@ -188,6 +188,23 @@ export const botApi = {
   listChat: (instanceId, limit = 50) =>
     apiGet(`/api/bots/${encodeURIComponent(instanceId)}/chat${queryString({ limit })}`),
 
+  /** 读取当前用户在该实例内可处理的提案引用。 */
+  listProposals: (instanceId, limit = 100) =>
+    apiGet(`/api/bots/${encodeURIComponent(instanceId)}/proposals${queryString({ limit })}`),
+
+  /** 接受精确提案并排入持久执行队列。 */
+  acceptProposal: (proposalId, payload = {}) =>
+    apiPost(`/api/bots/proposals/${encodeURIComponent(proposalId)}/accept`, {
+      request_id: requestId('bot-proposal-accept'),
+      ...payload
+    }),
+
+  /** 拒绝提案并取消尚未执行的尝试。 */
+  rejectProposal: (proposalId) =>
+    apiPost(`/api/bots/proposals/${encodeURIComponent(proposalId)}/reject`, {
+      request_id: requestId('bot-proposal-reject')
+    }),
+
   getItem: (itemId) => apiGet(`/api/bots/items/${encodeURIComponent(itemId)}`),
 
   itemEvents: (itemId, params = {}) =>

@@ -179,10 +179,8 @@ export const botCapabilityLabel = (instance) => {
   return [...new Set(parts)].join(' · ') || '无额外工具档位'
 }
 
-/** 当前生效的审批模式；周报正式提交始终需要审批。 */
+/** 当前生效的普通工具确认方式；强制规则独立于该开关。 */
 export const botApprovalLabel = (instance) => {
-  const roles = instance?.bot?.capabilities?.roles || []
-  if (roles.includes('research.weekly_report')) return '关键审批 · 固定'
   const mode = instance?.approval_mode || instance?.bot?.approval || 'default'
   return mode === 'always_trust' ? '完全允许' : '关键审批'
 }
@@ -212,11 +210,10 @@ export const botWorkAgreement = (instance) => [
   {
     label: '审批',
     value: botApprovalLabel(instance),
-    description: (instance?.bot?.capabilities?.roles || []).includes('research.weekly_report')
-      ? '正式提交始终需要确认。'
-      : (instance?.approval_mode || instance?.bot?.approval) === 'always_trust'
-        ? '写入和删除不会逐次确认。'
-        : '产生影响的写入和删除会先确认。'
+    description:
+      (instance?.approval_mode || instance?.bot?.approval) === 'always_trust'
+        ? '普通可选工具默认不逐次确认；强制规则与资源权限仍独立生效。'
+        : '产生影响的普通工具会先确认；强制规则与资源权限仍独立生效。'
   },
   {
     label: '能力',
@@ -518,6 +515,40 @@ const mapTimelineEvent = (event, summary) => {
   }
   if (event.type === 'item.answered') {
     return { label: '已记录你的回答', detail: 'Bot 正在继续处理', tone: 'active' }
+  }
+  if (event.type === 'item.proposal') {
+    const action = clipText(payload.action_key || payload.capability?.capability_id, 80)
+    const summary = clipText(payload.diff?.summary, 180)
+    return {
+      label: '已生成操作提案',
+      detail: [action, summary].filter(Boolean).join(' · ') || '等待用户确认后执行',
+      tone: 'warning'
+    }
+  }
+  if (event.type === 'item.proposal.accepted') {
+    return { label: '已接受操作提案', detail: '等待执行容量，系统会自动继续', tone: 'active' }
+  }
+  if (event.type === 'item.proposal.executed') {
+    return { label: '操作提案已执行', detail: '已由领域命令提交并回读结果', tone: 'success' }
+  }
+  if (event.type === 'item.proposal.failed' || event.type === 'item.proposal.invalidated') {
+    const failure = payload.failure && typeof payload.failure === 'object' ? payload.failure : {}
+    return {
+      label: event.type.endsWith('invalidated') ? '操作提案已失效' : '操作提案未执行',
+      detail: clipText(failure.message || failure.code || payload.reason) || '需要重新查看最新变化',
+      tone: 'danger'
+    }
+  }
+  if (event.type === 'item.proposal.expired' || event.type === 'item.proposal.cancelled' || event.type === 'item.proposal.rejected') {
+    return {
+      label: event.type.endsWith('expired')
+        ? '操作提案已过期'
+        : event.type.endsWith('cancelled')
+          ? '操作提案已取消'
+          : '操作提案已拒绝',
+      detail: '当前变化不会继续执行',
+      tone: 'muted'
+    }
   }
   if (event.type === 'run.completed') {
     return { label: '运行完成', detail: '正在整理结果', tone: 'success' }

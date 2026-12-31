@@ -141,6 +141,16 @@
                 @answer="submitAnswer(item, $event)"
               />
 
+              <BotProposalCard
+                v-for="proposal in proposalsFor(item.item_id)"
+                :key="proposal.proposal_id"
+                :proposal="proposal"
+                :busy="proposalBusyId === proposal.proposal_id"
+                :can-act="proposal.can_accept !== false"
+                @accept="acceptProposal(proposal, $event)"
+                @reject="rejectProposal(proposal)"
+              />
+
               <div v-if="processState[item.item_id]?.open" class="reply-process">
                 <p v-if="processState[item.item_id].loading" class="process-note">正在读取过程…</p>
                 <p
@@ -281,6 +291,7 @@ import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from
 import { ArrowUp, ChevronDown, Loader2 } from '@lucide/vue'
 import BotAvatar from '@/components/BotAvatar.vue'
 import BotDecisionCard from '@/components/bots/BotDecisionCard.vue'
+import BotProposalCard from '@/components/bots/BotProposalCard.vue'
 import BotTimeline from '@/components/bots/BotTimeline.vue'
 import WeeklyReportDispatchFields from '@/components/bots/WeeklyReportDispatchFields.vue'
 import MarkdownPreview from '@/components/common/MarkdownPreview.vue'
@@ -305,6 +316,7 @@ const emit = defineEmits(['changed', 'open-item'])
 const scroller = ref(null)
 const composerInput = ref(null)
 const items = ref([])
+const proposals = ref([])
 const loading = ref(false)
 const loadError = ref('')
 const syncWarning = ref('')
@@ -314,10 +326,12 @@ const doneMeans = ref('')
 const showCriterion = ref(false)
 const sending = ref(false)
 const answeringId = ref('')
+const proposalBusyId = ref('')
 const actionError = ref('')
 const dispatchNotice = ref(null)
 const statusAnnouncement = ref('')
 let requestVersion = 0
+let proposalsVersion = 0
 let pollTimer = null
 let polling = false
 let disposed = false
@@ -334,6 +348,27 @@ const sendDisabled = computed(
     !instanceActive.value || sending.value || !draft.value.trim() || composerState.value.disabled
 )
 const statusNote = computed(() => `${botStatusDetail(props.instance)}。`)
+const proposalsFor = (itemId) =>
+  proposals.value.filter((proposal) => String(proposal.item_id || '') === String(itemId))
+
+const loadProposals = async (instanceId) => {
+  if (typeof botApi.listProposals !== 'function') return
+  const version = ++proposalsVersion
+  try {
+    const response = await botApi.listProposals(instanceId)
+    if (version !== proposalsVersion || props.instance.instance_id !== instanceId) return
+    proposals.value = Array.isArray(response?.proposals) ? response.proposals : []
+  } catch {
+    // 提案刷新失败保留当前卡片，下一次可见轮询继续读取。
+  }
+}
+
+const replaceProposal = (updated) => {
+  if (!updated?.proposal_id) return
+  proposals.value = proposals.value.map((proposal) =>
+    proposal.proposal_id === updated.proposal_id ? updated : proposal
+  )
+}
 
 // 正文超过这个长度才默认折叠，避免短回复被无意义的展开按钮打断阅读。
 const BODY_COLLAPSE_LENGTH = 600
@@ -546,6 +581,7 @@ const loadChat = async ({ quiet = false } = {}) => {
     const response = await botApi.listChat(props.instance.instance_id, 50)
     if (version !== requestVersion) return
     items.value = Array.isArray(response?.items) ? response.items : []
+    void loadProposals(props.instance.instance_id)
     loadError.value = ''
     syncWarning.value = ''
     await nextTick()
@@ -670,11 +706,53 @@ const submitAnswer = async (item, payload) => {
   }
 }
 
+const acceptProposal = async (proposal, payload = {}) => {
+  if (proposalBusyId.value) return
+  proposalBusyId.value = proposal.proposal_id
+  actionError.value = ''
+  try {
+    const response = await botApi.acceptProposal(proposal.proposal_id, payload)
+    if (response?.proposal) replaceProposal(response.proposal)
+    emit('changed')
+    statusAnnouncement.value = '提案已接受，系统正在排队执行。'
+    await loadProposals(props.instance.instance_id)
+  } catch (failure) {
+    actionError.value =
+      failure?.response?.data?.detail?.message ||
+      failure?.response?.data?.message ||
+      failure?.message ||
+      '提案确认失败'
+  } finally {
+    proposalBusyId.value = ''
+  }
+}
+
+const rejectProposal = async (proposal) => {
+  if (proposalBusyId.value) return
+  proposalBusyId.value = proposal.proposal_id
+  actionError.value = ''
+  try {
+    replaceProposal(await botApi.rejectProposal(proposal.proposal_id))
+    emit('changed')
+    await loadProposals(props.instance.instance_id)
+  } catch (failure) {
+    actionError.value =
+      failure?.response?.data?.detail?.message ||
+      failure?.response?.data?.message ||
+      failure?.message ||
+      '提案拒绝失败'
+  } finally {
+    proposalBusyId.value = ''
+  }
+}
+
 watch(
   () => props.instance.instance_id,
   () => {
     stopPolling()
     items.value = []
+    proposals.value = []
+    proposalsVersion += 1
     actionError.value = ''
     dispatchNotice.value = null
     syncWarning.value = ''
