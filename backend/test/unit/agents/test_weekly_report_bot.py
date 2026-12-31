@@ -27,7 +27,13 @@ def test_weekly_report_preset_is_dispatch_only_and_role_is_reserved():
     assert preset.bot.automation_defaults.schedule is None
     action = preset.bot.automation_defaults.params_schema["properties"]["action"]
     assert action["default"] == "save_draft"
-    assert action["enum"] == ["read", "save_draft", "submit"]
+    assert action["enum"] == ["read", "save_draft", "submit", "change_period", "void"]
+    assert {
+        "source_period_key",
+        "target_period_key",
+        "reason_code",
+        "reason",
+    } <= set(preset.bot.automation_defaults.params_schema["properties"])
 
 
 def test_weekly_report_prompt_omits_generic_filesystem_and_bot_dispatch_rules():
@@ -95,7 +101,11 @@ async def test_dispatch_graph_adds_only_weekly_report_tools(monkeypatch):
         "get_weekly_report_context",
     ]
     approval = next(middleware for middleware in captured["middleware"] if hasattr(middleware, "interrupt_on"))
-    assert set(approval.interrupt_on) == {"execute_weekly_report_operation"}
+    assert set(approval.interrupt_on) == {
+        "execute_weekly_report_operation",
+        "request_weekly_report_change",
+        "withdraw_weekly_report_change",
+    }
 
     allowlist = next(
         middleware
@@ -165,6 +175,7 @@ async def test_interactive_chat_with_weekly_report_keeps_generic_tools_and_appro
     assert [tool.name for tool in captured["tools"]] == ["plane_get_context", "get_weekly_report_context"]
     approval = next(middleware for middleware in captured["middleware"] if hasattr(middleware, "interrupt_on"))
     assert "execute_weekly_report_operation" in approval.interrupt_on
+    assert "request_weekly_report_change" in approval.interrupt_on
 
     with pytest.raises(ValueError, match="封闭装配"):
         await chatbot_graph._build_middlewares(context, object(), bot_run=True)
@@ -204,7 +215,11 @@ def test_weekly_report_forces_approval_even_with_always_trust():
     )
 
     approval = next(item for item in middlewares if hasattr(item, "interrupt_on"))
-    assert set(approval.interrupt_on) == {"execute_weekly_report_operation"}
+    assert set(approval.interrupt_on) == {
+        "execute_weekly_report_operation",
+        "request_weekly_report_change",
+        "withdraw_weekly_report_change",
+    }
 
 
 def test_weekly_execute_decision_expires_with_short_lived_grant():
@@ -212,6 +227,21 @@ def test_weekly_execute_decision_expires_with_short_lived_grant():
     chunk = {
         "status": "human_approval_required",
         "approval": {"action_requests": [{"name": "execute_weekly_report_operation", "args": {}}]},
+    }
+    change_chunk = {
+        "status": "human_approval_required",
+        "approval": {
+            "action_requests": [
+                {
+                    "name": "request_weekly_report_change",
+                    "args": {
+                        "kind": "PERIOD_MAPPING",
+                        "reason": "误选周期",
+                        "items": [{"source_period_key": "2026-W52", "target_period_key": "2026-W51"}],
+                    },
+                }
+            ]
+        },
     }
     generic = {
         "status": "human_approval_required",
@@ -233,6 +263,14 @@ def test_weekly_execute_decision_expires_with_short_lived_grant():
     default_expiry = datetime.fromisoformat(default["expires_at"].replace("Z", "+00:00"))
     assert timedelta(0) < weekly_expiry - datetime.now(UTC) <= timedelta(hours=1)
     assert default_expiry - weekly_expiry > timedelta(hours=12)
+    change = bot_run_service.build_decision_from_interrupt(
+        change_chunk,
+        run_id="run-weekly-change",
+        required_actor_uid="user-weekly",
+    )
+    change_expiry = datetime.fromisoformat(change["expires_at"].replace("Z", "+00:00"))
+    assert timedelta(0) < change_expiry - datetime.now(UTC) <= timedelta(hours=1)
+    assert change["tool"]["resource"] == "周期纠正：2026-W52 → 2026-W51；原因：误选周期"
     short = bot_run_service.build_decision_from_interrupt(
         chunk,
         run_id="run-weekly",
@@ -289,6 +327,28 @@ def test_weekly_execute_is_really_interrupted_by_hitl():
         result = middleware.after_model({"messages": [message]}, None)
     assert interrupt.called is True
     assert result["messages"][0].tool_calls[0]["name"] == "execute_weekly_report_operation"
+
+
+def test_weekly_change_request_is_really_interrupted_by_hitl():
+    middleware = create_tool_approval_middleware("default", plane_bound=True)
+    message = AIMessage(
+        content="",
+        tool_calls=[
+            {
+                "name": "request_weekly_report_change",
+                "args": {"kind": "VOID"},
+                "id": "call-change",
+                "type": "tool_call",
+            }
+        ],
+    )
+    with patch(
+        "langchain.agents.middleware.human_in_the_loop.interrupt",
+        return_value={"decisions": [{"type": "approve"}]},
+    ) as interrupt:
+        result = middleware.after_model({"messages": [message]}, None)
+    assert interrupt.called is True
+    assert result["messages"][0].tool_calls[0]["name"] == "request_weekly_report_change"
 
 
 def test_weekly_report_envelope_validation():

@@ -470,8 +470,8 @@ def _weekly_report_lines(plane_runtime: dict) -> list[str]:
     if expires_at:
         lines.append(f"- 授权到期：{expires_at}")
     lines.append(
-        "- 写入操作先读取周报上下文并生成不可变提案，execute_weekly_report_operation 执行前会请求用户确认；"
-        "不要绕过确认或伪造写入回执。"
+        "- 正文写入先生成不可变提案并由 execute_weekly_report_operation 确认；周期纠正或作废先调用 "
+        "preview_weekly_report_change，再由 request_weekly_report_change 请求确认；不得绕过确认、自行批准或伪造回执。"
     )
     return lines
 

@@ -29,8 +29,20 @@ WEEKLY_REPORT_BOT_TOOL_NAMES = (
     "prepare_weekly_report_operation",
     "execute_weekly_report_operation",
     "get_weekly_report_operation",
+    "preview_weekly_report_change",
+    "request_weekly_report_change",
+    "list_weekly_report_changes",
+    "get_weekly_report_change",
+    "withdraw_weekly_report_change",
 )
 PLANE_WEEKLY_REPORT_EXECUTE_TOOL = "execute_weekly_report_operation"
+PLANE_WEEKLY_REPORT_APPROVAL_TOOL_NAMES = frozenset(
+    {
+        PLANE_WEEKLY_REPORT_EXECUTE_TOOL,
+        "request_weekly_report_change",
+        "withdraw_weekly_report_change",
+    }
+)
 # 只读工具名前缀：与老平台 Permission.ALLOW 集合对齐。
 PLANE_READ_ONLY_PREFIXES = (
     "plane_list_",
@@ -470,7 +482,7 @@ async def build_plane_weekly_report_tools(
             client,
             by_name[name],
             strict=True,
-            requires_approval=name == PLANE_WEEKLY_REPORT_EXECUTE_TOOL,
+            requires_approval=name in PLANE_WEEKLY_REPORT_APPROVAL_TOOL_NAMES,
         )
         for name in allowed
     ]

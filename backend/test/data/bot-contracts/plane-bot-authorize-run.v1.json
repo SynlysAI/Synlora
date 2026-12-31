@@ -40,15 +40,15 @@
         "token": { "type": "string", "minLength": 1, "maxLength": 4096 },
         "allowed_actions": {
           "type": "array",
-          "items": { "enum": ["read_reports", "save_draft", "submit"] },
+          "items": { "enum": ["read_reports", "save_draft", "submit", "change_reports"] },
           "uniqueItems": true,
-          "maxItems": 3
+          "maxItems": 4
         },
         "allowed_tools": {
           "type": "array",
           "items": { "type": "string", "maxLength": 80 },
           "uniqueItems": true,
-          "maxItems": 4
+          "maxItems": 8
         },
         "expires_at": { "type": "string", "format": "date-time" }
       }

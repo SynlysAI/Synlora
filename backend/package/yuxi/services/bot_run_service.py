@@ -30,7 +30,11 @@ from yuxi.services.bot_config import (
 )
 from yuxi.services.bot_errors import BotError
 from yuxi.services.input_message_service import build_chat_input_message
-from yuxi.services.plane_mcp_client import store_plane_mcp_token, store_plane_weekly_report_token
+from yuxi.services.plane_mcp_client import (
+    PLANE_WEEKLY_REPORT_APPROVAL_TOOL_NAMES,
+    store_plane_mcp_token,
+    store_plane_weekly_report_token,
+)
 from yuxi.services.project_service import create_implicit_project
 from yuxi.services.run_queue_service import list_run_stream_events, publish_cancel_signals
 from yuxi.services.workdir_service import resolve_conversation_workdir_binding
@@ -355,16 +359,20 @@ def build_decision_from_interrupt(
                 args_text = json.dumps(args, ensure_ascii=False)
             except (TypeError, ValueError):
                 args_text = ""
+            name = str(request.get("name") or request.get("tool") or "tool")
+            resource = str(request.get("resource") or "")
+            if not resource and name == "request_weekly_report_change":
+                resource = _weekly_change_approval_summary(args)
             normalized_requests.append(
                 {
-                    "name": str(request.get("name") or request.get("tool") or "tool"),
+                    "name": name,
                     "args": args_text,
-                    "resource": str(request.get("resource") or ""),
+                    "resource": resource,
                 }
             )
         if not normalized_requests:
             return None
-        if any(request["name"] == "execute_weekly_report_operation" for request in normalized_requests):
+        if any(request["name"] in PLANE_WEEKLY_REPORT_APPROVAL_TOOL_NAMES for request in normalized_requests):
             default_expiry = now + timedelta(hours=1)
         action_count = len(normalized_requests)
         first = normalized_requests[0]
@@ -427,6 +435,28 @@ def build_decision_from_interrupt(
                 "questions": normalized,
             }
     return None
+
+
+def _weekly_change_approval_summary(args: dict[str, Any]) -> str:
+    """把周报变更工具参数压缩成审批卡可直接阅读的摘要。"""
+    kind = str(args.get("kind") or "").upper()
+    items = args.get("items") if isinstance(args.get("items"), list) else []
+    changes = []
+    for item in items[:10]:
+        if not isinstance(item, dict):
+            continue
+        source = str(item.get("source_period_key") or item.get("report_id") or "").strip()
+        target = str(item.get("target_period_key") or "").strip()
+        if source and target:
+            changes.append(f"{source} → {target}")
+        elif source:
+            changes.append(source)
+    label = "周期纠正" if kind == "PERIOD_MAPPING" else "申请作废"
+    summary = f"{label}：{'、'.join(changes)}" if changes else f"{label}：{kind or '周报变更'}"
+    reason = str(args.get("reason") or "").strip()
+    if reason:
+        summary += f"；原因：{reason}"
+    return summary[:500]
 
 
 def extract_result_envelope(text: str) -> dict[str, Any] | None:

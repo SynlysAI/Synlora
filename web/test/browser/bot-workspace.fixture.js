@@ -171,6 +171,7 @@ const state = {
   listChatCalls: 0,
   getInstanceCalls: 0,
   dispatchCalls: 0,
+  dispatchPayloads: [],
   failItemsOnce: false,
   failChatOnce: false,
   nextDispatch: null,
@@ -190,6 +191,14 @@ if (scenario === 'timeline') {
   state.chat = [activeItem]
   state.events['item-active'] = timelineEvents
   state.instance.counts = { needs_you: 0, in_progress: 1, suggested: 0, planned: 0 }
+}
+if (scenario === 'weekly') {
+  state.instance = clone(instance)
+  state.instance.bot_slug = 'plane-weekly-report'
+  state.instance.display.name = '个人周报'
+  state.instance.automation_state = 'none'
+  state.instance.bot.capabilities.roles = ['research.weekly_report']
+  state.instance.bot.capabilities.result_kind = 'report'
 }
 if (scenario === 'memory') {
   state.instance.memory_enabled = true
@@ -357,8 +366,9 @@ botApi.getItem = async (itemId) => {
   return clone(item)
 }
 botApi.itemEvents = async (itemId) => ({ events: clone(state.events[itemId] || []) })
-botApi.dispatch = async (_instanceId, intent, _params, doneMeans) => {
+botApi.dispatch = async (_instanceId, intent, params, doneMeans) => {
   state.dispatchCalls += 1
+  state.dispatchPayloads.push(clone(params))
   dispatchSequence += 1
   const item = state.nextDispatch
     ? clone(state.nextDispatch)

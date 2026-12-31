@@ -208,6 +208,11 @@
         {{ actionError }}
       </p>
       <div class="composer-box" :class="{ 'is-disabled': !instanceActive }">
+        <WeeklyReportDispatchFields
+          v-if="weeklyBot"
+          v-model="weeklyDispatch"
+          :disabled="!instanceActive || sending"
+        />
         <label for="bot-chat-message" class="composer-label">交给它一件事</label>
         <textarea
           id="bot-chat-message"
@@ -269,6 +274,7 @@ import { ArrowUp, ChevronDown, Loader2 } from '@lucide/vue'
 import BotAvatar from '@/components/BotAvatar.vue'
 import BotDecisionCard from '@/components/bots/BotDecisionCard.vue'
 import BotTimeline from '@/components/bots/BotTimeline.vue'
+import WeeklyReportDispatchFields from '@/components/bots/WeeklyReportDispatchFields.vue'
 import MarkdownPreview from '@/components/common/MarkdownPreview.vue'
 import { botApi } from '@/apis/bot_api'
 import { useVisiblePolling } from '@/composables/useVisiblePolling'
@@ -276,6 +282,12 @@ import { botChatComposerState, botChatMessage, botChatShouldPoll } from '@/utils
 import { prepareBotMarkdown } from '@/utils/botMarkdown'
 import { botDisplayName } from '@/utils/bot_mentions'
 import { botDispatchReceipt, botEntryHints, botIsArchived, botStatusDetail } from '@/utils/botPresentation'
+import {
+  buildWeeklyReportDispatch,
+  isWeeklyReportBot,
+  resetWeeklyReportDispatch,
+  weeklyReportDispatchDefaults
+} from '@/utils/weeklyReportDispatch'
 
 const props = defineProps({
   instance: { type: Object, required: true }
@@ -289,6 +301,7 @@ const loading = ref(false)
 const loadError = ref('')
 const syncWarning = ref('')
 const draft = ref('')
+const weeklyDispatch = ref(weeklyReportDispatchDefaults())
 const doneMeans = ref('')
 const showCriterion = ref(false)
 const sending = ref(false)
@@ -302,6 +315,7 @@ let polling = false
 let disposed = false
 
 const botName = computed(() => botDisplayName(props.instance))
+const weeklyBot = computed(() => isWeeklyReportBot(props.instance))
 const instanceActive = computed(
   () => props.instance.status === 'ACTIVE' && !botIsArchived(props.instance)
 )
@@ -587,6 +601,13 @@ const send = async () => {
   if (sendDisabled.value) return
   const intent = draft.value.trim()
   if (!intent) return
+  const weeklyParams = weeklyBot.value
+    ? buildWeeklyReportDispatch(weeklyDispatch.value)
+    : { params: null, error: '' }
+  if (weeklyParams.error) {
+    actionError.value = weeklyParams.error
+    return
+  }
   sending.value = true
   actionError.value = ''
   dispatchNotice.value = null
@@ -594,7 +615,7 @@ const send = async () => {
     const item = await botApi.dispatch(
       props.instance.instance_id,
       intent,
-      null,
+      weeklyParams.params,
       doneMeans.value.trim()
     )
     items.value = [...items.value, item]
@@ -605,6 +626,7 @@ const send = async () => {
     if (!receipt.keepDraft) {
       draft.value = ''
       doneMeans.value = ''
+      if (weeklyBot.value) resetWeeklyReportDispatch(weeklyDispatch.value)
       showCriterion.value = false
       await resetComposerHeight()
     }

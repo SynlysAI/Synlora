@@ -441,6 +441,34 @@ async def test_weekly_report_tools_use_dedicated_header_and_allowlist(monkeypatc
 
 
 @pytest.mark.asyncio
+async def test_weekly_change_tools_require_approval_before_request(monkeypatch):
+    token = "pwr_" + "a" * 40
+    tool_defs = [
+        {"name": "preview_weekly_report_change", "description": "预览变更", "inputSchema": {}},
+        {"name": "request_weekly_report_change", "description": "申请变更", "inputSchema": {}},
+        {"name": "get_weekly_report_change", "description": "读取变更", "inputSchema": {}},
+    ]
+
+    class FakeClient:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        async def list_tools(self):
+            return tool_defs
+
+    monkeypatch.setattr(client_mod, "load_plane_weekly_report_token", lambda _t: _async(token))
+    monkeypatch.setattr(client_mod, "PlaneUnifiedMcpClient", FakeClient)
+    tools = await client_mod.build_plane_weekly_report_tools(
+        "thread-weekly-change",
+        {
+            "url": "https://plane.test/weekly-report-agent/mcp/",
+            "allowed_tools": [tool["name"] for tool in tool_defs],
+        },
+    )
+    assert [tool.metadata["requires_approval"] for tool in tools] == [False, True, False]
+
+
+@pytest.mark.asyncio
 async def test_weekly_report_tools_fail_closed_without_token(monkeypatch):
     monkeypatch.setattr(client_mod, "load_plane_weekly_report_token", lambda _t: _async(""))
     with pytest.raises(client_mod.PlaneMcpError, match="周报 MCP 凭证缺失"):

@@ -40,9 +40,13 @@ def create_tool_approval_middleware(
     if plane_bound:
         from yuxi.services.plane_auth_service import plane_config
         from yuxi.services.plane_context_service import DATA_PROPOSAL_TOOL
-        from yuxi.services.plane_mcp_client import PLANE_WEEKLY_REPORT_EXECUTE_TOOL, PLANE_WRITE_TOOL_NAMES
+        from yuxi.services.plane_mcp_client import (
+            PLANE_WEEKLY_REPORT_APPROVAL_TOOL_NAMES,
+            PLANE_WRITE_TOOL_NAMES,
+        )
 
-        interrupt_on[PLANE_WEEKLY_REPORT_EXECUTE_TOOL] = {"allowed_decisions": _ALLOWED_DECISIONS}
+        for name in sorted(PLANE_WEEKLY_REPORT_APPROVAL_TOOL_NAMES):
+            interrupt_on[name] = {"allowed_decisions": _ALLOWED_DECISIONS}
 
         if getattr(plane_config, "plane_write_tools_enabled", False):
             # Data Agent 的提案只创建不可变提案、不改业务数据：确认在提案卡上完成，
@@ -58,14 +62,15 @@ def create_tool_approval_middleware(
 
 
 def create_weekly_report_tool_approval_middleware():
-    """周报只审批正式写入工具，不拦截任何通用后端工具。"""
-    from yuxi.services.plane_mcp_client import PLANE_WEEKLY_REPORT_EXECUTE_TOOL
+    """周报只审批正式写入与变更申请工具，不拦截任何通用后端工具。"""
+    from yuxi.services.plane_mcp_client import PLANE_WEEKLY_REPORT_APPROVAL_TOOL_NAMES
 
     return HumanInTheLoopMiddleware(
         {
-            PLANE_WEEKLY_REPORT_EXECUTE_TOOL: {
+            name: {
                 "allowed_decisions": _ALLOWED_DECISIONS,
             }
+            for name in sorted(PLANE_WEEKLY_REPORT_APPROVAL_TOOL_NAMES)
         }
     )
 
