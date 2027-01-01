@@ -356,6 +356,9 @@ async def get_draft(draft_id: str) -> dict[str, Any]:
 
 def _draft_apply_fields(draft: dict[str, Any], payload: dict[str, Any]) -> tuple[str, dict[str, Any], dict[str, Any]]:
     """从草稿与确认载荷构造 Agent 与实例输入，供首次应用和重放共用。"""
+    from yuxi.services import bot_service
+
+    bot_service.reject_retired_look_around(payload)
     if any(key in payload for key in ("plane_workspace", "ask_scope", "ask_user_ids")):
         raise BotError("bot_forbidden", "工作区绑定与谁能问只能由 Plane 工作区设置管理")
     name = str(payload.get("name") or draft.get("name") or "").strip()
@@ -384,7 +387,6 @@ def _draft_apply_fields(draft: dict[str, Any], payload: dict[str, Any]) -> tuple
         "visibility": visibility,
         "approval_mode": payload.get("approval_mode"),
         "memory_enabled": bool((declaration.get("memory") or {}).get("enabled", False)),
-        "look_around_enabled": bool(payload.get("look_around_enabled", False)),
         "memory_upkeep_enabled": bool(payload.get("memory_upkeep_enabled", False)),
         "concurrency_limit": payload.get("concurrency_limit"),
         "daily_unattended_limit": payload.get("daily_unattended_limit"),

@@ -7,7 +7,7 @@ import json
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import and_, delete, func, or_, select, text
+from sqlalchemy import and_, delete, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -16,6 +16,8 @@ from yuxi.storage.postgres.models_business import (
     AgentRun,
     BotAutomation,
     BotDefinitionRevision,
+    BotDispatchSample,
+    BotExecutionAttempt,
     BotInstance,
     BotItem,
     BotItemEvent,
@@ -606,6 +608,60 @@ class BotRepository:
         )
         return list(result.scalars().all())
 
+    async def list_business_automations(self, instance_id: str) -> list[BotAutomation]:
+        """列出业务自动化；记忆维护计划不属于业务自动化。"""
+        result = await self.db.execute(
+            select(BotAutomation)
+            .where(
+                BotAutomation.instance_id == str(instance_id),
+                BotAutomation.kind != "MEMORY_UPKEEP",
+            )
+            .order_by(BotAutomation.created_at.asc(), BotAutomation.id.asc())
+        )
+        return list(result.scalars().all())
+
+    async def list_memory_maintenance_plans(self, instance_id: str) -> list[BotAutomation]:
+        """列出实例的全部记忆维护计划（含已暂停的存量行）。"""
+        result = await self.db.execute(
+            select(BotAutomation)
+            .where(
+                BotAutomation.instance_id == str(instance_id),
+                BotAutomation.kind == "MEMORY_UPKEEP",
+            )
+            .order_by(BotAutomation.created_at.asc(), BotAutomation.id.asc())
+        )
+        return list(result.scalars().all())
+
+    async def advance_memory_maintenance_watermark(self, instance_id: str, *, checked_through: datetime) -> None:
+        """把实例全部记忆维护计划的水位推进到本次检查位置。"""
+        await self.db.execute(
+            update(BotAutomation)
+            .where(
+                BotAutomation.instance_id == str(instance_id),
+                BotAutomation.kind == "MEMORY_UPKEEP",
+                or_(BotAutomation.last_run_at.is_(None), BotAutomation.last_run_at < checked_through),
+            )
+            .values(last_run_at=checked_through)
+        )
+
+    async def list_paused_memory_maintenance_plans(self) -> list[BotAutomation]:
+        """列出实例开关仍开启但被暂停的记忆维护计划（含升级前的存量行）。"""
+        result = await self.db.execute(
+            select(BotAutomation)
+            .join(BotInstance, BotInstance.id == BotAutomation.instance_id)
+            .where(
+                BotAutomation.kind == "MEMORY_UPKEEP",
+                BotAutomation.enabled.is_(False),
+                BotInstance.status == "ACTIVE",
+                BotInstance.archived_at.is_(None),
+                BotInstance.memory_enabled.is_(True),
+                BotInstance.memory_upkeep_enabled.is_(True),
+            )
+            .order_by(BotAutomation.instance_id.asc(), BotAutomation.id.asc())
+            .with_for_update(skip_locked=True, of=BotAutomation)
+        )
+        return list(result.scalars().all())
+
     async def list_event_automations(self, instance_ids: list[str]) -> list[BotAutomation]:
         """列出启用中的事件自动化，供触发匹配与订阅同步使用。"""
         if not instance_ids:
@@ -628,6 +684,25 @@ class BotRepository:
             .join(BotInstance, BotInstance.id == BotAutomation.instance_id)
             .where(
                 BotAutomation.enabled.is_(True),
+                BotAutomation.kind != "MEMORY_UPKEEP",
+                BotAutomation.next_run_at.is_not(None),
+                BotAutomation.next_run_at <= now,
+                BotInstance.status == "ACTIVE",
+                BotInstance.archived_at.is_(None),
+            )
+            .order_by(BotAutomation.next_run_at.asc(), BotAutomation.id.asc())
+            .with_for_update(skip_locked=True, of=BotAutomation)
+            .limit(1)
+        )
+
+    async def claim_due_memory_maintenance(self, *, now: datetime) -> BotAutomation | None:
+        """行锁领取一条到期的记忆维护计划；业务自动化不领取维护计划。"""
+        return await self.db.scalar(
+            select(BotAutomation)
+            .join(BotInstance, BotInstance.id == BotAutomation.instance_id)
+            .where(
+                BotAutomation.enabled.is_(True),
+                BotAutomation.kind == "MEMORY_UPKEEP",
                 BotAutomation.next_run_at.is_not(None),
                 BotAutomation.next_run_at <= now,
                 BotInstance.status == "ACTIVE",
@@ -686,6 +761,74 @@ class BotRepository:
                 BotMemoryRevision.request_id == str(request_id),
             )
         )
+
+    async def list_owner_memory_revisions(
+        self, instance_id: str, *, since: datetime, until: datetime, limit: int
+    ) -> list[BotMemoryRevision]:
+        """返回窗口内启用者写入的记忆修订（不含维护产出）；多取一条用于判断是否溢出。"""
+        result = await self.db.scalars(
+            select(BotMemoryRevision)
+            .where(
+                BotMemoryRevision.instance_id == str(instance_id),
+                BotMemoryRevision.author_kind == "owner",
+                BotMemoryRevision.created_at > since,
+                BotMemoryRevision.created_at <= until,
+            )
+            .order_by(BotMemoryRevision.created_at.asc(), BotMemoryRevision.id.asc())
+            .limit(limit + 1)
+        )
+        return list(result.all())
+
+    async def list_memory_review_events(
+        self, instance_id: str, *, since: datetime, until: datetime, limit: int
+    ) -> list[BotItemEvent]:
+        """返回窗口内的记忆审阅决定事件；多取一条用于判断是否溢出。"""
+        result = await self.db.scalars(
+            select(BotItemEvent)
+            .where(
+                BotItemEvent.instance_id == str(instance_id),
+                BotItemEvent.type == "memory.reviewed",
+                BotItemEvent.created_at > since,
+                BotItemEvent.created_at <= until,
+            )
+            .order_by(BotItemEvent.created_at.asc(), BotItemEvent.seq.asc())
+            .limit(limit + 1)
+        )
+        return list(result.all())
+
+    async def list_dispatch_samples(
+        self, instance_id: str, *, since: datetime, until: datetime, limit: int
+    ) -> list[BotDispatchSample]:
+        """返回窗口内的人工派发抽检样本；多取一条用于判断是否溢出。"""
+        result = await self.db.scalars(
+            select(BotDispatchSample)
+            .where(
+                BotDispatchSample.instance_id == str(instance_id),
+                BotDispatchSample.created_at > since,
+                BotDispatchSample.created_at <= until,
+            )
+            .order_by(BotDispatchSample.created_at.asc(), BotDispatchSample.id.asc())
+            .limit(limit + 1)
+        )
+        return list(result.all())
+
+    async def list_committed_execution_attempts(
+        self, instance_id: str, *, since: datetime, until: datetime, limit: int
+    ) -> list[BotExecutionAttempt]:
+        """返回窗口内由用户接受的提案的成功执行结果；无人值守自动执行不算用户确认。多取一条用于判断是否溢出。"""
+        result = await self.db.scalars(
+            select(BotExecutionAttempt)
+            .where(
+                BotExecutionAttempt.instance_id == str(instance_id),
+                BotExecutionAttempt.status == "COMMITTED",
+                BotExecutionAttempt.accept_request_id.notlike("auto-accept:%"),
+                BotExecutionAttempt.updated_at > since,
+                BotExecutionAttempt.updated_at <= until,
+            )
+            .order_by(BotExecutionAttempt.updated_at.asc(), BotExecutionAttempt.id.asc())
+            .limit(limit + 1)
+        )
+        return list(result.all())
 
     # ------------------------------------------------------------------ 重试队列
     async def enqueue_call(

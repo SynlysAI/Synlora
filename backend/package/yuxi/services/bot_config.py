@@ -32,7 +32,9 @@ ITEM_EVENT_TYPES = (
     "memory.updated",
     "memory.reviewed",
 )
-AUTOMATION_KINDS = ("SCHEDULE", "EVENT", "LOOK_AROUND", "MEMORY_UPKEEP")
+# 可新建的业务自动化种类；LOOK_AROUND 与 MEMORY_UPKEEP 只保留为存量事实。
+CREATABLE_AUTOMATION_KINDS = ("SCHEDULE", "EVENT")
+RETIRED_AUTOMATION_KINDS = ("LOOK_AROUND", "MEMORY_UPKEEP")
 RUN_KINDS = ("dispatch", "automation", "event", "look_around", "memory_upkeep")
 # 无值守运行：只装配只读工具、不提问不审批、以启用者身份取授权。
 UNATTENDED_RUN_KINDS = ("automation", "event", "look_around", "memory_upkeep")
@@ -80,6 +82,8 @@ INCREMENTAL_POLL_SECONDS = 300
 INCREMENTAL_RETRY_SECONDS = 60
 INCREMENTAL_MAX_ATTEMPTS = 3
 INCREMENTAL_LEASE_SECONDS = 300
+# 记忆维护：单次检查在每个来源读取的已确认候选上限，超出部分留到下次检查。
+MEMORY_CANDIDATE_LIMIT = 20
 
 # M5 观测阈值；可由部署环境覆盖，测试直接传入显式阈值验证触发与恢复。
 DEFAULT_OBSERVATION_WINDOW_HOURS = 24

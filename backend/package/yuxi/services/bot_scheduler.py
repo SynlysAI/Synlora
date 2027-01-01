@@ -16,6 +16,7 @@ from yuxi.repositories.bot_repository import BotRepository
 from yuxi.services import (
     bot_automation_service,
     bot_collaboration_service,
+    bot_memory_service,
     bot_run_service,
     bot_service,
     plane_bot_client,
@@ -142,10 +143,21 @@ async def _skip_reason(db, *, instance: BotInstance, automation: BotAutomation, 
     return None
 
 
-async def _claim_due(db, *, now: datetime) -> tuple[BotAutomation, datetime] | None:
-    """行锁领取一条到期自动化并在同一事务内推进下次到期时间。"""
+async def _claim_due(db, *, now: datetime, maintenance: bool = False) -> tuple[BotAutomation, datetime] | None:
+    """行锁领取一条到期计划并在同一事务内推进下次到期时间。
+
+    Args:
+        db: 当前数据库会话。
+        now: 领取时间。
+        maintenance: 为真时领取记忆维护计划；维护计划的水位由维护服务推进，这里不改 ``last_run_at``。
+
+    Returns:
+        到期计划与它原定的触发时间；没有到期计划时为 None。
+    """
     repo = BotRepository(db)
-    automation = await repo.claim_due_automation(now=now)
+    automation = await (
+        repo.claim_due_memory_maintenance(now=now) if maintenance else repo.claim_due_automation(now=now)
+    )
     if automation is None:
         return None
     scheduled_for = automation.next_run_at or now
@@ -155,7 +167,8 @@ async def _claim_due(db, *, now: datetime) -> tuple[BotAutomation, datetime] | N
         automation.enabled = False
         automation.next_run_at = None
         logger.error("已停用无法计算下次触发时间的 Bot 自动化: automation=%s", automation.id)
-    automation.last_run_at = now
+    if not maintenance:
+        automation.last_run_at = now
     automation.updated_at = now
     await db.commit()
     return automation, scheduled_for
@@ -187,8 +200,6 @@ async def claim_and_run_due_automations(*, limit: int = 20) -> dict[str, int]:
                 automation.last_status = "skipped"
                 automation.last_item_id = None
                 automation.last_run_at = now
-                if automation.kind == "MEMORY_UPKEEP" and reason in ("instance_busy", "user_concurrency_limit"):
-                    automation.next_run_at = now + timedelta(minutes=10)
                 await db.commit()
                 summary["skipped"] += 1
                 continue
@@ -230,6 +241,99 @@ async def claim_and_run_due_automations(*, limit: int = 20) -> dict[str, int]:
             automation.last_status = "queued" if item.status == "PLANNED" else "started"
             automation.last_item_id = str(item.id)
             automation.last_run_at = now
+            await db.commit()
+            summary["started"] += 1
+    return summary
+
+
+async def claim_and_run_memory_maintenance(*, limit: int = 20) -> dict[str, int]:
+    """领取到期的记忆维护计划并按新增已确认候选决定是否运行；无候选时不创建事项或运行。"""
+    summary = {"due": 0, "started": 0, "skipped": 0, "failed": 0}
+    if not bots_enabled():
+        return summary
+    async with pg_manager.get_async_session_context() as db:
+        await bot_memory_service.resume_paused_plans(db, now=utc_now_naive())
+    for _ in range(max(0, limit)):
+        async with pg_manager.get_async_session_context() as db:
+            claimed = await _claim_due(db, now=utc_now_naive(), maintenance=True)
+            if claimed is None:
+                break
+            automation, scheduled_for = claimed
+            automation_id = str(automation.id)
+        summary["due"] += 1
+        async with pg_manager.get_async_session_context() as db:
+            try:
+                automation = await BotRepository(db).get_automation(automation_id, lock=True)
+                if automation is None:
+                    continue
+                instance = await BotRepository(db).get_instance(str(automation.instance_id))
+                if instance is None:
+                    continue
+                now = utc_now_naive()
+                reason = await _skip_reason(db, instance=instance, automation=automation, now=now)
+                if reason is not None:
+                    # 推迟时保留候选水位，只记录原因并把下次检查推后。
+                    automation.last_status = "skipped"
+                    automation.last_item_id = None
+                    if reason in ("instance_busy", "user_concurrency_limit"):
+                        automation.next_run_at = now + timedelta(minutes=10)
+                    await db.commit()
+                    summary["skipped"] += 1
+                    continue
+                maintenance = await bot_memory_service.evaluate_maintenance(
+                    db, instance=instance, automation=automation, now=now
+                )
+                if maintenance is None:
+                    await db.commit()
+                    summary["skipped"] += 1
+                    continue
+                item = await bot_service.start_unattended_run(
+                    db,
+                    instance=instance,
+                    automation=automation,
+                    request_id=_stable_id("botmem", f"{automation.id}:{scheduled_for.isoformat()}"),
+                    maintenance=maintenance,
+                )
+            except BotError as exc:
+                try:
+                    automation.last_status = exc.code
+                    automation.last_item_id = None
+                    await db.commit()
+                except ObjectDeletedError as vanished:
+                    # 维护计划已被并发删除：丢弃本次记账，不中断后续到期领取。
+                    await db.rollback()
+                    summary["failed"] += 1
+                    logger.info(
+                        "bot memory maintenance vanished: automation=%s error=%s",
+                        automation_id,
+                        type(vanished).__name__,
+                    )
+                    continue
+                summary["failed"] += 1
+                logger.info("bot memory maintenance denied: automation=%s code=%s", automation_id, exc.code)
+                continue
+            except ObjectDeletedError as vanished:
+                # 维护计划已被并发删除：丢弃本次记账，不中断后续到期领取。
+                await db.rollback()
+                summary["failed"] += 1
+                logger.info(
+                    "bot memory maintenance vanished: automation=%s error=%s",
+                    automation_id,
+                    type(vanished).__name__,
+                )
+                continue
+            except Exception:
+                await db.rollback()
+                automation = await BotRepository(db).get_automation(automation_id, lock=True)
+                if automation is not None:
+                    automation.last_status = "run_failed"
+                    automation.last_item_id = None
+                    await db.commit()
+                summary["failed"] += 1
+                logger.error("bot memory maintenance failed: automation=%s", automation_id, exc_info=True)
+                continue
+            automation.last_status = "queued" if item.status == "PLANNED" else "started"
+            automation.last_item_id = str(item.id)
             await db.commit()
             summary["started"] += 1
     return summary
@@ -759,6 +863,7 @@ async def reconcile_bots() -> dict[str, Any]:
         summary["incremental"] = await poll_incremental_automations()
         summary["events"] = await claim_and_run_event_work()
         summary["due"] = await claim_and_run_due_automations()
+        summary["maintenance"] = await claim_and_run_memory_maintenance()
     except Exception:
         logger.error("bot reconcile failed", exc_info=True)
     return summary

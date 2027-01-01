@@ -620,9 +620,9 @@ async def test_dispatch_params_inherits_schedule_automation(monkeypatch):
             self.rows = rows
             self.calls = 0
 
-        async def list_automations(self, instance_id):
+        async def list_business_automations(self, instance_id):
             self.calls += 1
-            return self.rows
+            return [row for row in self.rows if row.kind != "MEMORY_UPKEEP"]
 
     enabled_schedule = SimpleNamespace(
         kind="SCHEDULE",
@@ -635,7 +635,8 @@ async def test_dispatch_params_inherits_schedule_automation(monkeypatch):
         params={"project_query": "旧项目", "max_tasks_per_project": 10},
     )
     look_around = SimpleNamespace(kind="LOOK_AROUND", enabled=True, params={"project_query": "四处看看"})
-    repo = _Repo([look_around, disabled_schedule, enabled_schedule])
+    upkeep = SimpleNamespace(kind="MEMORY_UPKEEP", enabled=True, params={"project_query": "记忆维护"})
+    repo = _Repo([look_around, upkeep, disabled_schedule, enabled_schedule])
     monkeypatch.setattr(bot_service, "BotRepository", lambda db: repo)
 
     assert await bot_service._dispatch_params(None, instance=instance, params=None) == {
@@ -652,13 +653,14 @@ async def test_dispatch_params_inherits_schedule_automation(monkeypatch):
     ) == {"project_query": "另一个项目", "max_tasks_per_project": 5}
     assert repo.calls == 2
 
-    # 没有启用的 SCHEDULE 时退到任一 SCHEDULE，再退到任一启用的自动化，最后才是 schema 默认值。
-    monkeypatch.setattr(bot_service, "BotRepository", lambda db: _Repo([look_around, disabled_schedule]))
+    # 没有启用的 SCHEDULE 时退到任一 SCHEDULE，再退到任一启用的业务自动化，最后才是 schema 默认值；
+    # 记忆维护计划不参与派发参数继承。
+    monkeypatch.setattr(bot_service, "BotRepository", lambda db: _Repo([look_around, upkeep, disabled_schedule]))
     assert await bot_service._dispatch_params(None, instance=instance, params=None) == {
         "project_query": "旧项目",
         "max_tasks_per_project": 10,
     }
-    monkeypatch.setattr(bot_service, "BotRepository", lambda db: _Repo([look_around]))
+    monkeypatch.setattr(bot_service, "BotRepository", lambda db: _Repo([look_around, upkeep]))
     assert await bot_service._dispatch_params(None, instance=instance, params=None) == {
         "project_query": "四处看看",
         "max_tasks_per_project": 30,

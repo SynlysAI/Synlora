@@ -46,9 +46,9 @@ from yuxi.services.bot_avatar_service import validate_avatar
 from yuxi.services.bot_capability_runtime import parse_catalog
 from yuxi.services.bot_collaboration_client import APPROVAL_CONSTRAINT_KEYS
 from yuxi.services.bot_config import (
-    AUTOMATION_KINDS,
     BIND_RETRY_SECONDS,
     CLOSE_NOTE_LIMIT,
+    CREATABLE_AUTOMATION_KINDS,
     DECISION_TTL_HOURS,
     DEDUP_WINDOW_HOURS,
     DEFAULT_CONCURRENCY_LIMIT,
@@ -62,6 +62,7 @@ from yuxi.services.bot_config import (
     MAX_ASK_INSTANCE_IDS,
     MAX_PAGE_SIZE,
     OUTBOX_RETRY_SECONDS,
+    RETIRED_AUTOMATION_KINDS,
     SUMMARY_LIMIT,
     TITLE_LIMIT,
     UNATTENDED_ITEM_SOURCES,
@@ -119,7 +120,6 @@ LAST_RUN_STATUS_MAP = {
     "skipped": "skipped",
 }
 FILTER_KEYS = ("chain_ids", "project_ids", "statuses", "severity")
-LOOK_AROUND_TIMES = ("08:00", "12:00", "16:00", "20:00")
 CHAT_HISTORY_ITEMS = 6
 CHAT_HISTORY_TEXT_LIMIT = 1200
 TOPIC_PATROL_ROLE = "research.topic_patrol"
@@ -175,6 +175,12 @@ def _require_automation_plane_binding(instance: BotInstance, kind: str) -> None:
             "bot_plane_binding_required",
             "该 Bot 的自动化需要先接入 Plane 工作区",
         )
+
+
+def reject_retired_look_around(payload: dict[str, Any]) -> None:
+    """四处看看开关已退出实例设置：显式开启时失败关闭，关闭值按存量事实忽略。"""
+    if payload.get("look_around_enabled"):
+        raise BotError("bot_setting_retired", "四处看看已改为增量发现策略，请新建事件自动化并声明订阅")
 
 
 def _require_topic_patrol_context(instance: BotInstance, envelope: dict[str, Any]) -> None:
@@ -1696,8 +1702,8 @@ def _validate_notification(value: Any) -> dict[str, Any]:
         raise BotError("bot_invalid_request", f"notification 不合法：{exc}") from exc
 
 
-def _default_toggle_schedule(instance: BotInstance, kind: str) -> dict[str, Any]:
-    """返回四处看看或夜间整理的协议默认周期。"""
+def _default_maintenance_schedule(instance: BotInstance) -> dict[str, Any]:
+    """返回夜间记忆整理的协议默认周期。"""
     defaults = (instance.manifest_snapshot or {}).get("automation_defaults") or {}
     manifest_schedule = defaults.get("schedule") if isinstance(defaults, dict) else None
     timezone_name = "Asia/Shanghai"
@@ -1706,58 +1712,35 @@ def _default_toggle_schedule(instance: BotInstance, kind: str) -> dict[str, Any]
             timezone_name = validate_schedule(manifest_schedule)["timezone"]
         except BotError:
             pass
-    if kind == "LOOK_AROUND":
-        return validate_schedule(
-            {
-                "every": "workdays",
-                "at": LOOK_AROUND_TIMES[0],
-                "times": list(LOOK_AROUND_TIMES),
-                "timezone": timezone_name,
-            }
-        )
     return validate_schedule({"every": "daily", "at": "03:00", "timezone": timezone_name})
 
 
-async def _ensure_toggle_automations(
-    db: AsyncSession,
-    *,
-    instance: BotInstance,
-    kinds: list[str],
-    now: datetime | None = None,
-) -> None:
-    """为刚开启的开关补默认自动化；已有同类自动化时保留用户配置。"""
-    if not kinds:
-        return
+async def _ensure_memory_maintenance_plan(db: AsyncSession, *, instance: BotInstance, now: datetime) -> None:
+    """实例刚开启夜间记忆整理时补建维护计划；已有计划时保留用户配置。"""
     repo = BotRepository(db)
-    existing_kinds = {row.kind for row in await repo.list_automations(str(instance.id))}
-    current = now or utc_now_naive()
-    params = validate_params(_params_schema(instance), {})
-    for kind in kinds:
-        if kind in existing_kinds:
-            continue
-        schedule = _default_toggle_schedule(instance, kind)
-        request_id = f"default-{kind.lower()}-{instance.id}"
-        automation = BotAutomation(
-            id=str(uuid.uuid4()),
-            instance_id=str(instance.id),
-            kind=kind,
-            schedule=schedule,
-            params=dict(params),
-            events=[],
-            enabled=True,
-            next_run_at=next_run_at(schedule, after=current),
-            revision=1,
-            creation_request_id=request_id,
-            created_at=current,
-            updated_at=current,
-        )
-        try:
-            async with db.begin_nested():
-                await repo.add_automation(automation)
-        except IntegrityError:
-            # 并发开启开关时由唯一创建键收敛，不把重复默认项暴露成 500。
-            continue
-        existing_kinds.add(kind)
+    if any(row.kind == "MEMORY_UPKEEP" for row in await repo.list_automations(str(instance.id))):
+        return
+    schedule = _default_maintenance_schedule(instance)
+    automation = BotAutomation(
+        id=str(uuid.uuid4()),
+        instance_id=str(instance.id),
+        kind="MEMORY_UPKEEP",
+        schedule=schedule,
+        params=validate_params(_params_schema(instance), {}),
+        events=[],
+        enabled=True,
+        next_run_at=next_run_at(schedule, after=now),
+        revision=1,
+        creation_request_id=f"default-memory_upkeep-{instance.id}",
+        created_at=now,
+        updated_at=now,
+    )
+    try:
+        async with db.begin_nested():
+            await repo.add_automation(automation)
+    except IntegrityError:
+        # 并发开启开关时由唯一创建键收敛，不把重复计划暴露成 500。
+        return
 
 
 async def _ensure_pending_scope_approval(
@@ -1824,6 +1807,7 @@ async def create_instance(
         inherit_plane_workspace: 未显式提供工作区时，为已绑定 Plane 的用户自动继承其唯一工作区。
     """
     require_enabled()
+    reject_retired_look_around(payload)
     request_id = _require_request_id(payload.get("request_id"))
     bot_slug = _require_text(payload.get("bot_slug"), "bot_slug", 64)
     agent, published, automation_state = await resolve_bot(
@@ -1875,16 +1859,11 @@ async def create_instance(
             "avatar": display_avatar,
         },
         "memory_enabled": bool(payload.get("memory_enabled", (published.get("memory") or {}).get("enabled", False))),
-        "look_around_enabled": bool(payload.get("look_around_enabled", False)),
         "memory_upkeep_enabled": bool(payload.get("memory_upkeep_enabled", False)),
         "concurrency_limit": concurrency_limit,
         "daily_unattended_limit": daily_limit,
     }
-    enabled_toggle_kinds = [
-        kind
-        for kind, field in (("LOOK_AROUND", "look_around_enabled"), ("MEMORY_UPKEEP", "memory_upkeep_enabled"))
-        if intent[field]
-    ]
+    upkeep_enabled = bool(intent["memory_upkeep_enabled"])
     if intent["memory_upkeep_enabled"] and not intent["memory_enabled"]:
         raise BotError("bot_invalid_request", "夜间记忆整理要求先启用实例记忆")
     if notification:
@@ -1930,12 +1909,6 @@ async def create_instance(
                     "ask_scope": archived.plane_ask_scope or "members",
                     "ask_user_ids": list(archived.plane_ask_user_ids or []),
                 }
-    if intent["look_around_enabled"]:
-        probe = BotInstance(
-            manifest_snapshot=published,
-            plane_workspace_id=(plane_workspace or {}).get("workspace_id"),
-        )
-        _require_automation_plane_binding(probe, "LOOK_AROUND")
 
     workspace_key = str((plane_workspace or {}).get("workspace_id") or "")
     now = utc_now_naive()
@@ -1991,10 +1964,7 @@ async def create_instance(
         raise BotError("bot_request_conflict", "同一作用域已存在其他用户的 Bot 实例")
     if scoped is not None and scoped.status != "INVALID" and scoped.archived_at is None:
         # 同一作用域只允许一个实例：重复启用返回既有实例，不悄悄改权限。
-        previous_toggles = {
-            "LOOK_AROUND": bool(scoped.look_around_enabled),
-            "MEMORY_UPKEEP": bool(scoped.memory_upkeep_enabled),
-        }
+        previous_upkeep = bool(scoped.memory_upkeep_enabled)
         if (
             commit
             and plane_workspace
@@ -2007,21 +1977,12 @@ async def create_instance(
             scoped.plane_workspace_slug = str(plane_workspace.get("workspace_slug") or "")
             scoped.plane_ask_scope = str(plane_workspace.get("ask_scope") or "members")
             scoped.plane_ask_user_ids = list(plane_workspace.get("ask_user_ids") or [])
-            for field in ("memory_enabled", "look_around_enabled", "memory_upkeep_enabled"):
+            for field in ("memory_enabled", "memory_upkeep_enabled"):
                 if field in payload:
                     setattr(scoped, field, bool(payload[field]))
-            if "look_around_enabled" in payload and scoped.look_around_enabled:
-                _require_automation_plane_binding(scoped, "LOOK_AROUND")
             if scoped.memory_upkeep_enabled and not scoped.memory_enabled:
                 raise BotError("bot_invalid_request", "夜间记忆整理要求先启用实例记忆")
-            enabled_now = [
-                kind
-                for kind, field in (
-                    ("LOOK_AROUND", "look_around_enabled"),
-                    ("MEMORY_UPKEEP", "memory_upkeep_enabled"),
-                )
-                if getattr(scoped, field) and not previous_toggles[kind]
-            ]
+            enabled_now = bool(scoped.memory_upkeep_enabled) and not previous_upkeep
             if enabled_now and automation_state != "approved":
                 raise BotError("bot_unattended_not_approved", "该 Bot 的无值守运行尚未获批准")
             if "concurrency_limit" in payload:
@@ -2043,7 +2004,8 @@ async def create_instance(
             scoped.creation_intent_hash = intent_hash
             scoped.revision = int(scoped.revision) + 1
             scoped.updated_at = now
-            await _ensure_toggle_automations(db, instance=scoped, kinds=enabled_now, now=now)
+            if enabled_now:
+                await _ensure_memory_maintenance_plan(db, instance=scoped, now=now)
             if resolution is not None and resolution["pending"]:
                 # 既有实例的申请可能已被驳回或取代；提前返回前补建，owner 才能再次申请。
                 await _ensure_pending_scope_approval(
@@ -2076,7 +2038,7 @@ async def create_instance(
             if scoped.status == "ACTIVE":
                 await sync_instance_subscriptions(db, instance=scoped)
         return scoped
-    if enabled_toggle_kinds and automation_state != "approved":
+    if upkeep_enabled and automation_state != "approved":
         raise BotError("bot_unattended_not_approved", "该 Bot 的无值守运行尚未获批准")
     snapshot = json.loads(json.dumps(published, ensure_ascii=False))
     if scoped is not None:
@@ -2100,7 +2062,6 @@ async def create_instance(
         instance.archived_at = None
         instance.approval_mode = approval_mode
         instance.memory_enabled = intent["memory_enabled"]
-        instance.look_around_enabled = intent["look_around_enabled"]
         instance.memory_upkeep_enabled = intent["memory_upkeep_enabled"]
         instance.concurrency_limit = concurrency_limit
         instance.daily_unattended_limit = daily_limit
@@ -2132,7 +2093,6 @@ async def create_instance(
             invalid_reason="",
             approval_mode=approval_mode,
             memory_enabled=intent["memory_enabled"],
-            look_around_enabled=intent["look_around_enabled"],
             memory_upkeep_enabled=intent["memory_upkeep_enabled"],
             concurrency_limit=concurrency_limit,
             daily_unattended_limit=daily_limit,
@@ -2167,8 +2127,8 @@ async def create_instance(
         if approval.status != "PENDING":
             # request_id 命中已裁决的历史申请时，create 会原样返回它；范围待审批却没有待裁决申请。
             raise BotError("bot_request_conflict", "该 request_id 已用于已裁决的范围申请，请重新提交")
-    if enabled_toggle_kinds:
-        await _ensure_toggle_automations(db, instance=instance, kinds=enabled_toggle_kinds, now=now)
+    if upkeep_enabled:
+        await _ensure_memory_maintenance_plan(db, instance=instance, now=now)
     if commit:
         await db.commit()
         if plane_workspace:
@@ -2337,6 +2297,7 @@ async def update_instance(
     """更新设置、可见性、暂停与恢复；``revision`` 不匹配时返回 409。"""
     require_enabled()
     await require_manage_instance(db, user=user, instance=instance)
+    reject_retired_look_around(payload)
     # 与归档、裁决共用同一实例行锁：并发归档提交后不能继续按旧状态写入。
     locked_instance = await BotRepository(db).get_instance(str(instance.id), lock=True)
     if locked_instance is not None:
@@ -2378,10 +2339,7 @@ async def update_instance(
         "department_ids": list(instance.team_department_ids or []),
         "user_uids": list(instance.team_user_uids or []),
     }
-    old_toggles = {
-        "LOOK_AROUND": bool(instance.look_around_enabled),
-        "MEMORY_UPKEEP": bool(instance.memory_upkeep_enabled),
-    }
+    old_upkeep = bool(instance.memory_upkeep_enabled)
 
     requested_visibility = old_visibility
     if "visibility" in payload:
@@ -2486,22 +2444,12 @@ async def update_instance(
             instance.display_name = name
         if "avatar" in display:
             instance.display_avatar = validate_avatar(display.get("avatar"))
-    for field in ("memory_enabled", "look_around_enabled", "memory_upkeep_enabled"):
+    for field in ("memory_enabled", "memory_upkeep_enabled"):
         if field in payload:
             setattr(instance, field, bool(payload[field]))
-    if "look_around_enabled" in payload and instance.look_around_enabled:
-        probe = BotInstance(
-            manifest_snapshot=instance.manifest_snapshot,
-            plane_workspace_id=new_plane_ws or None,
-        )
-        _require_automation_plane_binding(probe, "LOOK_AROUND")
     if instance.memory_upkeep_enabled and not instance.memory_enabled:
         raise BotError("bot_invalid_request", "夜间记忆整理要求先启用实例记忆")
-    newly_enabled = [
-        kind
-        for kind, field in (("LOOK_AROUND", "look_around_enabled"), ("MEMORY_UPKEEP", "memory_upkeep_enabled"))
-        if getattr(instance, field) and not old_toggles[kind]
-    ]
+    newly_enabled = bool(instance.memory_upkeep_enabled) and not old_upkeep
     if newly_enabled:
         _agent, _published, automation_state = await resolve_bot(db, bot_slug=instance.bot_slug)
         if automation_state != "approved":
@@ -2550,7 +2498,8 @@ async def update_instance(
     instance.last_request_id = request_id
     instance.last_intent_hash = intent_hash
     instance.updated_at = utc_now_naive()
-    await _ensure_toggle_automations(db, instance=instance, kinds=newly_enabled, now=instance.updated_at)
+    if newly_enabled:
+        await _ensure_memory_maintenance_plan(db, instance=instance, now=instance.updated_at)
     if resolution is not None and resolution["pending"]:
         approval = await bot_scope_service.create_scope_approval(
             db,
@@ -3147,6 +3096,7 @@ async def create_item(
     done_means: str | None = None,
     collaboration: dict[str, Any] | None = None,
     bot_thread_id: str | None = None,
+    maintenance: dict[str, Any] | None = None,
 ) -> BotItem:
     """新建一条事项并写 ``item.created``；``done_means`` 记录完成标准。"""
     if source not in ITEM_SOURCES:
@@ -3190,12 +3140,13 @@ async def create_item(
             "params": dict(params or {}),
             **({"target": dict(target)} if target else {}),
             **({"collaboration_digest": _intent_hash(collaboration)} if collaboration is not None else {}),
+            **({"maintenance": dict(maintenance)} if maintenance else {}),
         },
     )
     return item
 
 
-async def _created_item_payload(db: AsyncSession, *, item: BotItem) -> dict[str, Any]:
+async def created_item_payload(db: AsyncSession, *, item: BotItem) -> dict[str, Any]:
     """读取事项创建事件里的任务参数与目标，供幂等比较和重跑恢复。"""
     events = await BotRepository(db).list_item_events(str(item.id), limit=1)
     if events and events[0].type == "item.created" and isinstance(events[0].payload, dict):
@@ -3390,28 +3341,36 @@ async def complete_item(
     summary: str,
     source_key: str | None = None,
 ) -> None:
-    """运行成功终态：写结果；四处看看保留为只读发现，其余关闭为完成。"""
+    """运行成功终态：写结果；发现类运行只保留只读发现，其余关闭为完成。"""
     from yuxi.services.bot_run_service import envelope_evidence_refs
 
+    discovery = await _is_incremental_discovery(db, item=item)
+    recent_since = utc_now_naive() - timedelta(hours=DEDUP_WINDOW_HOURS)
     item.run_status = str(run.status)
     item.summary = (summary or "")[:SUMMARY_LIMIT] or None
     finding_ids: list[str] = []
+    # 本次运行登记了新发现，或存在无法登记的发现；全部是近期重复时保持 False。
+    novel_finding = False
     if envelope is not None:
+        raw_findings = envelope.get("findings") if isinstance(envelope, dict) else None
+        has_findings = isinstance(raw_findings, list) and bool(raw_findings)
         item.result = {
             "envelope": envelope,
             "landed_refs": [],
-            **({"kind": "finding"} if item.source == "LOOK_AROUND" else {}),
+            # 增量发现没有发现时不标成发现；存量四处看看保持原标记。
+            **({"kind": "finding"} if item.source == "LOOK_AROUND" or (discovery and has_findings) else {}),
         }
         item.evidence_refs = envelope_evidence_refs(envelope)
-        raw_findings = envelope.get("findings") if isinstance(envelope, dict) else None
-        if isinstance(raw_findings, list) and raw_findings:
+        if has_findings:
             from yuxi.services import bot_continuity_service
 
             for raw_finding in raw_findings[:50]:
                 if not isinstance(raw_finding, dict):
+                    novel_finding = True
                     continue
                 evidence_refs = raw_finding.get("evidence_refs")
                 if not isinstance(evidence_refs, list) or not evidence_refs:
+                    novel_finding = True
                     continue
                 canonical = json.dumps(
                     raw_finding,
@@ -3437,8 +3396,11 @@ async def complete_item(
                         run_id=str(run.id),
                     )
                 except BotError:
+                    novel_finding = True
                     continue
                 finding_ids.append(str(finding.id))
+                if str(finding.run_id or "") == str(run.id) or finding.created_at < recent_since:
+                    novel_finding = True
     await _record_run_activity(
         db,
         item=item,
@@ -3454,25 +3416,32 @@ async def complete_item(
         source_key=f"{source_key}:completed" if source_key else None,
     )
     emit_result = envelope is not None
-    look_around_empty = False
-    look_around_duplicate = False
+    finding_empty = False
+    finding_duplicate = False
     if item.source == "LOOK_AROUND":
         findings = envelope.get("findings") if isinstance(envelope, dict) else None
         if not isinstance(findings, list) or not findings:
-            look_around_empty = True
+            finding_empty = True
             emit_result = False
         else:
             dedup_key = _look_around_dedup_key(envelope, summary)
-            since = utc_now_naive() - timedelta(hours=DEDUP_WINDOW_HOURS)
             existing = await BotRepository(db).find_recent_dedup_item(
                 instance_id=str(item.instance_id),
                 dedup_key=dedup_key,
-                since=since,
+                since=recent_since,
             )
             item.dedup_key = dedup_key
-            look_around_duplicate = existing is not None and str(existing.id) != str(item.id)
-            if look_around_duplicate:
+            finding_duplicate = existing is not None and str(existing.id) != str(item.id)
+            if finding_duplicate:
                 emit_result = False
+    elif discovery:
+        findings = envelope.get("findings") if isinstance(envelope, dict) else None
+        if not isinstance(findings, list) or not findings:
+            finding_empty = True
+            emit_result = False
+        elif not novel_finding:
+            finding_duplicate = True
+            emit_result = False
     if emit_result:
         await append_item_event(
             db,
@@ -3481,17 +3450,17 @@ async def complete_item(
             payload={"result": item.result, "evidence_refs": item.evidence_refs},
             source_key=f"{source_key}:result" if source_key else None,
         )
-    if item.source == "LOOK_AROUND":
-        if look_around_empty:
+    if item.source == "LOOK_AROUND" or discovery:
+        if finding_empty:
             await _close(
                 db,
                 item=item,
                 reason="completed",
-                summary="四处看看未发现需要处理的问题",
+                summary="未发现需要处理的问题",
                 source_key=source_key,
             )
             return
-        if look_around_duplicate:
+        if finding_duplicate:
             await _close(db, item=item, reason="superseded", summary="与近期发现重复，已合并", source_key=source_key)
             return
         await _close(db, item=item, reason="completed", source_key=source_key)
@@ -3501,6 +3470,15 @@ async def complete_item(
 
         await bot_memory_service.apply_upkeep_output(db, item=item, text=summary)
     await _close(db, item=item, reason="completed", source_key=source_key)
+
+
+async def _is_incremental_discovery(db: AsyncSession, *, item: BotItem) -> bool:
+    """判断事项是否属于增量发现：声明 findings 结果的实例上的事件自动化运行。"""
+    if item.source != "EVENT":
+        return False
+    instance = await BotRepository(db).get_instance(str(item.instance_id))
+    capabilities = ((instance.manifest_snapshot if instance is not None else None) or {}).get("capabilities") or {}
+    return capabilities.get("result_kind") == "findings"
 
 
 async def fail_item(
@@ -4301,7 +4279,7 @@ async def _dispatch_replay_item(
     existing = await BotRepository(db).get_item_by_creation_request(request_id)
     if existing is None:
         return None
-    created = await _created_item_payload(db, item=existing)
+    created = await created_item_payload(db, item=existing)
     stored_params = dict(created.get("params") or {})
     explicit = dict(explicit_params or {})
     if (
@@ -4473,7 +4451,7 @@ async def _dispatch_params(
     explicit = dict(params or {})
     inherited: dict[str, Any] = {}
     if isinstance(properties, dict) and properties and set(properties) - set(explicit):
-        rows = await BotRepository(db).list_automations(str(instance.id))
+        rows = await BotRepository(db).list_business_automations(str(instance.id))
         preferred = next((row for row in rows if row.kind == "SCHEDULE" and row.enabled), None)
         preferred = preferred or next((row for row in rows if row.kind == "SCHEDULE"), None)
         preferred = preferred or next((row for row in rows if row.enabled), None)
@@ -4827,6 +4805,8 @@ async def rerun_item(
         raise BotError("bot_instance_archived", "该 Bot 已移除，请先重新启用")
     if item.status != "CLOSED":
         raise BotError("bot_invalid_request", "只有已关闭的事项可以重跑")
+    if item.source == "MEMORY_UPKEEP":
+        raise BotError("bot_automation_kind_retired", "夜间记忆整理由 Bot 记忆维护接管，不能重跑维护事项")
     kind = SOURCE_TO_RUN_KIND.get(item.source, "dispatch")
     intent_text = _require_text(intent or item.intent or item.title, "intent", INTENT_LIMIT)
     rerun_marker = f"rerun:{item.id}:{user.uid}"
@@ -4859,7 +4839,7 @@ async def rerun_item(
     await _require_run_capacity(db, instance=instance, run_uid=run_uid, lock=False)
     _require_automation_plane_binding(instance, item.source)
     agent, _published, _state = await resolve_bot(db, bot_slug=instance.bot_slug)
-    created = await _created_item_payload(db, item=item)
+    created = await created_item_payload(db, item=item)
     params = validate_params(_params_schema(instance), created.get("params") or {})
     target = dict(created["target"]) if isinstance(created.get("target"), dict) else None
     requester = (
@@ -5209,17 +5189,18 @@ async def create_automation(
     request_id = _require_request_id(payload.get("request_id"))
     await require_manage_instance(db, user=user, instance=instance)
     kind = str(payload.get("kind") or "")
-    if kind not in AUTOMATION_KINDS:
-        raise BotError("bot_automation_invalid", f"kind 只能是 {'、'.join(AUTOMATION_KINDS)}")
+    if kind in RETIRED_AUTOMATION_KINDS:
+        raise BotError(
+            "bot_automation_kind_retired",
+            "四处看看已改为增量发现策略，请新建事件自动化并声明订阅；夜间记忆整理由记忆维护接管",
+        )
+    if kind not in CREATABLE_AUTOMATION_KINDS:
+        raise BotError("bot_automation_invalid", f"kind 只能是 {'、'.join(CREATABLE_AUTOMATION_KINDS)}")
     await _require_unattended_allowed(
         db,
         instance=instance,
         allow_pending_binding=allow_pending_binding,
     )
-    if kind == "LOOK_AROUND" and not instance.look_around_enabled:
-        raise BotError("bot_automation_invalid", "实例尚未启用「四处看看」")
-    if kind == "MEMORY_UPKEEP" and not instance.memory_upkeep_enabled:
-        raise BotError("bot_automation_invalid", "实例尚未启用夜间记忆整理")
     repo = BotRepository(db)
     title = f"{instance.display_name} · {kind}"[:255]
     from yuxi.services import bot_automation_service
@@ -5317,6 +5298,8 @@ async def update_automation(
     require_enabled()
     _require_request_id(payload.get("request_id"))
     await require_manage_instance(db, user=user, instance=instance)
+    if automation.kind == "MEMORY_UPKEEP":
+        raise BotError("bot_automation_kind_retired", "夜间记忆整理由 Bot 记忆维护接管，请在实例记忆设置中开关")
     locked = await BotRepository(db).get_automation(str(automation.id), lock=True)
     if locked is None:
         raise BotError("bot_automation_invalid", "自动化不存在")
@@ -5337,8 +5320,6 @@ async def update_automation(
         _require_automation_plane_binding(instance, automation.kind)
         if automation.kind == "LOOK_AROUND" and not instance.look_around_enabled:
             raise BotError("bot_automation_invalid", "实例尚未启用「四处看看」")
-        if automation.kind == "MEMORY_UPKEEP" and (not instance.memory_enabled or not instance.memory_upkeep_enabled):
-            raise BotError("bot_automation_invalid", "实例尚未启用夜间记忆整理")
     if "schedule" in payload and automation.kind != "EVENT":
         automation.schedule = validate_schedule(payload.get("schedule"))
     if "events" in payload and automation.kind == "EVENT":
@@ -5385,6 +5366,8 @@ async def delete_automation(db: AsyncSession, *, user: User, instance: BotInstan
     """删除自动化（历史事项保留）。"""
     require_enabled()
     await require_manage_instance(db, user=user, instance=instance)
+    if automation.kind == "MEMORY_UPKEEP":
+        raise BotError("bot_automation_kind_retired", "夜间记忆整理由 Bot 记忆维护接管，请在实例记忆设置中开关")
     if getattr(instance, "archived_at", None):
         raise BotError("bot_instance_archived", "该 Bot 已移除，请先重新启用")
     await BotRepository(db).delete_automation(automation)
@@ -5393,7 +5376,7 @@ async def delete_automation(db: AsyncSession, *, user: User, instance: BotInstan
 
 
 async def list_automations(db: AsyncSession, *, instance: BotInstance) -> list[dict[str, Any]]:
-    rows = await BotRepository(db).list_automations(str(instance.id))
+    rows = await BotRepository(db).list_business_automations(str(instance.id))
     return [serialize_automation(row) for row in rows]
 
 
@@ -5553,12 +5536,13 @@ async def _existing_unattended_item(
     dedup_key: str | None,
     target: dict[str, Any] | None,
     collaboration: dict[str, Any] | None = None,
+    maintenance: dict[str, Any] | None = None,
 ) -> BotItem | None:
     """读取同一无值守请求已建事项，并拒绝同键复用为不同载荷。"""
     existing = await BotRepository(db).get_item_by_creation_request(request_id)
     if existing is None:
         return None
-    created = await _created_item_payload(db, item=existing)
+    created = await created_item_payload(db, item=existing)
     existing_target = dict(created["target"]) if isinstance(created.get("target"), dict) else None
     if (
         str(existing.instance_id) != str(instance.id)
@@ -5567,6 +5551,7 @@ async def _existing_unattended_item(
         or dict(created.get("params") or {}) != params
         or existing_target != target
         or created.get("collaboration_digest") != (_intent_hash(collaboration) if collaboration is not None else None)
+        or created.get("maintenance") != maintenance
     ):
         raise BotError("bot_request_conflict", "request_id 已被不同无值守运行复用")
     return existing
@@ -5583,14 +5568,34 @@ async def start_unattended_run(
     event_payload: dict[str, Any] | None = None,
     event_snapshot: dict[str, Any] | None = None,
     trigger_ref: str | None = None,
+    maintenance: dict[str, Any] | None = None,
 ) -> BotItem:
-    """按自动化发起一次无值守运行（并发与配额判断由调度层完成）。"""
+    """按自动化发起一次无值守运行（并发与配额判断由调度层完成）。
+
+    Args:
+        db: 调用方事务的数据库会话。
+        instance: 所属实例。
+        automation: 发起运行的自动化或记忆维护计划。
+        request_id: 幂等键。
+        dedup_key: 事件快照的稳定去重键。
+        target: 事件目标。
+        event_payload: 推送事件载荷。
+        event_snapshot: 交给运行任务信封的事件快照。
+        trigger_ref: 触发引用。
+        maintenance: 记忆维护本次检查的候选与水位；只用于记忆维护运行。
+
+    Returns:
+        本次运行的事项；同一 ``request_id`` 重放返回原事项。
+    """
     source = AUTOMATION_TO_SOURCE[automation.kind]
     automation_params = validate_params(_params_schema(instance), automation.params or {})
     from yuxi.services import bot_automation_service
 
     collaboration = bot_automation_service.automation_collaboration_request(automation)
     contract_collaboration = collaboration if bot_automation_service.automation_requires_contract(automation) else None
+    maintenance_record = (
+        {"checked_through": format_utc_datetime(maintenance["checked_through"])} if maintenance else None
+    )
     existing = await _existing_unattended_item(
         db,
         instance=instance,
@@ -5600,6 +5605,7 @@ async def start_unattended_run(
         dedup_key=dedup_key,
         target=target,
         collaboration=collaboration,
+        maintenance=maintenance_record,
     )
     if existing is not None:
         return existing
@@ -5643,13 +5649,16 @@ async def start_unattended_run(
         target=target,
         collaboration=collaboration,
         bot_thread_id=thread_id,
+        maintenance=maintenance_record,
     )
     prompt: str | None = None
     envelope: dict[str, Any] | None = None
     if source == "MEMORY_UPKEEP":
         from yuxi.services import bot_memory_service
 
-        prompt = await bot_memory_service.build_upkeep_prompt(db, instance=instance)
+        prompt = await bot_memory_service.build_upkeep_prompt(
+            db, instance=instance, candidates=list((maintenance or {}).get("candidates") or [])
+        )
     else:
         context: dict[str, Any] = {"source": source.lower()}
         if automation.schedule:
@@ -5728,6 +5737,8 @@ async def run_automation_now(
     require_enabled()
     request_id = _require_request_id(request_id)
     await require_manage_instance(db, user=user, instance=instance)
+    if automation.kind == "MEMORY_UPKEEP":
+        raise BotError("bot_automation_kind_retired", "夜间记忆整理由 Bot 记忆维护接管，请在实例记忆设置中开关")
     stable_request_id = "botnow-" + hashlib.sha256(f"{automation.id}:{request_id}".encode()).hexdigest()[:47]
     automation_params = validate_params(_params_schema(instance), automation.params or {})
     from yuxi.services import bot_automation_service
@@ -6044,6 +6055,7 @@ __all__ = [
     "create_automation",
     "create_instance",
     "create_item",
+    "created_item_payload",
     "decide_instance_scope_approval",
     "decision_expired",
     "delete_automation",
@@ -6075,6 +6087,7 @@ __all__ = [
     "reactivate_instance",
     "recent_dedup_exists",
     "refresh_instance_scope_now",
+    "reject_retired_look_around",
     "render_run_prompt",
     "require_askable",
     "require_enabled",

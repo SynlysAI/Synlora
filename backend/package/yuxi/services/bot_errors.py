@@ -102,6 +102,9 @@ ERROR_STATUS: dict[str, int] = {
     # M4-B 自动化事件快照、检查点与增量补查。
     "bot_event_snapshot_conflict": 409,
     "bot_checkpoint_conflict": 409,
+    # M4-D 策略迁移：固定自动化种类与四处看看开关已停止新建。
+    "bot_automation_kind_retired": 422,
+    "bot_setting_retired": 422,
 }
 
 
