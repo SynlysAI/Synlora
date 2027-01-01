@@ -83,6 +83,10 @@ ERROR_STATUS: dict[str, int] = {
     "bot_collaboration_request_conflict": 409,
     "bot_collaboration_unavailable": 503,
     "bot_execution_attempt_not_found": 404,
+    # M4-C 无人值守写入批准：平台管理员权限、批准不存在与能力禁止无人值守。
+    "bot_collaboration_admin_required": 403,
+    "bot_collaboration_approval_not_found": 404,
+    "bot_collaboration_unattended_forbidden": 422,
     # M4 持续协作事实层：Thread、Run 关联、发现与业务决定。
     "bot_thread_not_found": 404,
     "bot_thread_conflict": 409,

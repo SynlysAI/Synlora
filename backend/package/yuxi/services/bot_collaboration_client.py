@@ -22,6 +22,17 @@ from yuxi.services.plane_bot_client import resolve_plane_user_id
 from yuxi.storage.postgres.models_business import User
 
 COLLABORATION_API_PROTOCOL_VERSION = 1
+APPROVAL_SCHEMA_VERSION = "plane-bot-unattended-approval.v1"
+# 批准约束的字段集合与 Plane 的 ``_APPROVAL_CONSTRAINT_KEYS`` 一致；语义校验仍由 Plane 拥有。
+APPROVAL_CONSTRAINT_KEYS = frozenset(
+    {
+        "scope_relation_modes",
+        "target_kinds",
+        "target_object_ids",
+        "delivery_kinds",
+        "delivery_object_ids",
+    }
+)
 _TERMINAL_PLANE_CODES = frozenset(
     {
         "bot_collaboration_capability_unavailable",
@@ -46,9 +57,51 @@ _TERMINAL_PLANE_CODES = frozenset(
         "bot_collaboration_event_snapshot_invalid",
         "bot_collaboration_subscription_denied",
         "bot_collaboration_delivery_unverified",
+        "bot_collaboration_admin_required",
+        "bot_collaboration_approval_not_found",
+        "bot_collaboration_unattended_forbidden",
     }
 )
+_TERMINAL_PLANE_MESSAGES = {
+    "bot_collaboration_admin_required": "只有平台管理员可以管理无人值守写入批准",
+    "bot_collaboration_approval_not_found": "无人值守写入批准不存在",
+    "bot_collaboration_unattended_forbidden": "该能力不允许无人值守写入",
+}
 _SAFE_REASON = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+_APPROVAL_STATUSES = frozenset({"ACTIVE", "REVOKED"})
+_APPROVAL_EFFECTIVE_STATUSES = frozenset({"ACTIVE", "REVOKED", "INVALID"})
+_APPROVAL_ADMIN_KEYS = frozenset(
+    {
+        "schema_version",
+        "approval_id",
+        "instance_id",
+        "capability_id",
+        "capability_version",
+        "policy_revision",
+        "catalog_revision",
+        "constraints",
+        "status",
+        "effective_status",
+        "approved_by",
+        "approved_at",
+        "revoked_by",
+        "revoked_at",
+        "revoke_reason",
+    }
+)
+_APPROVAL_STATUS_KEYS = frozenset(
+    {
+        "schema_version",
+        "approval_id",
+        "instance_id",
+        "capability_id",
+        "capability_version",
+        "status",
+        "effective_status",
+        "revoked_at",
+        "revoke_reason",
+    }
+)
 _PROPOSAL_RESPONSE_REQUIRED = {
     "schema_version",
     "proposal_id",
@@ -113,7 +166,7 @@ def _command_error(response: httpx.Response) -> BotError:
     if code in _TERMINAL_PLANE_CODES:
         return BotError(
             code,
-            "Plane 拒绝了本次协作操作",
+            _TERMINAL_PLANE_MESSAGES.get(code, "Plane 拒绝了本次协作操作"),
             details={"reason": reason} if reason else None,
             status_code=response.status_code,
         )
@@ -427,3 +480,139 @@ async def execute_proposal(
     )
     _require_keys(body, _PROPOSAL_RESPONSE_REQUIRED, error_message="提案执行响应不完整")
     return body
+
+
+async def list_unattended_approvals(
+    db: AsyncSession,
+    *,
+    user: User,
+    workspace_id: str,
+    instance_id: str,
+) -> dict[str, Any]:
+    """读取实例的无人值守写入批准；平台管理员拿到完整记录，启用者只拿到状态。"""
+    body = await _request(
+        db,
+        user=user,
+        workspace_id=workspace_id,
+        method="GET",
+        path="unattended-approvals/",
+        params={"instance_id": str(instance_id)},
+    )
+    return _validate_approval_list(body, instance_id=str(instance_id))
+
+
+async def create_unattended_approval(
+    db: AsyncSession,
+    *,
+    user: User,
+    workspace_id: str,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    """由平台管理员创建绑定确切能力版本与约束的无人值守写入批准。"""
+    body = await _request(
+        db,
+        user=user,
+        workspace_id=workspace_id,
+        method="POST",
+        path="unattended-approvals/",
+        payload=payload,
+    )
+    return _validate_approval(body, instance_id=str(payload.get("instance_id") or ""))
+
+
+async def revoke_unattended_approval(
+    db: AsyncSession,
+    *,
+    user: User,
+    workspace_id: str,
+    approval_id: str,
+    reason: str,
+) -> dict[str, Any]:
+    """由平台管理员立即撤销一项无人值守写入批准。"""
+    body = await _request(
+        db,
+        user=user,
+        workspace_id=workspace_id,
+        method="POST",
+        path=f"unattended-approvals/{_require_uuid_text(approval_id, 'approval_id')}/revoke/",
+        payload={"reason": str(reason)},
+    )
+    return _validate_approval(body, instance_id=None)
+
+
+def _validate_approval_list(body: dict[str, Any], *, instance_id: str) -> dict[str, Any]:
+    """校验批准目录响应；协议、字段集合或实例不一致时失败关闭。"""
+    if str(body.get("schema_version") or "") != APPROVAL_SCHEMA_VERSION:
+        raise BotError("bot_collaboration_protocol_unsupported", "无人值守批准协议版本不受支持", status_code=409)
+    if set(body) != {"schema_version", "can_manage", "approvals"}:
+        raise BotError("bot_collaboration_unavailable", "无人值守批准目录响应不合法", status_code=503)
+    if not isinstance(body.get("can_manage"), bool):
+        raise BotError("bot_collaboration_unavailable", "无人值守批准管理标记不合法", status_code=503)
+    approvals = body.get("approvals")
+    if not isinstance(approvals, list) or len(approvals) > 200:
+        raise BotError("bot_collaboration_unavailable", "无人值守批准目录不合法", status_code=503)
+    return {
+        **body,
+        "approvals": [_validate_approval(item, instance_id=instance_id) for item in approvals],
+    }
+
+
+def _validate_approval(item: Any, *, instance_id: str | None) -> dict[str, Any]:
+    """校验一条批准记录；未知字段、非法标识或状态直接失败关闭，撤销相关字段允许为空。"""
+    if not isinstance(item, dict):
+        raise BotError("bot_collaboration_unavailable", "无人值守批准记录不合法", status_code=503)
+    keys = set(item)
+    if not _APPROVAL_STATUS_KEYS <= keys <= _APPROVAL_ADMIN_KEYS:
+        raise BotError("bot_collaboration_unavailable", "无人值守批准记录字段不合法", status_code=503)
+    if str(item.get("schema_version") or "") != APPROVAL_SCHEMA_VERSION:
+        raise BotError("bot_collaboration_protocol_unsupported", "无人值守批准协议版本不受支持", status_code=409)
+    _require_uuid_text(item.get("approval_id"), "approval_id")
+    record_instance_id = _require_uuid_text(item.get("instance_id"), "instance_id")
+    if instance_id is not None and record_instance_id != _require_uuid_text(instance_id, "instance_id"):
+        raise BotError("bot_collaboration_unavailable", "无人值守批准实例不匹配", status_code=503)
+    capability_id = str(item.get("capability_id") or "")
+    capability_version = str(item.get("capability_version") or "")
+    if not capability_id or len(capability_id) > 128 or not capability_version or len(capability_version) > 32:
+        raise BotError("bot_collaboration_unavailable", "无人值守批准能力版本不合法", status_code=503)
+    if (
+        str(item.get("status") or "") not in _APPROVAL_STATUSES
+        or str(item.get("effective_status") or "") not in _APPROVAL_EFFECTIVE_STATUSES
+    ):
+        raise BotError("bot_collaboration_unavailable", "无人值守批准状态不合法", status_code=503)
+    for field in ("policy_revision", "catalog_revision"):
+        if field in item and not 1 <= len(str(item[field] or "")) <= 128:
+            raise BotError("bot_collaboration_unavailable", "无人值守批准修订不合法", status_code=503)
+    if "constraints" in item and not isinstance(item["constraints"], dict):
+        raise BotError("bot_collaboration_unavailable", "无人值守批准约束不合法", status_code=503)
+    for field in ("approved_by", "revoked_by"):
+        if item.get(field) is not None:
+            _require_uuid_text(item[field], field)
+    if "approved_at" in item:
+        _require_optional_aware_time(item["approved_at"], "approved_at", allow_none=False)
+    if "revoked_at" in item:
+        _require_optional_aware_time(item["revoked_at"], "revoked_at", allow_none=True)
+    if item.get("revoke_reason") is not None and not isinstance(item["revoke_reason"], str):
+        raise BotError("bot_collaboration_unavailable", "无人值守批准撤销原因不合法", status_code=503)
+    return item
+
+
+def _require_uuid_text(value: Any, field: str) -> str:
+    """要求标识是 UUID 文本，避免由请求内容拼接服务路径或跨实例匹配。"""
+    try:
+        return str(UUID(str(value)))
+    except (TypeError, ValueError) as exc:
+        raise BotError("bot_collaboration_unavailable", f"无人值守批准 {field} 不合法", status_code=503) from exc
+
+
+def _require_optional_aware_time(value: Any, field: str, *, allow_none: bool) -> None:
+    """要求时间字段是带时区的 ISO 文本；``allow_none`` 决定是否接受空值。"""
+    if value is None:
+        if allow_none:
+            return
+        raise BotError("bot_collaboration_unavailable", f"无人值守批准 {field} 缺失", status_code=503)
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise BotError("bot_collaboration_unavailable", f"无人值守批准 {field} 不合法", status_code=503) from exc
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise BotError("bot_collaboration_unavailable", f"无人值守批准 {field} 缺少时区", status_code=503)
