@@ -4,6 +4,17 @@
 
 同一版本的多次更新按功能归并。后续修复某项功能引入的问题时，直接更新原条目，避免同一问题在多个位置重复出现。当前版本的条目优先说明用户影响、操作变化和验证边界；实现细节只保留对升级、排障或贡献有帮助的部分。
 
+## v0.40.0.dev1
+
+### 持续协作事实与自动化增量
+
+- business Schema 升到 v29：v28 新增 Thread、Turn、任务简报、Run 关联、只读发现、唯一业务决定与活动；v29 新增不可变事件快照、自动化工作项和检查点。`BotItem` 继续作为业务任务，Run 状态只归 AgentRun，事项 `run_status` 只保留旧响应投影。
+- 同一 Thread 可关联多个 Turn、Run 和后台活动；等待决策的 Run 不阻塞后继 Turn，各 Run 继续使用独立执行线程和 runtime scope。问题和目标等交互归业务决定，工具确认继续归 Run interrupt；Run 关闭、决定过期或修订不符时入口在创建执行尝试或 outbox 前失败关闭。
+- 自动化事件按 `(instance_id, dedup_key)` 保存不可变快照；推送与补查共用稳定去重和工作项。检查点只沿连续成功前缀推进，空页不创建事项或 Run，失败和部分成功保留未处理范围。自动运行可预绑定任务简报与交付位置，并在每次运行契约中沿用。
+- 新增 Plane 通用事件增量接口 `POST /api/research/workspaces/{workspace_id}/synlora/bot-collaboration/incremental/resolve/`，按已登记订阅和签名游标返回快照及摘要；`bot-collaboration.v1` 与 `bot-trigger.v1` 保持冻结。
+- 迁移从 business v27/v28 幂等升级到 v29，全新空库走完整迁移链；不伪造历史 Turn，不猜测历史目标、交付或自动化关系。部署新版前先运行 `storage-migrator` 并同步 Plane 17.5.0；未部署 92 与 93。取舍见 [持续协作事实层决策](./decisions/implemented/2027-01-01-bot-continuity-facts.md) 和 [自动化与增量决策](./decisions/implemented/2027-01-01-bot-automation-incremental.md)。
+- 验证：后端完整单测 3419 项通过（59 项跳过）；持续协作事实 16 项、Bot 账本 131 项、M3 集成 29 项、迁移 25 项通过；Plane 增量与领域契约 40 项通过；文档构建、工程契约与 Ruff 通过。
+
 ## v0.39.0.dev1
 
 ### 通用协作 Agent Bot：可信执行、提案确认与目录消费
