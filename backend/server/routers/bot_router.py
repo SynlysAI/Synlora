@@ -884,6 +884,53 @@ async def decide_bot_scope_approval(
     )
 
 
+@bot_router.get("/{instance_id}/unattended-approvals")
+async def list_bot_unattended_approvals(
+    instance_id: str,
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """无人值守写入批准：启用者只读状态，平台权限持有者读取完整记录。"""
+    return await bot_service.list_instance_unattended_approvals(db, user=user, instance_id=instance_id)
+
+
+@bot_router.get("/{instance_id}/capability-catalog")
+async def get_bot_capability_catalog(
+    instance_id: str,
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """实例所在工作区的精确能力目录；用于选择要批准的无人值守命令。"""
+    return await bot_service.list_instance_capability_catalog(db, user=user, instance_id=instance_id)
+
+
+@bot_router.post("/{instance_id}/unattended-approvals", status_code=201)
+async def create_bot_unattended_approval(
+    instance_id: str,
+    payload: dict = Body(...),
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """平台管理员为实例创建绑定确切能力版本与约束的无人值守写入批准。"""
+    return await bot_service.create_instance_unattended_approval(
+        db, user=user, instance_id=instance_id, payload=payload
+    )
+
+
+@bot_router.post("/{instance_id}/unattended-approvals/{approval_id}/revoke")
+async def revoke_bot_unattended_approval(
+    instance_id: str,
+    approval_id: str,
+    payload: dict = Body(...),
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """平台管理员立即撤销实例的一项无人值守写入批准。"""
+    return await bot_service.revoke_instance_unattended_approval(
+        db, user=user, instance_id=instance_id, approval_id=approval_id, payload=payload
+    )
+
+
 @bot_router.post("/{instance_id}/reactivate")
 async def reactivate_bot(
     instance_id: str,

@@ -40,9 +40,11 @@ from yuxi.repositories.agent_repository import (
 from yuxi.repositories.bot_repository import BotRepository, decode_cursor, encode_cursor
 from yuxi.repositories.department_repository import DepartmentRepository
 from yuxi.repositories.user_repository import UserRepository
-from yuxi.services import bot_scope_service, plane_bot_client
+from yuxi.services import bot_collaboration_client, bot_scope_service, plane_bot_client
 from yuxi.services.agent_config_service import prepare_agent_config_write
 from yuxi.services.bot_avatar_service import validate_avatar
+from yuxi.services.bot_capability_runtime import parse_catalog
+from yuxi.services.bot_collaboration_client import APPROVAL_CONSTRAINT_KEYS
 from yuxi.services.bot_config import (
     AUTOMATION_KINDS,
     BIND_RETRY_SECONDS,
@@ -1009,6 +1011,171 @@ async def decide_instance_scope_approval(
         # 范围生效后通知受众变化，需要把新的谁能问名单同步给 Plane。
         await bind_instance_now(db, instance=instance)
     return await bot_scope_service.governance_state(db, instance=instance)
+
+
+async def list_instance_unattended_approvals(db: AsyncSession, *, user: User, instance_id: str) -> dict[str, Any]:
+    """读取实例的无人值守写入批准；启用者只拿到状态，平台权限持有者拿到完整记录。
+
+    Args:
+        db: 调用方事务的数据库会话。
+        user: 启用者或平台权限持有者。
+        instance_id: 实例标识。
+
+    Returns:
+        Plane ``plane-bot-unattended-approval.v1`` 目录响应，含 ``can_manage`` 与批准列表。
+
+    Raises:
+        BotError: 实例不可见、尚未接入 Plane 工作区或 Plane 拒绝读取。
+    """
+    require_enabled()
+    instance = await _instance_for_governance(db, user=user, instance_id=instance_id)
+    return await bot_collaboration_client.list_unattended_approvals(
+        db,
+        user=user,
+        workspace_id=_require_unattended_approval_workspace(instance),
+        instance_id=str(instance.id),
+    )
+
+
+async def list_instance_capability_catalog(db: AsyncSession, *, user: User, instance_id: str) -> dict[str, Any]:
+    """读取实例所在工作区的精确能力目录，供管理员选择要批准的无人值守命令。
+
+    Args:
+        db: 调用方事务的数据库会话。
+        user: 启用者或平台权限持有者。
+        instance_id: 实例标识。
+
+    Returns:
+        目录快照，含目录修订、当前账号的平台批准资格与逐项能力描述。
+
+    Raises:
+        BotError: 实例不可见、尚未接入 Plane 工作区或目录不符合当前协议。
+    """
+    require_enabled()
+    instance = await _instance_for_governance(db, user=user, instance_id=instance_id)
+    catalog = parse_catalog(
+        await bot_collaboration_client.fetch_catalog(
+            db,
+            user=user,
+            workspace_id=_require_unattended_approval_workspace(instance),
+        )
+    )
+    return catalog.model_dump(mode="json")
+
+
+async def create_instance_unattended_approval(
+    db: AsyncSession, *, user: User, instance_id: str, payload: dict[str, Any]
+) -> dict[str, Any]:
+    """由平台管理员为实例创建绑定确切能力版本与约束的无人值守写入批准。
+
+    Args:
+        db: 调用方事务的数据库会话。
+        user: 平台权限持有者；Plane 仍按平台管理员复核。
+        instance_id: 实例标识。
+        payload: 请求体，含 ``request_id``、``capability_id``、``capability_version`` 与 ``constraints``。
+
+    Returns:
+        新建或同 ``request_id`` 重放的批准记录。
+
+    Raises:
+        BotError: 调用者越权、请求不合法、能力不允许无人值守或实例未接入 Plane 工作区。
+    """
+    require_enabled()
+    instance = await _instance_for_governance(db, user=user, instance_id=instance_id)
+    workspace_id = _require_unattended_approval_workspace(instance)
+    await bot_scope_service.require_platform_authority(db, user=user, workspace_id=workspace_id)
+    if set(payload) - {"request_id", "capability_id", "capability_version", "constraints"}:
+        raise BotError("bot_collaboration_invalid_request", "批准请求含未知字段")
+    return await bot_collaboration_client.create_unattended_approval(
+        db,
+        user=user,
+        workspace_id=workspace_id,
+        payload={
+            "request_id": _require_request_id(payload.get("request_id")),
+            "instance_id": str(instance.id),
+            "capability_id": _require_text(payload.get("capability_id"), "capability_id", 128),
+            "capability_version": _require_text(payload.get("capability_version"), "capability_version", 32),
+            "constraints": _normalize_approval_constraints(payload.get("constraints")),
+        },
+    )
+
+
+async def revoke_instance_unattended_approval(
+    db: AsyncSession, *, user: User, instance_id: str, approval_id: str, payload: dict[str, Any]
+) -> dict[str, Any]:
+    """由平台管理员立即撤销实例的一项无人值守写入批准。
+
+    Args:
+        db: 调用方事务的数据库会话。
+        user: 平台权限持有者；Plane 仍按平台管理员复核。
+        instance_id: 实例标识。
+        approval_id: 批准标识，必须属于该实例。
+        payload: 请求体，含可选 ``reason``。
+
+    Returns:
+        撤销后的批准记录。
+
+    Raises:
+        BotError: 调用者越权、批准不属于该实例或 Plane 拒绝撤销。
+    """
+    require_enabled()
+    instance = await _instance_for_governance(db, user=user, instance_id=instance_id)
+    workspace_id = _require_unattended_approval_workspace(instance)
+    await bot_scope_service.require_platform_authority(db, user=user, workspace_id=workspace_id)
+    if set(payload) - {"reason"}:
+        raise BotError("bot_collaboration_invalid_request", "撤销请求含未知字段")
+    try:
+        target_approval_id = str(uuid.UUID(str(approval_id)))
+    except (TypeError, ValueError) as exc:
+        raise BotError("bot_collaboration_invalid_request", "批准标识不合法") from exc
+    # Plane 的撤销按工作区生效；先确认批准属于该实例，避免误撤其他实例的批准。
+    listed = await bot_collaboration_client.list_unattended_approvals(
+        db,
+        user=user,
+        workspace_id=workspace_id,
+        instance_id=str(instance.id),
+    )
+    if not any(_same_approval_id(item.get("approval_id"), target_approval_id) for item in listed["approvals"]):
+        raise BotError("bot_collaboration_approval_not_found", "该实例没有这项无人值守写入批准")
+    return await bot_collaboration_client.revoke_unattended_approval(
+        db,
+        user=user,
+        workspace_id=workspace_id,
+        approval_id=str(approval_id),
+        reason=_require_text(payload.get("reason"), "reason", 500, required=False),
+    )
+
+
+def _require_unattended_approval_workspace(instance: BotInstance) -> str:
+    """无人值守写入批准由 Plane 工作区拥有；实例必须已接入工作区。"""
+    workspace_id = str(instance.plane_workspace_id or "")
+    if not workspace_id:
+        raise BotError("bot_plane_binding_required", "该实例尚未接入 Plane 工作区")
+    return workspace_id
+
+
+def _normalize_approval_constraints(value: Any) -> dict[str, list[str]]:
+    """按白名单规范化批准约束；子集、UUID 等语义校验仍由 Plane 拥有。"""
+    if not isinstance(value, dict) or set(value) - APPROVAL_CONSTRAINT_KEYS:
+        raise BotError("bot_collaboration_invalid_request", "批准约束不合法")
+    normalized: dict[str, list[str]] = {}
+    for key, items in value.items():
+        if (
+            not isinstance(items, list)
+            or len(items) > 100
+            or any(not isinstance(item, str) or not item or len(item) > 8192 for item in items)
+        ):
+            raise BotError("bot_collaboration_invalid_request", "批准约束取值不合法")
+        normalized[key] = list(dict.fromkeys(items))
+    return normalized
+
+
+def _same_approval_id(value: Any, target_approval_id: str) -> bool:
+    """按 UUID 归一比较批准标识，避免大小写或花括号差异误判为不存在。"""
+    try:
+        return str(uuid.UUID(str(value))) == target_approval_id
+    except (TypeError, ValueError):
+        return False
 
 
 async def _linked_plane_workspace_ids(db: AsyncSession, *, user: User) -> list[str]:
