@@ -757,6 +757,19 @@ async def project_bot_run(db: AsyncSession, *, item: BotItem) -> None:
     if run.status in ("completed", "failed", "cancelled"):
         if run.status == "completed":
             text = await _load_output_text(db, run)
+            if item.source == "MEMORY_UPKEEP":
+                # 维护产出是完整记忆正文：不按结果信封解析，也不受事项摘要长度限制；事项摘要仍由 complete_item 截断。
+                await service.complete_item(
+                    db,
+                    item=item,
+                    run=run,
+                    envelope=None,
+                    summary=text.strip(),
+                    source_key=f"run:{run.id}:terminal",
+                )
+                await enqueue_settle(db, item=item, run=run, status=run.status)
+                await db.commit()
+                return
             envelope = extract_result_envelope(text)
             trimmed = strip_optional_body(envelope, source=str(item.source or ""))
             if trimmed is not envelope:

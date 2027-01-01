@@ -9062,3 +9062,116 @@ async def test_memory_maintenance_candidates_carry_confirmed_feedback_and_skip_a
         await db.execute(delete(BotExecutionAttempt).where(BotExecutionAttempt.instance_id == str(instance.id)))
         await db.execute(delete(BotDispatchSample).where(BotDispatchSample.item_id == str(dispatched.id)))
         await db.commit()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "full_text",
+    [
+        "整理后的记忆：" + "甲" * 3000,
+        json.dumps(
+            {
+                "schema": "plane-agent-result.v1",
+                "task": "research.topic_patrol",
+                "run_id": "bot:1",
+                "summary": "短摘要",
+                "findings": [],
+                "report": {"markdown": "乙" * 3000},
+            },
+            ensure_ascii=False,
+        ),
+    ],
+    ids=["plain", "envelope"],
+)
+async def test_memory_maintenance_revision_keeps_full_output_beyond_summary_limit(env, full_text):
+    """维护产出的待审修订保留完整正文，不受事项摘要长度限制。"""
+    async with env.factory() as db:
+        user = await _user(db, env)
+        instance = await _create_instance(db, env, memory_upkeep_enabled=True)
+        plan = next(
+            row for row in await BotRepository(db).list_automations(str(instance.id)) if row.kind == "MEMORY_UPKEEP"
+        )
+        await bot_memory_service.write_memory(
+            db,
+            instance=instance,
+            user=user,
+            content="当前记忆",
+            request_id=f"memory-{uuid.uuid4().hex[:12]}",
+        )
+        plan.next_run_at = utc_now_naive() - timedelta(minutes=1)
+        await db.commit()
+
+        summary = await bot_scheduler.claim_and_run_memory_maintenance(limit=5)
+        assert summary["started"] == 1
+        items = await BotRepository(db).list_items(instance_ids=[str(instance.id)], limit=50)
+        run = await db.scalar(select(AgentRun).where(AgentRun.id == items[0].run_id))
+        message = Message(
+            conversation_id=run.conversation_id,
+            role="assistant",
+            content=full_text,
+            run_id=str(run.id),
+        )
+        db.add(message)
+        await db.flush()
+        run.output_message_id = message.id
+        run.status = "completed"
+        run.finished_at = utc_now_naive()
+        await db.commit()
+
+        await bot_run_service.project_bot_run(db, item=items[0])
+        await db.commit()
+
+        revisions = await BotRepository(db).list_memory_revisions(str(instance.id))
+        assert revisions[0].author_kind == "upkeep"
+        assert revisions[0].content == full_text
+        assert len(items[0].summary or "") <= 2000
+
+
+@pytest.mark.asyncio
+async def test_memory_maintenance_on_weekly_report_role_writes_pending_revision(env):
+    """周报角色实例的记忆维护不经过周报信封校验，整理产出直接成为待审修订。"""
+    async with env.factory() as db:
+        user = await _user(db, env)
+        instance = await _create_instance(db, env, memory_upkeep_enabled=True)
+        snapshot = dict(instance.manifest_snapshot or {})
+        capabilities = dict(snapshot.get("capabilities") or {})
+        capabilities["roles"] = ["research.weekly_report"]
+        instance.manifest_snapshot = {**snapshot, "capabilities": capabilities}
+        plan = next(
+            row for row in await BotRepository(db).list_automations(str(instance.id)) if row.kind == "MEMORY_UPKEEP"
+        )
+        await bot_memory_service.write_memory(
+            db,
+            instance=instance,
+            user=user,
+            content="当前记忆",
+            request_id=f"memory-{uuid.uuid4().hex[:12]}",
+        )
+        plan.next_run_at = utc_now_naive() - timedelta(minutes=1)
+        await db.commit()
+
+        summary = await bot_scheduler.claim_and_run_memory_maintenance(limit=5)
+        assert summary["started"] == 1
+        items = await BotRepository(db).list_items(instance_ids=[str(instance.id)], limit=50)
+        run = await db.scalar(select(AgentRun).where(AgentRun.id == items[0].run_id))
+        message = Message(
+            conversation_id=run.conversation_id,
+            role="assistant",
+            content="整理后的记忆",
+            run_id=str(run.id),
+        )
+        db.add(message)
+        await db.flush()
+        run.output_message_id = message.id
+        run.status = "completed"
+        run.finished_at = utc_now_naive()
+        await db.commit()
+
+        await bot_run_service.project_bot_run(db, item=items[0])
+        await db.commit()
+
+        assert items[0].status == "CLOSED"
+        assert items[0].closed_reason == "completed"
+        revisions = await BotRepository(db).list_memory_revisions(str(instance.id))
+        assert revisions[0].author_kind == "upkeep"
+        assert revisions[0].content == "整理后的记忆"

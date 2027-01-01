@@ -11,9 +11,10 @@
 - 自动化创建只接受 `SCHEDULE` 与 `EVENT`；`LOOK_AROUND` 与 `MEMORY_UPKEEP` 返回 `bot_automation_kind_retired`，实例创建与更新不再接受 `look_around_enabled=true`（`bot_setting_retired`），开关不再补建四处看看自动化。设置页、创建对话框与自动化编辑器移除对应入口，存量四处看看自动化仍可暂停、恢复、编辑和删除。
 - 声明 `result_kind=findings` 的实例上的事件自动化就是增量发现：事件推送与周期补查共用快照、去重与检查点，没有新增快照不创建运行或事项；无发现不写结果事件，本次发现全部与 24 小时内已有发现重复时关闭为 `superseded`，发现事实按幂等键合并。人工派发与非发现实例的运行不受影响。
 - 夜间记忆整理由记忆维护接管：`MEMORY_UPKEEP` 行只作为维护计划，不出现在自动化列表，自动化接口不能新建、修改、删除或立即运行它，维护事项也不能重跑；实例开关 `memory_upkeep_enabled` 是唯一入口，开启时补建维护计划，升级前被暂停的计划在开关开启时恢复领取。
+- 记忆维护的待审修订保留完整整理正文，不再受事项摘要 2000 字符限制（仍受记忆正文上限约束）；事项摘要仍按原长度截断。维护产出不按结果信封解析，周报角色实例的记忆维护不再受周报信封校验约束。
 - 记忆维护只读取上次水位之后新增且已由用户确认的候选（启用者写入的记忆修订、记忆审阅决定、派发抽检样本、用户接受的提案的成功执行结果；退回的审阅附带被退回内容摘录，抽检附带事项标题，无人值守自动执行的提案不算用户确认）；没有候选或仍有未审修订时不创建事项、运行或修订，产出与当前记忆一致时不创建待审修订；水位只在维护计划创建的运行成功后推进，失败、取消与推迟保留候选。
 - 存量 `LOOK_AROUND` 自动化、事项与 `look_around` 运行保持原路径与原语义，不新增运行种类与触发来源；工作区上架入口忽略旧客户端仍传的 `look_around_enabled`，不因已退出字段让整单失败。不需要 Schema 迁移。取舍见 [策略迁移决策](./decisions/implemented/2027-01-01-bot-strategy-migration.md)；未部署 92 与 93。
-- 验证：后端完整单测 `3437 passed, 59 skipped`；Bot 账本 140 项、策略迁移 HTTP 2 项、持续协作 16 项、M3 29 项、对话 5 项、总览 3 项与无人值守批准 20 项真实 PostgreSQL/HTTP 通过；`test_bot_m5_migration.py` 与 `test_schema_migration_version.py` 31 项在全新 Schema 库通过。Web 674 项中 673 项通过（`model_context_catalog_sync.test.js` 因容器内缺少 `/backend` 路径失败，与本次改动无关），`lint:check` 与构建通过；真实页面在 1280 与 390 宽度的浅色与深色状态验证自动化面板、编辑器、设置页、创建对话框与事项面板。真实模型维护运行、真实 Plane 事件流与 92/93 Not run。
+- 验证：后端完整单测 `3437 passed, 59 skipped`；Bot 账本 143 项、策略迁移 HTTP 2 项、持续协作 16 项、M3 29 项、对话 5 项、总览 3 项与无人值守批准 20 项真实 PostgreSQL/HTTP 通过；`test_bot_m5_migration.py` 与 `test_schema_migration_version.py` 31 项在全新 Schema 库通过。Web 674 项中 673 项通过（`model_context_catalog_sync.test.js` 因容器内缺少 `/backend` 路径失败，与本次改动无关），`lint:check` 与构建通过；真实页面在 1280 与 390 宽度的浅色与深色状态验证自动化面板、编辑器、设置页、创建对话框与事项面板。真实模型维护运行、真实 Plane 事件流与 92/93 Not run。
 
 ## v0.41.0.dev1
 

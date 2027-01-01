@@ -28,7 +28,7 @@
 
 ## 记忆审阅与自动化边界
 
-记忆维护运行的输出通过 `apply_upkeep_output` 追加 `author_kind=upkeep` 的待审修订，不改 `bot_memories.content` 与生效修订号，因此运行注入、整理提示词和页面当前正文在人工确认前都保持旧版本。产出为空或与当前生效记忆一致时不创建修订。`GET /memory` 返回当前生效正文与 `pending_review_revision`；修订详情返回 `pending`、`previous_revision` 与 `previous_content`（待审对比当前生效版，历史对比上一版）。
+记忆维护运行的输出通过 `apply_upkeep_output` 追加 `author_kind=upkeep` 的待审修订，不改 `bot_memories.content` 与生效修订号，因此运行注入、整理提示词和页面当前正文在人工确认前都保持旧版本。维护产出不按结果信封解析，周报角色实例的维护也不受周报信封校验约束；待审修订保留完整整理正文，不受事项摘要长度限制（仍受记忆正文上限约束）；产出为空或与当前生效记忆一致时不创建修订。`GET /memory` 返回当前生效正文与 `pending_review_revision`；修订详情返回 `pending`、`previous_revision` 与 `previous_content`（待审对比当前生效版，历史对比上一版）。
 
 记忆维护由 `bot_memory_service` 拥有。`MEMORY_UPKEEP` 行不出现在自动化列表，自动化接口不能新建、修改、删除或立即运行它，维护事项也不能重跑；实例开关 `memory_upkeep_enabled` 是唯一入口，开启时补建维护计划，升级前被暂停的计划在开关开启时恢复领取。到期检查先读取上次水位之后新增且已由用户确认的候选：启用者写入的记忆修订、记忆审阅决定（退回时附带被退回内容摘录）、派发抽检样本（附带事项标题）、用户接受的提案的成功执行结果；无人值守自动执行的提案不算用户确认。没有候选或仍有未审修订时不创建事项、运行或修订，只在计划上记录 `no_candidates` 或 `review_pending`。维护运行零工具、不取 grant，只读取当前记忆与候选；只有维护计划创建的运行在成功终态按事项创建事件里的 `maintenance.checked_through` 推进水位且不早于已有水位，失败、取消与推迟保留候选。
 
