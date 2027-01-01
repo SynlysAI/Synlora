@@ -7,11 +7,14 @@
 from __future__ import annotations
 
 import re
+from datetime import datetime
 from typing import Any
 from uuid import UUID
 
 import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
+from yuxi.agents.bot_manifest import BOT_EVENT_KEYS
+from yuxi.services.bot_collaboration_contract import collaboration_digest
 from yuxi.services.bot_config import PLANE_BOT_TIMEOUT_SECONDS
 from yuxi.services.bot_errors import BotError
 from yuxi.services.plane_auth_service import plane_config
@@ -38,6 +41,10 @@ _TERMINAL_PLANE_CODES = frozenset(
         "bot_collaboration_proposal_expired",
         "bot_collaboration_domain_permission_denied",
         "bot_collaboration_instance_not_bound",
+        "bot_collaboration_instance_not_askable",
+        "bot_collaboration_invalid_cursor",
+        "bot_collaboration_event_snapshot_invalid",
+        "bot_collaboration_subscription_denied",
         "bot_collaboration_delivery_unverified",
     }
 )
@@ -275,6 +282,87 @@ async def authorize_capabilities(
         {"catalog_revision", "policy_revision", "effective_capabilities", "denied", "authorization_ref"},
         error_message="能力授权响应不完整",
     )
+    return body
+
+
+async def resolve_incremental(
+    db: AsyncSession,
+    *,
+    user: User,
+    workspace_id: str,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    """按检查点拉取 Plane 领域事件快照并校验稳定摘要。"""
+    body = await _request(
+        db,
+        user=user,
+        workspace_id=workspace_id,
+        method="POST",
+        path="incremental/resolve/",
+        payload=payload,
+    )
+    allowed = {
+        "schema_version",
+        "resolver_version",
+        "provider",
+        "instance_id",
+        "scope_revision",
+        "subscriptions_count",
+        "events",
+        "next_cursor",
+        "truncated",
+        "resolved_at",
+    }
+    required = allowed - {"subscriptions_count"}
+    if set(body) - allowed:
+        raise BotError("bot_collaboration_unavailable", "增量解析响应含未知字段", status_code=503)
+    _require_keys(body, required, error_message="增量解析响应不完整")
+    if body.get("schema_version") != "plane-bot-incremental-resolution.v1":
+        raise BotError("bot_collaboration_protocol_unsupported", "增量解析协议版本不受支持", status_code=409)
+    if str(body.get("instance_id") or "") != str(payload.get("instance_id") or ""):
+        raise BotError("bot_collaboration_unavailable", "增量解析响应实例不匹配", status_code=503)
+    events = body.get("events")
+    if not isinstance(events, list) or len(events) > 50:
+        raise BotError("bot_collaboration_unavailable", "增量事件快照不合法", status_code=503)
+    event_keys = {
+        "trigger_id",
+        "event_key",
+        "dedup_key",
+        "occurred_at",
+        "target",
+        "actor_user_id",
+        "payload",
+        "snapshot_digest",
+        "cursor",
+    }
+    for event in events:
+        if not isinstance(event, dict) or set(event) != event_keys:
+            raise BotError("bot_collaboration_unavailable", "增量事件快照字段不完整", status_code=503)
+        if str(event.get("event_key") or "") not in BOT_EVENT_KEYS:
+            raise BotError("bot_collaboration_unavailable", "增量事件键不受支持", status_code=503)
+        target = event.get("target")
+        if (
+            not isinstance(target, dict)
+            or set(target) != {"type", "id"}
+            or not str(target.get("type") or "")
+            or not str(target.get("id") or "")
+        ):
+            raise BotError("bot_collaboration_unavailable", "增量事件目标不合法", status_code=503)
+        try:
+            occurred_at = datetime.fromisoformat(str(event.get("occurred_at") or "").replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise BotError("bot_collaboration_unavailable", "增量事件时间不合法", status_code=503) from exc
+        if occurred_at.tzinfo is None or occurred_at.utcoffset() is None:
+            raise BotError("bot_collaboration_unavailable", "增量事件时间缺少时区", status_code=503)
+        snapshot = {key: event[key] for key in event if key not in {"snapshot_digest", "cursor"}}
+        if collaboration_digest(snapshot) != str(event.get("snapshot_digest") or ""):
+            raise BotError("bot_collaboration_unavailable", "增量事件摘要不匹配", status_code=503)
+    if not isinstance(body.get("truncated"), bool):
+        raise BotError("bot_collaboration_unavailable", "增量解析截断标记不合法", status_code=503)
+    if body.get("next_cursor") is not None and (
+        not isinstance(body.get("next_cursor"), str) or len(body["next_cursor"]) > 2048
+    ):
+        raise BotError("bot_collaboration_unavailable", "增量解析游标不合法", status_code=503)
     return body
 
 

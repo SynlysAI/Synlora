@@ -6,6 +6,7 @@
 
 - `agents.config_json.bot` 是可发布声明；`bot_instances` 保存一次启用及可见性、配额和开关。
 - `bot_items` 一本账，保存完成标准 `done_means` 与关闭说明 `close_note`；`bot_item_events` 是按全局 `seq` 追加的事件流；`bot_automations` 保存定时、事件、四处看看与夜间整理。
+- business v29 的 `bot_threads`、`bot_turns`、`bot_task_briefs`、`bot_run_links`、`bot_findings`、`bot_decisions` 与 `bot_activities` 保存持续协作事实；`bot_event_snapshots`、`bot_automation_events` 与 `bot_automation_checkpoints` 保存自动化事件快照、工作项、租约、重试和检查点。Thread 关联真实用户 Turn、多个 Run 与活动；Turn 拥有遵循 `bot-collaboration.v1` 的任务简报；Run 通过 `bot_run_links` 显式关联 Thread、可选 Turn、触发来源与业务任务。Run 状态只归 AgentRun，`bot_items.run_status` 只保留旧协议兼容投影；发现保存主体、证据与结果描述而不保存命令，活动只保存 Owner 引用，决定只保存等待上下文或提案引用。
 - `bot_memories` 保存当前生效记忆与生效修订号，`bot_memory_revisions` 追加保存全部修订；夜间整理只写入待审修订，确认前不更新生效正文。正文只给 owner 与绑定同一工作区的 Plane 管理员读写。
 - `bot_plan_imports` 保存 Plane 旧计划到实例、自动化的稳定映射，`bot_plan_import_requests` 保存导入与回滚请求的幂等结果。
 - `bot_dispatch_samples` 只保存事项 ID、人工标签和稳定原因码；`bot_alert_states` 只保存告警状态、聚合值与阈值。
@@ -13,9 +14,11 @@
 
 ## 主对话与轮次上下文
 
-`GET /api/bots/{instance_id}/chat` 与 Plane 兼容面 `GET /api/v1/bots/{instance_id}/chat` 只读取当前用户在该实例下的 `DISPATCH` 事项，按创建时间正序返回；其他成员、自动化、事件、工具调用和隐藏运行内容不进入主对话。主对话是既有事项账本的只读投影，不单独复制消息存储。
+`GET /api/bots/{instance_id}/chat` 与 Plane 兼容面 `GET /api/v1/bots/{instance_id}/chat` 只读取当前用户在该实例下的 `DISPATCH` 事项，按创建时间正序返回；其他成员、自动化、事件、工具调用和隐藏运行内容不进入主对话。该兼容读取面继续投影既有事项账本。新 Thread 接口按当前用户隔离创建、列出和读取持续协作投影，业务决定、发现与活动从各自 Owner 重建。
 
-每次发送仍创建独立事项、AgentRun、线程和授权。服务端在构造下一次派发任务时，只读取同一用户最近六个已完成轮次的用户原文与最终摘要，写入任务上下文的 `chat_history`；因此模型可以承接已展示对话，但跨轮运行状态与短期凭据仍彼此隔离。上一条轮次仍在运行或等待回答时，页面阻止发送下一条消息，避免跳过未完成上下文。
+人工派发仍为旧事项账本创建兼容事项，同时在默认主 Thread 或显式指定 Thread 追加真实用户 Turn 并创建独立 AgentRun。各 Run 继续使用自己的执行会话与 runtime scope，不共享 checkpoint；容量只统计未终结的 AgentRun，等待回答的 `interrupted` Run 已由 Run Owner 终结，不占实例并发额度，也不阻断同一 Thread 的下一条 Turn/Run。Thread 历史由 Turn 简报与该 Turn 关联 Run 的权威输出消息组装，不从相邻 Run 猜测结果；现有页面仍保持旧发送交互，M5 工作台再消费完整投影。
+
+自动化的推送和补查都先收敛为 `(instance_id, dedup_key)` 唯一的不可变事件快照，再为每个命中的自动化建立独立工作项。Plane 的 `POST .../incremental/resolve/` 使用已登记订阅、签名键集游标和稳定摘要返回缺失事件；空页只推进检查点，不创建事项或 Run。每个事件只启动一个 Run，容量不足保留待处理工作；租约过期先按请求键恢复已有事项或 Run。页内检查点只沿连续成功前缀推进，失败、取消或部分成功保留未处理范围，重试不会越过。新自动化可保存 `TaskBrief` 与 `delivery` 预绑定，并通过自动化专用 Thread 把同一交付位置传入每次运行契约；旧自动化字段保持为空，不猜测历史目标或交付。
 
 ## 跨 Bot 总览
 
@@ -43,7 +46,9 @@
 
 投影终态前对 `findings` 信封做规范化（`normalize_findings_envelope`）：`high/medium/low`、数字字符串与越界数字归一到 0–1，缺失或不可解析按 0.5；对象证据引用降为 `<object_type>:<id>`，去重截断并丢弃未知字段；没有标题或没有证据的 finding 被丢弃。原始 findings 非空却全部无效、混入 `data`、结构不合法、`run_id` 不是 `bot:{item.id}`、`task` 不属于实例声明角色，或 findings 类运行没有输出结果信封（`MEMORY_UPKEEP` 除外）时，事项以 `bot_result_invalid` 失败并结算。
 
-每个待决策事项在中断时把运行发起人 UID 与决策一起固化。回答前服务重新确认当前用户、事项记录的发起人和当前 `AgentRun.uid` 三者一致；团队可问资格、实例 owner、Plane 工作区管理员或平台管理员都不能代替运行发起人批准或回答，越权返回 `bot_decision_forbidden`。管理员仍可通过管理权限取消事项，决策过期由后台关闭，均不会默认批准。
+业务决定在中断时固化 `required_actor_uid`，工具确认以当前 `AgentRun.uid` 为提交身份；回答或提交前服务重新确认当前用户与 Owner 记录一致。没有 canonical 记录的旧事项才从原始 requester 兼容恢复发起人。团队可问资格、实例 owner、Plane 工作区管理员或平台管理员都不能代替运行发起人批准或回答，越权返回 `bot_decision_forbidden`。管理员仍可通过管理权限取消事项，决策过期由后台关闭，均不会默认批准。
+
+工具确认归 AgentRun interrupt，其类型、修订、期限与幂等键保存在 `agent_runs.bot_interaction_*`；问题、目标、交付、审阅人与提案接受/拒绝归 `bot_decisions`，不建立第二份待提交副本。两类等待都携带修订、期限和幂等键。提交前在事务内校验 Owner 状态、预期修订、期限与关联 Run；关联等待 Run 已关闭或决定过期时返回稳定不可执行错误，不创建 outbox call 或执行尝试。提案执行状态仍由 M3 表投影，但接受/拒绝真相与并发胜负由 `bot_decisions` 行锁决定。
 
 运行事件流包含模型工具参数与中断块，只允许当前 `AgentRun.uid` 本人读取；其他可见成员访问原生或 Plane 兼容运行事件接口均返回 `bot_run_not_found`，服务在读取短期事件流前拒绝。事项事件视图继续向有实例可见性的成员提供状态与审计，但决策正文按发起人裁剪。
 
@@ -127,18 +132,19 @@ Plane 在同一事务内写入命令结果与审计，按 `(workspace, request_i
 - 对 Plane 的绑定、结算和订阅同步失败进入 `bot_outbox_calls` 重试；绑定失败保留等待状态并记录稳定原因，不会把未完成调用伪装成成功或失效撤销。
 - 决策缺少发起人记录或与当前运行身份不一致时按 `bot_decision_forbidden` 失败关闭；旧事项仍可从原始 requester 恢复发起人，但不能根据当前登录角色猜测。
 - 运维清理失效实例使用 `backend/scripts/archive_invalid_bot_instances.py`，默认 dry-run，仅接受 `INVALID` ID，显式 `--apply` 才调用标准归档用例。
-- 调度用事务锁和唯一幂等键保证同一自动化、事项或事件只消费一次；并发与每日无值守额度不足时记录跳过，不排队。
+- 调度用事务锁和唯一幂等键保证同一自动化、事项或事件只消费一次；定时自动化并发或每日额度不足时记录跳过并等下一周期，增量事件保留待补查工作项，不创建空事项或空运行。
 - `SYNLORA_BOTS_ENABLED=false` 停止下发、接收触发和 Bot 端点，但保留账本、映射与数据，供独立回滚。
 
 ## 源码定位与验证
 
 - 声明与回填：`backend/package/yuxi/agents/bot_manifest.py`、`backend/package/yuxi/services/bot_backfill.py`。
-- 账本、调度与迁移：`backend/package/yuxi/services/bot_service.py`、`bot_scheduler.py`、`bot_plan_import.py`、`backend/package/yuxi/repositories/bot_*.py`。
-- 记忆审阅与自动化边界：`backend/package/yuxi/services/bot_memory_service.py` 的 `read_memory` / `read_memory_revision` / `apply_upkeep_output` / `acknowledge_memory_review`、`backend/package/yuxi/services/bot_service.py` 的 `update_automation`、`web/src/components/bots/BotMemoryPanel.vue`、`web/src/components/bots/BotAutomationsPanel.vue`。
+- 持续协作事实与决定：`backend/package/yuxi/services/bot_continuity_service.py`、`backend/package/yuxi/repositories/bot_continuity_repository.py`、`backend/package/yuxi/services/bot_collaboration_service.py`、`backend/server/routers/bot_router.py`。
+- 账本、调度与迁移：`backend/package/yuxi/services/bot_service.py`、`bot_scheduler.py`、`bot_plan_import.py`、`backend/package/yuxi/repositories/bot_*.py`、`backend/package/yuxi/storage/postgres/manager.py`。
+- 记忆审阅与自动化边界：`backend/package/yuxi/services/bot_memory_service.py` 的 `read_memory` / `read_memory_revision` / `apply_upkeep_output` / `acknowledge_memory_review`、`backend/package/yuxi/services/bot_automation_service.py` 的事件快照/检查点/补查、`backend/package/yuxi/services/bot_service.py` 的自动化预绑定与起跑、`web/src/components/bots/BotMemoryPanel.vue`、`web/src/components/bots/BotAutomationsPanel.vue`。
 - 主对话投影：`backend/server/routers/bot_router.py`、`backend/package/yuxi/services/bot_service.py` 的 `list_chat` / `_chat_history`、`web/src/components/bots/BotChatPanel.vue`。
 - 生命周期：`backend/package/yuxi/services/bot_service.py` 的 `archive_instance` / `reactivate_instance`、`backend/scripts/archive_invalid_bot_instances.py`、`web/src/components/bots/BotLifecyclePanel.vue`、`web/src/views/BotArchiveView.vue`。
 - 跨 Bot 总览：`backend/package/yuxi/services/bot_service.py` 的 `list_overview_items` / `_askable_instances`、`backend/server/routers/bot_router.py`、`backend/server/routers/bot_compat_router.py`、`web/src/views/BotsView.vue`、`web/src/components/bots/BotOverview.vue`。
 - 观测与告警：`backend/package/yuxi/services/bot_observability_service.py`、`backend/package/yuxi/services/plane_projection_loop.py`。
 - GFZ 巡检与 golden set：`backend/package/yuxi/agents/presets/plane_admin/gfz_patrol.py`、`backend/package/yuxi/services/bot_gfz_golden.py`、`backend/test/data/bot-golden/gfz-patrol`、`backend/scripts/eval_gfz_golden.py`。
 - 周报 Bot：`backend/package/yuxi/agents/presets/plane_automation/weekly_report.py`、`backend/package/yuxi/services/plane_mcp_client.py`、`backend/package/yuxi/agents/tool_approval.py`、`backend/test/unit/agents/test_weekly_report_bot.py`。
-- 验证：`backend/test/unit/agents/test_bot_backfill.py`、`backend/test/integration/services/test_bot_ledger.py`、`backend/test/integration/api/test_bot_chat_api.py`、`backend/test/integration/api/test_bot_overview_api.py`、`backend/test/integration/services/test_bot_m5_migration.py`、`backend/test/integration/services/test_schema_migration_version.py` 与 Plane 仓库 M5 验收记录。
+- 验证：`backend/test/unit/agents/test_bot_backfill.py`、`backend/test/integration/services/test_bot_ledger.py`、`backend/test/integration/services/test_bot_continuity_facts.py`、`backend/test/integration/services/test_bot_collaboration_m3.py`、`backend/test/integration/api/test_bot_chat_api.py`、`backend/test/integration/api/test_bot_overview_api.py`、`backend/test/integration/services/test_bot_m5_migration.py`、`backend/test/integration/services/test_schema_migration_version.py` 与 Plane 仓库 M5 验收记录。

@@ -12,6 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from yuxi.storage.postgres.models_business import (
+    AGENT_RUN_TERMINAL_STATUSES,
     AgentRun,
     BotAutomation,
     BotDefinitionRevision,
@@ -369,12 +370,14 @@ class BotRepository:
         )
 
     async def count_active_runs(self, instance_id: str) -> int:
-        """实例当前未终结的运行条数（并发判断）。"""
+        """实例当前未终结的 Run 条数；等待中断已由 AgentRun 终结，不占容量。"""
         total = await self.db.scalar(
-            select(func.count(BotItem.id)).where(
+            select(func.count(BotItem.id))
+            .join(AgentRun, AgentRun.id == BotItem.run_id)
+            .where(
                 BotItem.instance_id == str(instance_id),
                 BotItem.run_id.is_not(None),
-                BotItem.status.in_(("PLANNED", "IN_PROGRESS", "NEEDS_YOU")),
+                AgentRun.status.notin_(AGENT_RUN_TERMINAL_STATUSES),
             )
         )
         return int(total or 0)
@@ -387,7 +390,7 @@ class BotRepository:
             .where(
                 AgentRun.uid == str(uid),
                 AgentRun.run_type == "bot",
-                BotItem.status.in_(("PLANNED", "IN_PROGRESS", "NEEDS_YOU")),
+                AgentRun.status.notin_(AGENT_RUN_TERMINAL_STATUSES),
             )
         )
         return int(total or 0)
@@ -441,17 +444,19 @@ class BotRepository:
     async def count_active_unattended_runs(self, instance_id: str) -> int:
         """实例当前未终结的无值守运行条数（到期时已有无值守在跑即跳过）。"""
         total = await self.db.scalar(
-            select(func.count(BotItem.id)).where(
+            select(func.count(BotItem.id))
+            .join(AgentRun, AgentRun.id == BotItem.run_id)
+            .where(
                 BotItem.instance_id == str(instance_id),
                 BotItem.run_id.is_not(None),
-                BotItem.status.in_(("PLANNED", "IN_PROGRESS", "NEEDS_YOU")),
                 BotItem.source.in_(("SCHEDULE", "EVENT", "LOOK_AROUND", "MEMORY_UPKEEP")),
+                AgentRun.status.notin_(AGENT_RUN_TERMINAL_STATUSES),
             )
         )
         return int(total or 0)
 
     async def list_items_with_active_runs(self, *, limit: int = 100) -> list[BotItem]:
-        """列出仍有运行在推进的事项，供投影与恢复使用。"""
+        """列出可能仍需按 Run 事实投影的事项，供崩溃恢复与兜底收敛使用。"""
         result = await self.db.execute(
             select(BotItem)
             .where(BotItem.run_id.is_not(None), BotItem.status.in_(("PLANNED", "IN_PROGRESS", "NEEDS_YOU")))
@@ -478,12 +483,24 @@ class BotRepository:
         limit: int = 50,
         cursor: str | None = None,
     ) -> list[BotItem]:
-        """运行列表以事项为事实源：一条事项对应一次运行。"""
+        """运行列表以事项携带任务引用，状态只按 AgentRun 过滤。"""
         if not instance_ids:
             return []
-        stmt = select(BotItem).where(BotItem.instance_id.in_(instance_ids), BotItem.run_id.is_not(None))
+        stmt = (
+            select(BotItem)
+            .outerjoin(AgentRun, AgentRun.id == BotItem.run_id)
+            .where(BotItem.instance_id.in_(instance_ids), BotItem.run_id.is_not(None))
+        )
         if status:
-            stmt = stmt.where(BotItem.run_status == status)
+            normalized = str(status).strip().lower()
+            mapped = ("running", "cancel_requested") if normalized == "running" else (normalized,)
+            # 只对没有任何 AgentRun 的改造前历史行保留旧投影过滤。
+            stmt = stmt.where(
+                or_(
+                    AgentRun.status.in_(mapped),
+                    and_(AgentRun.id.is_(None), BotItem.run_status.in_(mapped)),
+                )
+            )
         payload = decode_cursor(cursor)
         if payload and payload.get("created_at") and payload.get("id"):
             created_at = datetime.fromisoformat(str(payload["created_at"]))

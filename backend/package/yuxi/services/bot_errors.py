@@ -83,6 +83,21 @@ ERROR_STATUS: dict[str, int] = {
     "bot_collaboration_request_conflict": 409,
     "bot_collaboration_unavailable": 503,
     "bot_execution_attempt_not_found": 404,
+    # M4 持续协作事实层：Thread、Run 关联、发现与业务决定。
+    "bot_thread_not_found": 404,
+    "bot_thread_conflict": 409,
+    "bot_run_link_conflict": 409,
+    "bot_finding_evidence_required": 422,
+    "bot_finding_conflict": 409,
+    "bot_decision_not_found": 404,
+    "bot_decision_not_executable": 409,
+    "bot_decision_already_resolved": 409,
+    "bot_decision_revision_conflict": 409,
+    "bot_decision_already_pending": 409,
+    "bot_decision_conflict": 409,
+    # M4-B 自动化事件快照、检查点与增量补查。
+    "bot_event_snapshot_conflict": 409,
+    "bot_checkpoint_conflict": 409,
 }
 
 

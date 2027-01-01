@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 import pytest_asyncio
 from sqlalchemy import delete, func, select, text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 from yuxi.models.providers.cache import model_cache
@@ -20,6 +21,7 @@ from yuxi.repositories.bot_repository import BotRepository
 from yuxi.services import (
     agent_run_service,
     bot_draft_service,
+    bot_automation_service,
     bot_memory_service,
     bot_run_service,
     bot_scheduler,
@@ -35,9 +37,16 @@ from yuxi.storage.postgres.models_business import (
     Agent,
     AgentRun,
     BotAutomation,
+    BotAutomationCheckpoint,
+    BotAutomationEvent,
+    BotDecision,
+    BotEventSnapshot,
     BotInstance,
     BotItem,
     BotOutboxCall,
+    BotRunLink,
+    BotThread,
+    BotTurn,
     BotWorkspaceOperation,
     Conversation,
     ConversationStats,
@@ -47,7 +56,7 @@ from yuxi.storage.postgres.models_business import (
     ToolCall,
     User,
 )
-from yuxi.utils.datetime_utils import utc_now_naive
+from yuxi.utils.datetime_utils import format_utc_datetime, utc_now_naive
 
 pytestmark = pytest.mark.integration
 
@@ -208,6 +217,29 @@ async def _create_instance(db, env, **changes):
     if isinstance(workspace, dict) and workspace.get("workspace_id"):
         await _link_plane_workspace(db, user, str(workspace["workspace_id"]))
     return await bot_service.create_instance(db, user=user, payload=payload)
+
+
+async def _create_pending_run(db, env) -> AgentRun:
+    """创建一个满足 Run owner/shape 约束的并发占用运行。"""
+    execution_thread = str(uuid.uuid4())
+    run = AgentRun(
+        id=str(uuid.uuid4()),
+        conversation_thread_id=execution_thread,
+        runtime_scope_id=execution_thread,
+        agent_slug=env.slug,
+        uid=env.uid,
+        status="pending",
+        request_id=f"run-{uuid.uuid4().hex}",
+        source="bot",
+        channel="web",
+        origin_metadata={},
+        run_type="bot",
+        input_payload={},
+        token_usage={},
+    )
+    db.add(run)
+    await db.flush()
+    return run
 
 
 async def test_new_instance_defaults_to_full_allow_and_accepts_initial_display(env):
@@ -970,6 +1002,59 @@ async def test_dispatch_creates_first_class_run_and_projects_completion(env):
 
 
 @pytest.mark.asyncio
+async def test_waiting_run_does_not_block_new_turn_in_same_thread(env):
+    """同一 Thread 的等待 Run 不占实例容量，新 Turn/Run 使用自己的执行线程。"""
+    async with env.factory() as db:
+        instance = await _create_instance(db, env, concurrency_limit=1)
+        instance_id = str(instance.id)
+        user = await _user(db, env)
+        await db.commit()
+        first = await bot_service.dispatch(
+            db,
+            user=user,
+            instance=instance,
+            intent="等待目标确认",
+            request_id=f"wait-thread-first-{uuid.uuid4().hex[:12]}",
+        )
+        first_run = await db.scalar(select(AgentRun).where(AgentRun.id == first.run_id))
+        assert first_run is not None
+        thread_id = str(first.bot_thread_id)
+        first_run.status = "interrupted"
+        first_run.finished_at = utc_now_naive()
+        first.status = "NEEDS_YOU"
+        first.decision = {
+            "kind": "question",
+            "run_id": first_run.id,
+            "created_at": "2027-01-01T00:00:00Z",
+            "expires_at": (datetime.now(UTC) + timedelta(hours=1)).isoformat(),
+            "required_actor_uid": env.uid,
+            "questions": [],
+        }
+        await db.commit()
+
+    async with env.factory() as db:
+        instance = await BotRepository(db).get_instance(instance_id)
+        user = await _user(db, env)
+        second = await bot_service.dispatch(
+            db,
+            user=user,
+            instance=instance,
+            intent="等待期间继续下一项",
+            request_id=f"wait-thread-second-{uuid.uuid4().hex[:12]}",
+            thread_id=thread_id,
+        )
+        assert second.status == "IN_PROGRESS"
+        second_run = await db.scalar(select(AgentRun).where(AgentRun.id == second.run_id))
+        assert second_run is not None
+        assert second_run.conversation_thread_id != first_run.conversation_thread_id
+        thread = await db.get(BotThread, thread_id)
+        assert thread is not None
+        turns = list((await db.scalars(select(BotTurn).where(BotTurn.thread_id == thread_id))).all())
+        links = list((await db.scalars(select(BotRunLink).where(BotRunLink.thread_id == thread_id))).all())
+        assert len(turns) == 2
+        assert {str(link.run_id) for link in links} == {str(first_run.id), str(second_run.id)}
+
+
 async def test_chat_history_is_private_and_reuses_only_completed_turns(env):
     async with env.factory() as db:
         instance = await _create_instance(db, env, concurrency_limit=2)
@@ -1118,7 +1203,7 @@ async def test_weekly_report_result_requires_valid_report_envelope(env):
 
 
 @pytest.mark.asyncio
-async def test_decision_interrupt_answer_and_expiry(env):
+async def test_decision_interrupt_answer_and_expiry(env, monkeypatch):
     async with env.factory() as db:
         instance = await _create_instance(db, env, concurrency_limit=2)
         user = await _user(db, env)
@@ -1155,6 +1240,29 @@ async def test_decision_interrupt_answer_and_expiry(env):
         assert item.decision["questions"][0]["options"] == [{"key": "a", "label": "链 A"}]
         assert "item.needs_you" in await _events(db, str(item.id))
 
+        parent_run_id = str(run.id)
+        enqueued: list[str] = []
+
+        async def verify_committed_before_enqueue(run_id: str) -> None:
+            async with env.factory() as verify_db:
+                stored_item = await verify_db.get(BotItem, str(item.id))
+                link_count = await verify_db.scalar(
+                    select(func.count()).select_from(BotRunLink).where(BotRunLink.run_id == str(run_id))
+                )
+                decision = await verify_db.scalar(
+                    select(BotDecision).where(
+                        BotDecision.run_id == parent_run_id,
+                        BotDecision.interaction_kind == "QUESTION",
+                    )
+                )
+                assert stored_item.run_id == str(run_id)
+                assert stored_item.status == "IN_PROGRESS"
+                assert stored_item.answer is not None
+                assert link_count == 1
+                assert decision.status == "ACCEPTED"
+            enqueued.append(str(run_id))
+
+        monkeypatch.setattr(agent_run_service, "enqueue_agent_run", verify_committed_before_enqueue)
         answer_request_id = f"answer-{uuid.uuid4().hex[:16]}"
         answered = await bot_service.answer_item(
             db,
@@ -1167,6 +1275,12 @@ async def test_decision_interrupt_answer_and_expiry(env):
         assert answered.answer["payload"] == {"answers": {"q-1": "a"}}
         assert answered.run_id != run.id
         assert "item.answered" in await _events(db, str(item.id))
+        assert str(answered.run_id) in enqueued
+
+        async def ignore_resume_enqueue(run_id: str) -> None:
+            return None
+
+        monkeypatch.setattr(agent_run_service, "enqueue_agent_run", ignore_resume_enqueue)
 
         replay = await bot_service.answer_item(
             db,
@@ -7425,7 +7539,8 @@ async def test_queued_dispatch_resume_rechecks_instance_capacity(env, monkeypatc
             requester={"kind": "user", "uid": env.uid, "plane_user_id": None, "label": env.uid},
             request_id=f"blocker-{uuid.uuid4().hex[:12]}",
         )
-        blocker.run_id = str(uuid.uuid4())
+        blocker_run = await _create_pending_run(db, env)
+        blocker.run_id = blocker_run.id
         blocker.status = "IN_PROGRESS"
         blocker_id = blocker.id
         await db.commit()
@@ -7529,7 +7644,8 @@ async def test_queued_unattended_resume_waits_for_active_unattended_slot(env, mo
             requester={"kind": "bot", "uid": env.uid, "plane_user_id": None, "label": "巡检 Bot"},
             request_id=f"active-unattended-{uuid.uuid4().hex[:12]}",
         )
-        active.run_id = str(uuid.uuid4())
+        active_run = await _create_pending_run(db, env)
+        active.run_id = active_run.id
         active.status = "IN_PROGRESS"
         active_id = active.id
         await db.commit()
@@ -7619,3 +7735,772 @@ async def test_cancel_and_outbox_worker_share_call_then_item_lock_order(env, mon
     assert closed.status == "CLOSED"
     async with env.factory() as db:
         assert await db.scalar(select(BotOutboxCall).where(BotOutboxCall.id == call_id)) is None
+
+
+async def _incremental_instance(db, env, *, concurrency_limit: int = 5):
+    """创建不依赖 Plane 目录授权细节的事件自动化实例。"""
+    instance = await _create_instance(db, env, concurrency_limit=concurrency_limit)
+    snapshot = dict(instance.manifest_snapshot or {})
+    capabilities = dict(snapshot.get("capabilities") or {})
+    capabilities["roles"] = ["test.incremental"]
+    snapshot["capabilities"] = capabilities
+    instance.manifest_snapshot = snapshot
+    instance.plane_workspace_id = str(uuid.uuid4())
+    await db.commit()
+    return instance
+
+
+def _incremental_response(instance_id: str, events: list[dict], next_cursor: str) -> dict:
+    """构造 Plane 增量解析响应。"""
+    return {
+        "schema_version": "plane-bot-incremental-resolution.v1",
+        "resolver_version": "plane-bot-events.v1",
+        "provider": "plane",
+        "instance_id": str(instance_id),
+        "scope_revision": "scope-test",
+        "events": events,
+        "next_cursor": next_cursor,
+        "truncated": False,
+        "resolved_at": "2027-01-01T00:00:00Z",
+    }
+
+
+def _incremental_event(dedup_key: str, cursor: str) -> dict:
+    return {
+        "trigger_id": str(uuid.uuid4()),
+        "event_key": "research_chain.task_updated",
+        "dedup_key": dedup_key,
+        "occurred_at": "2027-01-01T00:00:00Z",
+        "target": {"type": "task", "id": "task-1"},
+        "actor_user_id": None,
+        "payload": {"chain_id": str(uuid.uuid4()), "status": "ASSIGNED"},
+        "snapshot_digest": "a" * 64,
+        "cursor": cursor,
+    }
+
+
+@pytest.mark.asyncio
+async def test_incremental_poll_skips_empty_run_and_backfills_missed_event(env, monkeypatch):
+    """补查无变化只推进检查点；发现遗漏事件时才创建唯一运行。"""
+
+    async def fake_authorize(*args, **kwargs):
+        return {}
+
+    monkeypatch.setattr(plane_bot_client, "authorize_run", fake_authorize)
+    responses = []
+    calls = []
+
+    async def fake_resolve_incremental(db, *, user, workspace_id, payload):
+        calls.append(dict(payload))
+        return responses.pop(0)
+
+    monkeypatch.setattr(
+        bot_automation_service.bot_collaboration_client,
+        "resolve_incremental",
+        fake_resolve_incremental,
+    )
+    async with env.factory() as db:
+        user = await _user(db, env)
+        instance = await _incremental_instance(db, env)
+        chain_ids = [str(uuid.uuid4()), str(uuid.uuid4())]
+        automation_request_id = f"incremental-{uuid.uuid4().hex[:12]}"
+        automation = await bot_service.create_automation(
+            db,
+            user=user,
+            instance=instance,
+            payload={
+                "request_id": automation_request_id,
+                "kind": "EVENT",
+                "events": [
+                    {"event_key": "research_chain.task_updated", "filters": {"chain_ids": [chain_ids[0]]}},
+                    {"event_key": "research_chain.task_updated", "filters": {"chain_ids": [chain_ids[1]]}},
+                ],
+                "collaboration": None,
+            },
+        )
+        replay = await bot_service.create_automation(
+            db,
+            user=user,
+            instance=instance,
+            payload={
+                "request_id": automation_request_id,
+                "kind": "EVENT",
+                "events": [
+                    {"event_key": "research_chain.task_updated", "filters": {"chain_ids": [chain_ids[0]]}},
+                    {"event_key": "research_chain.task_updated", "filters": {"chain_ids": [chain_ids[1]]}},
+                ],
+                "collaboration": None,
+            },
+        )
+        assert str(replay.id) == str(automation.id)
+        assert automation.task_brief["delivery"]["kind"] == "THREAD_ARTIFACT"
+        assert automation.bot_thread_id
+        automation_thread_id = str(automation.bot_thread_id)
+        instance_id = str(instance.id)
+        automation_id = str(automation.id)
+
+    responses.append(_incremental_response(instance_id, [], "cursor-1"))
+    async with env.factory() as db:
+        result = await bot_automation_service.poll_incremental_automation(
+            db,
+            automation_id=automation_id,
+            now=utc_now_naive(),
+        )
+        await db.commit()
+        assert result["noop"] is True
+        assert calls[0]["cursor"] is None
+        assert calls[0]["initialize"] is True
+        assert calls[0]["subscriptions"] == [
+            {"event_key": "research_chain.task_updated", "filters": {"chain_ids": [chain_ids[0]]}},
+            {"event_key": "research_chain.task_updated", "filters": {"chain_ids": [chain_ids[1]]}},
+        ]
+        checkpoint = await db.get(BotAutomationCheckpoint, automation_id)
+        assert checkpoint.cursor == "cursor-1"
+        assert checkpoint.initialized is True
+        assert await db.scalar(select(func.count(BotItem.id)).where(BotItem.instance_id == instance_id)) == 0
+
+    responses.append(
+        _incremental_response(
+            instance_id,
+            [_incremental_event("missed-event", "cursor-2")],
+            "cursor-2",
+        )
+    )
+    async with env.factory() as db:
+        checkpoint = await db.get(BotAutomationCheckpoint, automation_id)
+        checkpoint.next_poll_at = utc_now_naive() - timedelta(seconds=1)
+        await db.commit()
+    async with env.factory() as db:
+        result = await bot_automation_service.poll_incremental_automation(
+            db,
+            automation_id=automation_id,
+            now=utc_now_naive(),
+        )
+        await db.commit()
+        assert result["snapshots"] == 1
+        assert calls[1]["cursor"] == "cursor-1"
+        snapshot = await db.scalar(select(BotEventSnapshot).where(BotEventSnapshot.instance_id == instance_id))
+        assert snapshot is not None
+        assert snapshot.dedup_key == "missed-event"
+
+    started = await bot_scheduler.claim_and_run_event_work(limit=5)
+    assert started["started"] == 1
+    async with env.factory() as db:
+        item = await db.scalar(select(BotItem).where(BotItem.instance_id == instance_id))
+        work = await db.scalar(select(BotAutomationEvent).where(BotAutomationEvent.automation_id == automation_id))
+        assert item is not None and item.source == "EVENT"
+        assert item.run_id is not None
+        assert work is not None and work.run_id == item.run_id
+        link = await db.scalar(select(BotRunLink).where(BotRunLink.run_id == item.run_id))
+        assert link is not None and link.thread_id == automation_thread_id
+
+
+@pytest.mark.asyncio
+async def test_duplicate_event_snapshot_never_creates_second_run(env, monkeypatch):
+    """稳定去重键永久复用同一快照与工作项，重复推送不重复起跑。"""
+
+    async def fake_authorize(*args, **kwargs):
+        return {}
+
+    monkeypatch.setattr(plane_bot_client, "authorize_run", fake_authorize)
+    async with env.factory() as db:
+        user = await _user(db, env)
+        instance = await _incremental_instance(db, env)
+        automation = await bot_service.create_automation(
+            db,
+            user=user,
+            instance=instance,
+            payload={
+                "request_id": f"dedup-auto-{uuid.uuid4().hex[:12]}",
+                "kind": "EVENT",
+                "events": [{"event_key": "research_chain.task_updated", "filters": {}}],
+            },
+        )
+        trigger = {
+            "trigger_id": str(uuid.uuid4()),
+            "plane_workspace_id": str(instance.plane_workspace_id),
+            "event_key": "research_chain.task_updated",
+            "target": {"type": "task", "id": "task-1"},
+            "occurred_at": "2027-01-01T00:00:00Z",
+            "payload": {"chain_id": str(uuid.uuid4()), "status": "ASSIGNED"},
+            "dedup_key": "stable-event-key",
+        }
+        instance_id = str(instance.id)
+        automation_id = str(automation.id)
+        checkpoint = await db.get(BotAutomationCheckpoint, automation_id)
+        checkpoint.initialized = True
+        checkpoint.cursor = "cursor-0"
+        await db.commit()
+        original_chain_id = trigger["payload"]["chain_id"]
+
+    async with env.factory() as db:
+        first = await bot_scheduler.process_bot_trigger(db, trigger=trigger)
+        second = await bot_scheduler.process_bot_trigger(db, trigger=trigger)
+        changed = await bot_scheduler.process_bot_trigger(
+            db,
+            trigger={**trigger, "payload": {"chain_id": str(uuid.uuid4()), "status": "DONE"}},
+        )
+        assert first["started"] == 1
+        assert second["started"] == 0
+        assert second["skipped"] == 1
+        assert changed["started"] == 0
+        assert changed["skipped"] == 1
+
+    async with env.factory() as db:
+        assert await db.scalar(select(func.count(BotItem.id)).where(BotItem.instance_id == instance_id)) == 1
+        snapshots = list(
+            (await db.execute(select(BotEventSnapshot).where(BotEventSnapshot.instance_id == instance_id))).scalars()
+        )
+        assert len(snapshots) == 1
+        assert snapshots[0].payload["chain_id"] == original_chain_id
+        assert (
+            await db.scalar(
+                select(func.count(BotAutomationEvent.id)).where(BotAutomationEvent.automation_id == automation_id)
+            )
+            == 1
+        )
+    async with env.factory() as db:
+        with pytest.raises(DBAPIError):
+            await db.execute(
+                text("UPDATE bot_event_snapshots SET payload = '{}'::jsonb WHERE id = :snapshot_id"),
+                {"snapshot_id": snapshots[0].id},
+            )
+        await db.rollback()
+
+
+@pytest.mark.asyncio
+async def test_invalid_incremental_cursor_reinitializes_watermark(env, monkeypatch):
+    """签名游标失效后回到初始化水位，不能从历史起点重放。"""
+    async with env.factory() as db:
+        user = await _user(db, env)
+        instance = await _incremental_instance(db, env)
+        automation = await bot_service.create_automation(
+            db,
+            user=user,
+            instance=instance,
+            payload={
+                "request_id": f"cursor-reset-{uuid.uuid4().hex[:12]}",
+                "kind": "EVENT",
+                "events": [{"event_key": "research_chain.task_updated", "filters": {}}],
+            },
+        )
+        automation_id = str(automation.id)
+        instance_id = str(instance.id)
+        checkpoint = await db.get(BotAutomationCheckpoint, automation_id)
+        checkpoint.initialized = True
+        checkpoint.cursor = "stale-cursor"
+        checkpoint.next_poll_at = utc_now_naive() - timedelta(seconds=1)
+        await db.commit()
+
+    async def invalid_cursor(*args, **kwargs):
+        raise BotError("bot_collaboration_invalid_cursor", "游标失效")
+
+    monkeypatch.setattr(
+        bot_automation_service.bot_collaboration_client,
+        "resolve_incremental",
+        invalid_cursor,
+    )
+    async with env.factory() as db:
+        failed = await bot_automation_service.poll_incremental_automation(
+            db,
+            automation_id=automation_id,
+            now=utc_now_naive(),
+        )
+        await db.commit()
+        assert failed["failed"] == 1
+        checkpoint = await db.get(BotAutomationCheckpoint, automation_id)
+        assert checkpoint.initialized is False
+        assert checkpoint.cursor is None
+        assert checkpoint.scan_cursor is None
+
+    calls = []
+
+    async def initialize(*_args, **kwargs):
+        calls.append(kwargs["payload"])
+        return _incremental_response(instance_id, [], "fresh-cursor")
+
+    monkeypatch.setattr(
+        bot_automation_service.bot_collaboration_client,
+        "resolve_incremental",
+        initialize,
+    )
+    async with env.factory() as db:
+        checkpoint = await db.get(BotAutomationCheckpoint, automation_id)
+        checkpoint.next_poll_at = utc_now_naive() - timedelta(seconds=1)
+        await db.commit()
+    async with env.factory() as db:
+        result = await bot_automation_service.poll_incremental_automation(
+            db,
+            automation_id=automation_id,
+            now=utc_now_naive(),
+        )
+        await db.commit()
+        checkpoint = await db.get(BotAutomationCheckpoint, automation_id)
+        assert result["noop"] is True
+        assert calls[0]["initialize"] is True
+        assert calls[0]["cursor"] is None
+        assert checkpoint.initialized is True
+        assert checkpoint.cursor == "fresh-cursor"
+
+
+@pytest.mark.asyncio
+async def test_partial_success_keeps_checkpoint_before_failed_event(env, monkeypatch):
+    """部分成功只推进连续成功前缀，后续事件失败时检查点不越过。"""
+
+    async def fake_authorize(*args, **kwargs):
+        return {}
+
+    monkeypatch.setattr(plane_bot_client, "authorize_run", fake_authorize)
+    async with env.factory() as db:
+        user = await _user(db, env)
+        instance = await _incremental_instance(db, env)
+        automation = await bot_service.create_automation(
+            db,
+            user=user,
+            instance=instance,
+            payload={
+                "request_id": f"partial-auto-{uuid.uuid4().hex[:12]}",
+                "kind": "EVENT",
+                "events": [{"event_key": "research_chain.task_updated", "filters": {}}],
+            },
+        )
+        instance_id = str(instance.id)
+        automation_id = str(automation.id)
+        checkpoint = await db.get(BotAutomationCheckpoint, automation_id)
+        checkpoint.initialized = True
+        checkpoint.cursor = "cursor-0"
+        await db.commit()
+
+    async def fake_resolve_incremental(db, *, user, workspace_id, payload):
+        return _incremental_response(
+            instance_id,
+            [
+                _incremental_event("event-1", "cursor-1"),
+                _incremental_event("event-2", "cursor-2"),
+            ],
+            "cursor-2",
+        )
+
+    monkeypatch.setattr(
+        bot_automation_service.bot_collaboration_client,
+        "resolve_incremental",
+        fake_resolve_incremental,
+    )
+    async with env.factory() as db:
+        result = await bot_automation_service.poll_incremental_automation(
+            db,
+            automation_id=automation_id,
+            now=utc_now_naive(),
+        )
+        await db.commit()
+        assert result["snapshots"] == 2
+
+    started = await bot_scheduler.claim_and_run_event_work(limit=5)
+    assert started["started"] == 2
+    async with env.factory() as db:
+        works = list(
+            (
+                await db.execute(
+                    select(BotAutomationEvent)
+                    .where(BotAutomationEvent.automation_id == automation_id)
+                    .order_by(BotAutomationEvent.scan_sequence.asc())
+                )
+            ).scalars()
+        )
+        assert len(works) == 2
+        first_run, first_item = str(works[0].run_id), str(works[0].item_id)
+        second_run, second_item = str(works[1].run_id), str(works[1].item_id)
+
+    async with env.factory() as db:
+        await bot_automation_service.settle_automation_run(
+            db,
+            run_id=first_run,
+            item_id=first_item,
+            outcome="completed",
+            now=utc_now_naive(),
+        )
+        await db.commit()
+        checkpoint = await db.get(BotAutomationCheckpoint, automation_id)
+        assert checkpoint.cursor == "cursor-1"
+        assert checkpoint.scan_cursor == "cursor-2"
+
+    async with env.factory() as db:
+        await bot_automation_service.settle_automation_run(
+            db,
+            run_id=second_run,
+            item_id=second_item,
+            outcome="failed",
+            now=utc_now_naive(),
+        )
+        await db.commit()
+        checkpoint = await db.get(BotAutomationCheckpoint, automation_id)
+        second = await db.get(BotAutomationEvent, str(works[1].id))
+        assert second.status == "RETRYABLE"
+        assert checkpoint.cursor == "cursor-1"
+        assert checkpoint.scan_cursor == "cursor-2"
+
+    async with env.factory() as db:
+        await bot_automation_service.settle_automation_run(
+            db,
+            run_id=second_run,
+            item_id=second_item,
+            outcome="completed",
+            now=utc_now_naive(),
+        )
+        await db.commit()
+        checkpoint = await db.get(BotAutomationCheckpoint, automation_id)
+        assert checkpoint.cursor == "cursor-2"
+        assert checkpoint.scan_cursor is None
+
+
+@pytest.mark.asyncio
+async def test_closing_event_item_settles_automation_work(env, monkeypatch):
+    """人工关闭运行中事件事项后，自动化工作收敛为失败并保持检查点不越过。"""
+
+    async def fake_authorize(*args, **kwargs):
+        return {}
+
+    monkeypatch.setattr(plane_bot_client, "authorize_run", fake_authorize)
+    async with env.factory() as db:
+        user = await _user(db, env)
+        instance = await _incremental_instance(db, env)
+        automation = await bot_service.create_automation(
+            db,
+            user=user,
+            instance=instance,
+            payload={
+                "request_id": f"close-event-{uuid.uuid4().hex[:12]}",
+                "kind": "EVENT",
+                "events": [{"event_key": "research_chain.task_updated", "filters": {}}],
+            },
+        )
+        instance_id = str(instance.id)
+        automation_id = str(automation.id)
+        checkpoint = await db.get(BotAutomationCheckpoint, automation_id)
+        checkpoint.initialized = True
+        checkpoint.cursor = "cursor-0"
+        await db.commit()
+
+    async def fake_resolve_incremental(db, *, user, workspace_id, payload):
+        return _incremental_response(
+            instance_id,
+            [_incremental_event("close-event", "cursor-1")],
+            "cursor-1",
+        )
+
+    monkeypatch.setattr(
+        bot_automation_service.bot_collaboration_client,
+        "resolve_incremental",
+        fake_resolve_incremental,
+    )
+    async with env.factory() as db:
+        await bot_automation_service.poll_incremental_automation(
+            db,
+            automation_id=automation_id,
+            now=utc_now_naive(),
+        )
+        await db.commit()
+    started = await bot_scheduler.claim_and_run_event_work(limit=5)
+    assert started["started"] == 1
+    async with env.factory() as db:
+        item = await db.scalar(select(BotItem).where(BotItem.instance_id == instance_id))
+        user = await _user(db, env)
+        closed = await bot_service.close_item_action(
+            db,
+            user=user,
+            item=item,
+            request_id=f"close-event-item-{uuid.uuid4().hex[:12]}",
+            reason="cancelled",
+        )
+        assert closed.status == "CLOSED"
+
+    async with env.factory() as db:
+        work = await db.scalar(select(BotAutomationEvent).where(BotAutomationEvent.automation_id == automation_id))
+        checkpoint = await db.get(BotAutomationCheckpoint, automation_id)
+        assert work.status == "FAILED"
+        assert work.last_error == "run_cancelled"
+        assert checkpoint.cursor == "cursor-0"
+        assert checkpoint.scan_cursor == "cursor-1"
+
+
+@pytest.mark.asyncio
+async def test_invalid_event_result_settles_automation_work(env, monkeypatch):
+    """事件运行产出非法结果时，事项失败与自动化工作结算处于同一终态路径。"""
+
+    async def fake_authorize(*args, **kwargs):
+        return {}
+
+    monkeypatch.setattr(plane_bot_client, "authorize_run", fake_authorize)
+    async with env.factory() as db:
+        user = await _user(db, env)
+        instance = await _incremental_instance(db, env)
+        automation = await bot_service.create_automation(
+            db,
+            user=user,
+            instance=instance,
+            payload={
+                "request_id": f"invalid-result-{uuid.uuid4().hex[:12]}",
+                "kind": "EVENT",
+                "events": [{"event_key": "research_chain.task_updated", "filters": {}}],
+            },
+        )
+        automation_id = str(automation.id)
+        instance_id = str(instance.id)
+        checkpoint = await db.get(BotAutomationCheckpoint, automation_id)
+        checkpoint.initialized = True
+        checkpoint.cursor = "cursor-0"
+        await db.commit()
+
+    async def fake_resolve_incremental(db, *, user, workspace_id, payload):
+        return _incremental_response(
+            instance_id,
+            [_incremental_event("invalid-result", "cursor-1")],
+            "cursor-1",
+        )
+
+    monkeypatch.setattr(
+        bot_automation_service.bot_collaboration_client,
+        "resolve_incremental",
+        fake_resolve_incremental,
+    )
+    async with env.factory() as db:
+        await bot_automation_service.poll_incremental_automation(
+            db,
+            automation_id=automation_id,
+            now=utc_now_naive(),
+        )
+        await db.commit()
+    await bot_scheduler.claim_and_run_event_work(limit=5)
+
+    async with env.factory() as db:
+        item = await db.scalar(select(BotItem).where(BotItem.instance_id == instance_id))
+        run = await db.get(AgentRun, str(item.run_id))
+        message = Message(
+            conversation_id=run.conversation_id,
+            role="assistant",
+            content="不是结果信封",
+            message_type="text",
+            run_id=run.id,
+            extra_metadata={},
+        )
+        db.add(message)
+        await db.flush()
+        run.output_message_id = message.id
+        run.status = "completed"
+        await db.flush()
+        await bot_run_service.project_bot_run(db, item=item)
+        await db.refresh(item)
+        assert item.status == "CLOSED"
+        assert item.closed_reason == "failed"
+
+    async with env.factory() as db:
+        work = await db.scalar(select(BotAutomationEvent).where(BotAutomationEvent.automation_id == automation_id))
+        checkpoint = await db.get(BotAutomationCheckpoint, automation_id)
+        assert work.status == "RETRYABLE"
+        assert checkpoint.cursor == "cursor-0"
+        assert checkpoint.scan_cursor == "cursor-1"
+
+
+@pytest.mark.asyncio
+async def test_expired_event_decision_settles_automation_work(env, monkeypatch):
+    """决策过期关闭事项时同步取消事件运行工作，不留下无租约 RUNNING。"""
+
+    async def fake_authorize(*args, **kwargs):
+        return {}
+
+    monkeypatch.setattr(plane_bot_client, "authorize_run", fake_authorize)
+    async with env.factory() as db:
+        user = await _user(db, env)
+        instance = await _incremental_instance(db, env)
+        automation = await bot_service.create_automation(
+            db,
+            user=user,
+            instance=instance,
+            payload={
+                "request_id": f"expired-work-{uuid.uuid4().hex[:12]}",
+                "kind": "EVENT",
+                "events": [{"event_key": "research_chain.task_updated", "filters": {}}],
+            },
+        )
+        automation_id = str(automation.id)
+        instance_id = str(instance.id)
+        checkpoint = await db.get(BotAutomationCheckpoint, automation_id)
+        checkpoint.initialized = True
+        checkpoint.cursor = "cursor-0"
+        await db.commit()
+
+    async def fake_resolve_incremental(db, *, user, workspace_id, payload):
+        return _incremental_response(
+            instance_id,
+            [_incremental_event("expired-work", "cursor-1")],
+            "cursor-1",
+        )
+
+    monkeypatch.setattr(
+        bot_automation_service.bot_collaboration_client,
+        "resolve_incremental",
+        fake_resolve_incremental,
+    )
+    async with env.factory() as db:
+        await bot_automation_service.poll_incremental_automation(
+            db,
+            automation_id=automation_id,
+            now=utc_now_naive(),
+        )
+        await db.commit()
+    await bot_scheduler.claim_and_run_event_work(limit=5)
+
+    async with env.factory() as db:
+        item = await db.scalar(select(BotItem).where(BotItem.instance_id == instance_id))
+        item.status = "NEEDS_YOU"
+        item.decision = {
+            "kind": "question",
+            "expires_at": format_utc_datetime(utc_now_naive() - timedelta(minutes=1)),
+        }
+        await db.commit()
+    async with env.factory() as db:
+        item = await db.scalar(select(BotItem).where(BotItem.instance_id == instance_id))
+        await bot_service.expire_decision(db, item=item)
+        await db.refresh(item)
+        assert item.status == "CLOSED"
+        assert item.closed_reason == "expired"
+
+    async with env.factory() as db:
+        work = await db.scalar(select(BotAutomationEvent).where(BotAutomationEvent.automation_id == automation_id))
+        checkpoint = await db.get(BotAutomationCheckpoint, automation_id)
+        assert work.status == "FAILED"
+        assert checkpoint.cursor == "cursor-0"
+        assert checkpoint.scan_cursor == "cursor-1"
+
+
+@pytest.mark.asyncio
+async def test_automation_preset_prebinds_delivery_for_every_run(env, monkeypatch):
+    """自动运行写入的 TaskBrief 交付绑定原样进入运行契约，不在运行时猜测。"""
+
+    async def fake_authorize(*args, **kwargs):
+        return {}
+
+    monkeypatch.setattr(plane_bot_client, "authorize_run", fake_authorize)
+    from yuxi.services import bot_run_contract_service
+
+    captured: dict[str, object] = {}
+
+    async def fake_prepare(db, *, instance, user, run_id, intent, collaboration):
+        del db, user, run_id, intent
+        captured["collaboration"] = collaboration
+        return SimpleNamespace(
+            workspace_id=str(instance.plane_workspace_id),
+            contract=SimpleNamespace(revision=1),
+        )
+
+    async def fake_persist(db, *, prepared, instance, item_id):
+        del db, prepared, instance, item_id
+        return None
+
+    monkeypatch.setattr(bot_run_contract_service, "prepare_collaboration_contract", fake_prepare)
+    monkeypatch.setattr(bot_run_contract_service, "persist_prepared_contract", fake_persist)
+    monkeypatch.setattr(
+        bot_service,
+        "_mark_run_collaboration_required",
+        lambda run, prepared: None,
+    )
+    async with env.factory() as db:
+        user = await _user(db, env)
+        instance = await _incremental_instance(db, env)
+        target_id = str(uuid.uuid4())
+        delivery = {
+            "provider": "plane",
+            "kind": "DOMAIN_OBJECT",
+            "object_id": target_id,
+            "version": "v1",
+        }
+        target = {
+            "provider": "plane",
+            "kind": "periodic_report",
+            "object_id": target_id,
+            "version": "v1",
+        }
+        with pytest.raises(BotError) as missing_delivery:
+            await bot_service.create_automation(
+                db,
+                user=user,
+                instance=instance,
+                payload={
+                    "request_id": f"missing-delivery-{uuid.uuid4().hex[:12]}",
+                    "kind": "SCHEDULE",
+                    "schedule": {"every": "daily", "at": "08:00", "timezone": "Asia/Shanghai"},
+                    "collaboration": {
+                        "intent": "缺少交付",
+                        "target": target,
+                        "declared_capabilities": [],
+                    },
+                },
+            )
+        assert missing_delivery.value.code == "bot_collaboration_invalid_request"
+        with pytest.raises(BotError) as unsupported_scope:
+            await bot_service.create_automation(
+                db,
+                user=user,
+                instance=instance,
+                payload={
+                    "request_id": f"unsupported-scope-{uuid.uuid4().hex[:12]}",
+                    "kind": "SCHEDULE",
+                    "schedule": {"every": "daily", "at": "08:00", "timezone": "Asia/Shanghai"},
+                    "collaboration": {
+                        "intent": "不能丢失显式对象范围",
+                        "scope": {"object_ids": [target_id]},
+                        "target": target,
+                        "delivery": delivery,
+                    },
+                },
+            )
+        assert unsupported_scope.value.code == "bot_collaboration_invalid_request"
+        automation = await bot_service.create_automation(
+            db,
+            user=user,
+            instance=instance,
+            payload={
+                "request_id": f"preset-auto-{uuid.uuid4().hex[:12]}",
+                "kind": "SCHEDULE",
+                "schedule": {"every": "daily", "at": "08:00", "timezone": "Asia/Shanghai"},
+                "collaboration": {
+                    "intent": "按预绑定位置生成报告",
+                    "scope": {"relation_modes": ["responsible"]},
+                    "target": target,
+                    "delivery": delivery,
+                    "declared_capabilities": [{"capability_id": "plane.report.save_draft", "version": "1"}],
+                    "unattended": True,
+                },
+            },
+        )
+        assert automation.task_brief["delivery"] == delivery
+        assert automation.bot_thread_id is not None
+        with pytest.raises(BotError) as clear_delivery:
+            await bot_service.update_automation(
+                db,
+                user=user,
+                instance=instance,
+                automation=automation,
+                payload={
+                    "request_id": f"clear-preset-{uuid.uuid4().hex[:12]}",
+                    "revision": automation.revision,
+                    "collaboration": None,
+                },
+            )
+        assert clear_delivery.value.code == "bot_collaboration_invalid_request"
+        item = await bot_service.run_automation_now(
+            db,
+            user=user,
+            instance=instance,
+            automation=automation,
+            request_id=f"run-preset-{uuid.uuid4().hex[:12]}",
+        )
+        assert item.run_id is not None
+
+    collaboration = captured["collaboration"]
+    assert isinstance(collaboration, dict)
+    assert collaboration["intent"] == "按预绑定位置生成报告"
+    assert collaboration["delivery"] == delivery
+    assert collaboration["target"] == target
+    assert collaboration["declared_capabilities"] == [{"capability_id": "plane.report.save_draft", "version": "1"}]
+    assert collaboration["unattended"] is True

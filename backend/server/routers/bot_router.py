@@ -15,6 +15,7 @@ from yuxi.repositories.bot_repository import BotRepository
 from yuxi.services import (
     bot_avatar_service,
     bot_collaboration_service,
+    bot_continuity_service,
     bot_draft_service,
     bot_memory_service,
     bot_observability_service,
@@ -26,6 +27,7 @@ from yuxi.services import plane_bot_client
 from yuxi.services.bot_config import bots_enabled
 from yuxi.services.bot_errors import BotError
 from yuxi.storage.postgres.models_business import User
+from yuxi.utils.datetime_utils import format_utc_datetime
 
 from server.utils.auth_middleware import get_db, get_required_user
 
@@ -308,6 +310,7 @@ async def answer_item(
         item=item,
         request_id=str(payload.get("request_id") or ""),
         payload=payload.get("payload") if isinstance(payload.get("payload"), dict) else {},
+        expected_revision=payload.get("expected_revision", payload.get("interaction_revision")),
     )
     return bot_service.serialize_item(item, viewer_uid=str(user.uid))
 
@@ -534,6 +537,7 @@ async def accept_proposal(
         proposal_version=payload.get("proposal_version"),
         confirmation_digest=payload.get("confirmation_digest"),
         confirmed_rules=payload.get("confirmed_rules"),
+        expected_revision=payload.get("expected_revision", payload.get("interaction_revision")),
     )
 
 
@@ -551,6 +555,7 @@ async def reject_proposal(
         user=user,
         proposal_id=proposal_id,
         request_id=str(payload.get("request_id") or ""),
+        expected_revision=payload.get("expected_revision", payload.get("interaction_revision")),
     )
 
 
@@ -701,6 +706,69 @@ async def list_overview_items(
         cursor=cursor,
     )
     return {"items": items, "next_cursor": next_cursor}
+
+
+@bot_router.get("/threads/{thread_id}")
+async def get_thread(
+    thread_id: str,
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """读取当前用户某个持续协作 Thread 的可重建投影。"""
+    _require_enabled()
+    return await bot_continuity_service.get_thread_projection_for_user(
+        db,
+        thread_id=thread_id,
+        user_uid=str(user.uid),
+    )
+
+
+@bot_router.get("/{instance_id}/threads")
+async def list_threads(
+    instance_id: str,
+    limit: int = Query(50, ge=1, le=100),
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """列出当前用户在该 Bot 上的 Thread 引用。"""
+    _require_enabled()
+    instance = await bot_service.get_instance(db, user=user, instance_id=instance_id)
+    return {
+        "threads": await bot_continuity_service.list_threads(
+            db,
+            instance_id=str(instance.id),
+            owner_uid=str(user.uid),
+            limit=limit,
+        )
+    }
+
+
+@bot_router.post("/{instance_id}/threads", status_code=201)
+async def create_thread(
+    instance_id: str,
+    payload: dict = Body(...),
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """为当前用户创建一个可继续追加 Turn 的 Thread。"""
+    _require_enabled()
+    instance = await bot_service.get_instance(db, user=user, instance_id=instance_id)
+    await bot_service.require_askable(db, user=user, instance=instance)
+    thread = await bot_continuity_service.create_thread_for_user(
+        db,
+        instance=instance,
+        owner_uid=str(user.uid),
+        request_id=str(payload.get("request_id") or ""),
+        title=str(payload.get("title") or ""),
+    )
+    return {
+        "thread": bot_continuity_service.serialize_thread_ref(thread),
+        "thread_id": str(thread.id),
+        "title": thread.title,
+        "status": thread.status,
+        "created_at": format_utc_datetime(thread.created_at),
+        "updated_at": format_utc_datetime(thread.updated_at),
+    }
 
 
 @bot_router.get("/{instance_id}")
@@ -936,6 +1004,7 @@ async def dispatch(
         params=payload.get("params"),
         done_means=payload.get("done_means"),
         collaboration=payload.get("collaboration"),
+        thread_id=str(payload.get("thread_id") or "") or None,
     )
     return bot_service.serialize_item(item, viewer_uid=str(user.uid))
 

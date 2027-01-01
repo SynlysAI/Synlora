@@ -1174,6 +1174,10 @@ async def test_business_v27_migration_creates_collaboration_tables(m3_env):
 
     await manager.upgrade_bot_collaboration_schema()
     await manager.upgrade_bot_collaboration_schema()
+    await manager.upgrade_bot_continuity_schema()
+    await manager.upgrade_bot_continuity_schema()
+    await manager.upgrade_bot_automation_schema()
+    await manager.upgrade_bot_automation_schema()
 
     async with m3_env.engine.connect() as connection:
         tables = set(

@@ -10,19 +10,38 @@ from sqlalchemy import select
 from sqlalchemy.exc import InvalidRequestError, MissingGreenlet
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm.exc import ObjectDeletedError
+from yuxi.repositories.agent_run_repository import AgentRunRepository
+from yuxi.repositories.bot_automation_repository import BotAutomationRepository
 from yuxi.repositories.bot_repository import BotRepository
-from yuxi.services import bot_collaboration_service, bot_run_service, bot_service, plane_bot_client
+from yuxi.services import (
+    bot_automation_service,
+    bot_collaboration_service,
+    bot_run_service,
+    bot_service,
+    plane_bot_client,
+)
 from yuxi.services.bot_config import (
     BIND_MAX_ATTEMPTS,
     DECISION_SWEEP_LIMIT,
     DEFAULT_USER_CONCURRENCY_LIMIT,
+    INCREMENTAL_LEASE_SECONDS,
+    INCREMENTAL_MAX_ATTEMPTS,
+    INCREMENTAL_RETRY_SECONDS,
     OUTBOX_MAX_ATTEMPTS,
     OUTBOX_RETRY_SECONDS,
     bots_enabled,
 )
-from yuxi.services.bot_errors import BotError
+from yuxi.services.bot_errors import BotError, BotStartFailed
 from yuxi.storage.postgres.manager import pg_manager
-from yuxi.storage.postgres.models_business import BotAutomation, BotInstance, BotOutboxCall, User
+from yuxi.storage.postgres.models_business import (
+    BotAutomation,
+    BotAutomationEvent,
+    BotEventSnapshot,
+    BotInstance,
+    BotOutboxCall,
+    BotItem,
+    User,
+)
 from yuxi.utils.datetime_utils import utc_now_naive
 from yuxi.utils.logging_config import logger
 
@@ -57,6 +76,26 @@ async def _refresh_if_present(db: AsyncSession, obj: BotInstance | BotAutomation
 
 def _utc_day_start(now: datetime) -> datetime:
     return now.replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+_DEFERRED_AUTOMATION_REASONS = frozenset(
+    {
+        "instance_unpublishing",
+        "instance_inactive",
+        "bot_not_found",
+        "automation_not_approved",
+        "plane_binding_required",
+        "look_around_disabled",
+        "memory_disabled",
+        "memory_upkeep_disabled",
+        "instance_busy",
+        "concurrency_limit",
+        "unattended_running",
+        "user_concurrency_limit",
+        "quota_disabled",
+        "quota_exceeded",
+    }
+)
 
 
 async def _skip_reason(db, *, instance: BotInstance, automation: BotAutomation, now: datetime) -> str | None:
@@ -395,8 +434,228 @@ async def process_outbox_calls(*, limit: int = 20) -> dict[str, int]:
     return summary
 
 
+def _mark_event_retry(event: BotAutomationEvent, *, code: str, now: datetime) -> None:
+    """把一次失败工作放入有界重试；耗尽后阻塞页检查点等待处理。"""
+    event.last_error = str(code or "automation_event_failed")[:64]
+    event.lease_expires_at = None
+    event.updated_at = now
+    if int(event.attempts) >= INCREMENTAL_MAX_ATTEMPTS:
+        event.status = "FAILED"
+    else:
+        event.status = "RETRYABLE"
+        event.next_attempt_at = now + timedelta(seconds=INCREMENTAL_RETRY_SECONDS)
+
+
+async def _remove_or_recover_running_event(
+    db: AsyncSession,
+    *,
+    event: BotAutomationEvent,
+    now: datetime,
+) -> tuple[BotItem | None, str | None]:
+    """租约过期后按事项/Run 事实恢复工作，不重复启动已有运行。"""
+    item = await db.get(BotItem, str(event.item_id)) if event.item_id else None
+    if item is None and event.request_id:
+        item = await BotRepository(db).get_item_by_creation_request(str(event.request_id))
+    if item is None:
+        _mark_event_retry(event, code="event_claim_expired", now=now)
+        await db.commit()
+        return None, "retryable"
+    event.item_id = str(item.id)
+    if item.run_id:
+        run = await AgentRunRepository(db).get_run(str(item.run_id))
+        if run is not None:
+            event.run_id = str(run.id)
+            if run.status in ("completed", "failed", "cancelled"):
+                await bot_automation_service.settle_automation_run(
+                    db,
+                    run_id=str(run.id),
+                    item_id=str(item.id),
+                    outcome=str(run.status),
+                    now=now,
+                )
+                await db.commit()
+                return item, None
+    if item.status == "CLOSED":
+        outcome = "completed" if item.closed_reason == "completed" else "failed"
+        await bot_automation_service.settle_automation_run(
+            db,
+            run_id=event.run_id,
+            item_id=str(item.id),
+            outcome=outcome,
+            now=now,
+        )
+        await db.commit()
+        return item, None
+    event.status = "RUNNING"
+    event.lease_expires_at = now + timedelta(seconds=INCREMENTAL_LEASE_SECONDS)
+    event.updated_at = now
+    await db.commit()
+    return item, None
+
+
+async def _start_event_work(
+    db: AsyncSession,
+    *,
+    event_id: str,
+    now: datetime,
+) -> tuple[BotItem | None, str | None]:
+    """领取一个事件工作项并启动唯一运行；容量不足保留待补查工作。"""
+    repository = BotAutomationRepository(db)
+    event = await repository.get_event_by_id(str(event_id), lock=True)
+    if event is None:
+        return None, "missing"
+    if event.status == "RUNNING":
+        if event.lease_expires_at is not None and event.lease_expires_at <= now:
+            return await _remove_or_recover_running_event(db, event=event, now=now)
+        return None, "already_running"
+    if event.status not in {"PENDING", "RETRYABLE"}:
+        return None, str(event.status).lower()
+    automation = await BotRepository(db).get_automation(str(event.automation_id))
+    instance = await BotRepository(db).get_instance(str(event.instance_id))
+    if automation is None or instance is None:
+        event.status = "CANCELLED"
+        event.last_error = "automation_missing"
+        event.lease_expires_at = None
+        await db.commit()
+        return None, "automation_missing"
+    reason = await _skip_reason(db, instance=instance, automation=automation, now=now)
+    if reason is not None:
+        event.last_error = str(reason)[:64]
+        event.next_attempt_at = now + timedelta(seconds=INCREMENTAL_RETRY_SECONDS)
+        event.updated_at = now
+        await db.commit()
+        return None, reason
+    snapshot = await db.get(BotEventSnapshot, str(event.snapshot_id))
+    if snapshot is None:
+        event.status = "FAILED"
+        event.last_error = "event_snapshot_missing"
+        event.lease_expires_at = None
+        await db.commit()
+        return None, "event_snapshot_missing"
+
+    event.status = "RUNNING"
+    event.attempts = int(event.attempts) + 1
+    event.request_id = bot_automation_service.event_request_id(event)
+    event.lease_expires_at = now + timedelta(seconds=INCREMENTAL_LEASE_SECONDS)
+    event.item_id = None
+    event.run_id = None
+    event.updated_at = now
+    await db.commit()
+    try:
+        item = await bot_service.start_unattended_run(
+            db,
+            instance=instance,
+            automation=automation,
+            request_id=event.request_id,
+            dedup_key=str(snapshot.dedup_key),
+            target={"type": str(snapshot.target_kind), "id": str(snapshot.target_id)},
+            event_payload=dict(snapshot.payload or {}),
+            event_snapshot=bot_automation_service.snapshot_context(snapshot),
+            trigger_ref=str(snapshot.id),
+        )
+    except BotStartFailed as exc:
+        current = await repository.get_event_by_id(str(event_id), lock=True)
+        if current is not None:
+            current.item_id = str(exc.item.id)
+            _mark_event_retry(current, code=exc.code, now=now)
+            await db.commit()
+        return exc.item, exc.code
+    except BotError as exc:
+        await db.rollback()
+        current = await repository.get_event_by_id(str(event_id), lock=True)
+        if current is not None and current.status in {"PENDING", "RUNNING", "RETRYABLE"}:
+            _mark_event_retry(current, code=exc.code, now=now)
+            await db.commit()
+        return None, exc.code
+    except Exception:
+        await db.rollback()
+        current = await repository.get_event_by_id(str(event_id), lock=True)
+        if current is not None and current.status in {"PENDING", "RUNNING", "RETRYABLE"}:
+            _mark_event_retry(current, code="run_start_failed", now=now)
+            await db.commit()
+        logger.error("bot automation event start failed: event=%s", event_id, exc_info=True)
+        return None, "run_start_failed"
+
+    current = await repository.get_event_by_id(str(event_id), lock=True)
+    if current is not None:
+        current.item_id = str(item.id)
+        current.run_id = item.run_id
+        current.lease_expires_at = now + timedelta(seconds=INCREMENTAL_LEASE_SECONDS) if item.run_id is None else None
+        current.updated_at = now
+        if item.status == "CLOSED":
+            outcome = "completed" if item.closed_reason == "completed" else "failed"
+            await bot_automation_service.settle_automation_run(
+                db,
+                run_id=item.run_id,
+                item_id=str(item.id),
+                outcome=outcome,
+                now=now,
+            )
+        else:
+            current.status = "RUNNING"
+        await db.commit()
+    return item, None
+
+
+async def claim_and_run_event_work(*, limit: int = 20) -> dict[str, int]:
+    """推进事件工作；同一快照的并发领取只有一个能创建运行。"""
+    summary = {"due": 0, "started": 0, "skipped": 0, "failed": 0}
+    if not bots_enabled():
+        return summary
+    async with pg_manager.get_async_session_context() as db:
+        due = await BotAutomationRepository(db).list_due_events(now=utc_now_naive(), limit=limit)
+        event_ids = [str(event.id) for event in due]
+    for event_id in event_ids:
+        summary["due"] += 1
+        async with pg_manager.get_async_session_context() as db:
+            item, reason = await _start_event_work(db, event_id=event_id, now=utc_now_naive())
+            if item is not None:
+                event = await BotAutomationRepository(db).get_event_by_id(event_id)
+                automation = (
+                    await BotRepository(db).get_automation(str(event.automation_id), lock=True)
+                    if event is not None
+                    else None
+                )
+                if automation is not None:
+                    automation.last_status = "queued" if item.status == "PLANNED" else "started"
+                    automation.last_item_id = str(item.id)
+                    automation.last_run_at = utc_now_naive()
+                    await db.commit()
+        if item is not None:
+            summary["started"] += 1
+        elif reason in {"run_start_failed", "event_snapshot_missing", "automation_missing"}:
+            summary["failed"] += 1
+        else:
+            summary["skipped"] += 1
+    return summary
+
+
+async def poll_incremental_automations(*, limit: int = 100) -> dict[str, int]:
+    """按检查点补查遗漏事件；无新增时只推进游标，不创建空运行。"""
+    summary = {"polled": 0, "snapshots": 0, "noop": 0, "failed": 0, "pending": 0}
+    if not bots_enabled():
+        return summary
+    now = utc_now_naive()
+    async with pg_manager.get_async_session_context() as db:
+        automation_ids = await BotAutomationRepository(db).list_pollable_automation_ids(
+            now=now,
+            limit=limit,
+        )
+    for automation_id in automation_ids:
+        async with pg_manager.get_async_session_context() as db:
+            result = await bot_automation_service.poll_incremental_automation(
+                db,
+                automation_id=automation_id,
+                now=utc_now_naive(),
+            )
+            await db.commit()
+        for key in summary:
+            summary[key] += int(result.get(key) or 0)
+    return summary
+
+
 async def process_bot_trigger(db, *, trigger: dict[str, Any]) -> dict[str, Any]:
-    """处理一次 Plane 业务事件：按订阅匹配、24 小时去重、逐个授权起跑。
+    """处理一次 Plane 业务事件：保存稳定快照、静态去重并按容量起跑。
 
     Args:
         db: 数据库会话。
@@ -408,8 +667,6 @@ async def process_bot_trigger(db, *, trigger: dict[str, Any]) -> dict[str, Any]:
     workspace_id = str(trigger.get("plane_workspace_id") or "")
     event_key = str(trigger.get("event_key") or "")
     payload = trigger.get("payload") if isinstance(trigger.get("payload"), dict) else {}
-    dedup_key = str(trigger.get("dedup_key") or trigger.get("trigger_id") or "")
-    target = trigger.get("target") if isinstance(trigger.get("target"), dict) else None
     trigger_id = str(trigger.get("trigger_id") or "")
     matched = await bot_service.match_event_automations(
         db, workspace_id=workspace_id, event_key=event_key, payload=payload
@@ -425,29 +682,12 @@ async def process_bot_trigger(db, *, trigger: dict[str, Any]) -> dict[str, Any]:
             continue
         instance_id = str(instance.id)
         automation_id = str(automation.id)
-        dedup_lock_key = dedup_key or trigger_id
-        if dedup_lock_key:
-            await BotRepository(db).lock_dedup_key(instance_id=instance_id, dedup_key=dedup_lock_key)
-        if dedup_key and await bot_service.recent_dedup_exists(db, instance_id=instance_id, dedup_key=dedup_key):
-            skipped += 1
-            continue
-        reason = await _skip_reason(db, instance=instance, automation=automation, now=now)
-        if reason is not None:
-            automation.last_status = "skipped"
-            automation.last_item_id = None
-            automation.last_run_at = now
-            await db.commit()
-            skipped += 1
-            continue
         try:
-            item = await bot_service.start_unattended_run(
+            _snapshot, work, created = await bot_automation_service.record_trigger_event(
                 db,
-                instance=instance,
                 automation=automation,
-                request_id=_stable_id("bottrig", f"{automation_id}:{dedup_key or trigger_id}"),
-                dedup_key=dedup_key or None,
-                target=target,
-                event_payload=payload,
+                trigger=trigger,
+                now=now,
             )
         except BotError as exc:
             try:
@@ -467,12 +707,28 @@ async def process_bot_trigger(db, *, trigger: dict[str, Any]) -> dict[str, Any]:
                 )
                 continue
             skipped += 1
-            logger.info("bot trigger run denied: instance=%s code=%s", instance_id, exc.code)
+            logger.info("bot trigger snapshot denied: instance=%s code=%s", instance_id, exc.code)
             continue
-        automation.last_status = "queued" if item.status == "PLANNED" else "started"
-        automation.last_item_id = str(item.id)
-        automation.last_run_at = now
+        if not created:
+            skipped += 1
+            continue
         await db.commit()
+        item, reason = await _start_event_work(db, event_id=str(work.id), now=now)
+        if item is None:
+            stored = await BotRepository(db).get_automation(automation_id, lock=True)
+            if stored is not None:
+                stored.last_status = "skipped" if reason in _DEFERRED_AUTOMATION_REASONS else str(reason or "skipped")
+                stored.last_item_id = None
+                stored.last_run_at = now
+                await db.commit()
+            skipped += 1
+            continue
+        stored = await BotRepository(db).get_automation(automation_id, lock=True)
+        if stored is not None:
+            stored.last_status = "queued" if item.status == "PLANNED" else "started"
+            stored.last_item_id = str(item.id)
+            stored.last_run_at = now
+            await db.commit()
         started += 1
     await db.commit()
     return {
@@ -486,13 +742,22 @@ async def process_bot_trigger(db, *, trigger: dict[str, Any]) -> dict[str, Any]:
 
 async def reconcile_bots() -> dict[str, Any]:
     """worker 周期性收敛：投影、决策过期、Plane 调用重试与到期自动化。"""
-    summary: dict[str, Any] = {"projected": 0, "expired": 0, "outbox": {}, "due": {}}
+    summary: dict[str, Any] = {
+        "projected": 0,
+        "expired": 0,
+        "outbox": {},
+        "incremental": {},
+        "events": {},
+        "due": {},
+    }
     if not bots_enabled():
         return summary
     try:
         summary["projected"] = await bot_run_service.reconcile_bot_runs()
         summary["expired"] = await run_decision_expiry()
         summary["outbox"] = await process_outbox_calls()
+        summary["incremental"] = await poll_incremental_automations()
+        summary["events"] = await claim_and_run_event_work()
         summary["due"] = await claim_and_run_due_automations()
     except Exception:
         logger.error("bot reconcile failed", exc_info=True)

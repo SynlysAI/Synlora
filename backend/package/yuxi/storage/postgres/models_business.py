@@ -33,6 +33,20 @@ JSON_VALUE = JSON().with_variant(JSONB, "postgresql")
 MAX_LOGIN_FAILED_ATTEMPTS = 5
 LOGIN_LOCK_DURATION_SECONDS = 300
 AGENT_RUN_TERMINAL_STATUSES = ("completed", "failed", "cancelled", "interrupted")
+BOT_DECISION_KINDS = ("QUESTION", "TARGET", "DELIVERY", "REVIEWER", "PROPOSAL")
+BOT_DECISION_STATUSES = ("PENDING", "ACCEPTED", "REJECTED", "EXPIRED", "CANCELLED", "SUPERSEDED")
+BOT_RUN_TRIGGER_SOURCES = (
+    "USER_TURN",
+    "USER_DECISION",
+    "AUTOMATION",
+    "EVENT",
+    "LOOK_AROUND",
+    "MEMORY_UPKEEP",
+    "RETRY",
+    "RESULT",
+)
+BOT_BACKGROUND_TRIGGER_SOURCES = ("AUTOMATION", "EVENT", "LOOK_AROUND", "MEMORY_UPKEEP", "RETRY", "RESULT")
+BOT_AUTOMATION_EVENT_STATUSES = ("PENDING", "RUNNING", "SUCCEEDED", "RETRYABLE", "FAILED", "CANCELLED")
 MODEL_AUDIT_MESSAGE_TYPE = "model_audit"
 TOOL_AUDIT_MESSAGE_TYPE = "tool_audit"
 AUDIT_MESSAGE_TYPES = (MODEL_AUDIT_MESSAGE_TYPE, TOOL_AUDIT_MESSAGE_TYPE)
@@ -57,6 +71,17 @@ OR (
  OR (run_type = 'subagent'
      AND created_by_run_id IS NOT NULL
      AND subagent_thread_relation_id IS NOT NULL))
+)
+"""
+AGENT_RUN_BOT_INTERACTION_CONSTRAINT_NAME = "ck_agent_runs_bot_interaction"
+AGENT_RUN_BOT_INTERACTION_CONSTRAINT_SQL = """
+bot_interaction_kind IS NULL
+OR (
+    bot_interaction_kind = 'TOOL_CONFIRMATION'
+    AND bot_interaction_revision >= 1
+    AND bot_interaction_expires_at IS NOT NULL
+    AND bot_interaction_idempotency_key IS NOT NULL
+    AND bot_interaction_payload IS NOT NULL
 )
 """
 PROJECT_STATUS_CONSTRAINT_NAME = "ck_projects_status"
@@ -1395,6 +1420,15 @@ class AgentRun(Base):
     )
     manifest_fingerprint = Column(String(64), nullable=True, comment="运行清单规范化 JSON 的 SHA-256 指纹")
     manifest_recorded_at = Column(DateTime, nullable=True, comment="运行清单固化时间")
+    bot_interaction_kind = Column(String(32), nullable=True, comment="Run 自己拥有的待处理交互类型")
+    bot_interaction_revision = Column(Integer, nullable=True, comment="Run 交互修订号")
+    bot_interaction_expires_at = Column(DateTime, nullable=True, comment="Run 交互期限")
+    bot_interaction_idempotency_key = Column(String(128), nullable=True, comment="Run 交互稳定幂等键")
+    bot_interaction_payload = Column(
+        JSON_VALUE,
+        nullable=True,
+        comment="与 Run 同源的交互载荷；不包含业务命令或 Provider 凭据",
+    )
     started_at = Column(DateTime, nullable=True, comment="Start time")
     prepared_at = Column(DateTime, nullable=True, comment="当前 Run 首次完成模型调用前准备的时间")
     first_model_request_at = Column(DateTime, nullable=True, comment="当前 Run 首次进入模型供应商请求前的时间")
@@ -1407,6 +1441,10 @@ class AgentRun(Base):
         CheckConstraint(
             AGENT_RUN_SHAPE_CONSTRAINT_SQL,
             name=AGENT_RUN_SHAPE_CONSTRAINT_NAME,
+        ),
+        CheckConstraint(
+            AGENT_RUN_BOT_INTERACTION_CONSTRAINT_SQL,
+            name=AGENT_RUN_BOT_INTERACTION_CONSTRAINT_NAME,
         ),
     )
 
@@ -1626,20 +1664,12 @@ class BotInstance(Base):
     owner_uid = Column(String(64), ForeignKey("users.uid", ondelete="CASCADE"), nullable=False, index=True)
     team_department_ids = Column(JSON_VALUE, nullable=False, default=list)
     team_user_uids = Column(JSON_VALUE, nullable=False, default=list)
-    team_org_unit_ids = Column(
-        JSON_VALUE, nullable=False, default=list, comment="可见范围引用的 Plane 科研小组"
-    )
-    team_all_workspace = Column(
-        Boolean, nullable=False, default=False, comment="团队实例覆盖工作区全部活跃用户"
-    )
-    team_member_uids = Column(
-        JSON_VALUE, nullable=False, default=list, comment="范围快照：解析后的 Synlora uid 列表"
-    )
+    team_org_unit_ids = Column(JSON_VALUE, nullable=False, default=list, comment="可见范围引用的 Plane 科研小组")
+    team_all_workspace = Column(Boolean, nullable=False, default=False, comment="团队实例覆盖工作区全部活跃用户")
+    team_member_uids = Column(JSON_VALUE, nullable=False, default=list, comment="范围快照：解析后的 Synlora uid 列表")
     scope_revision = Column(Integer, nullable=False, default=0, comment="范围快照版本")
     scope_refreshed_at = Column(DateTime, nullable=True, comment="范围快照最近刷新时间")
-    scope_pending = Column(
-        Boolean, nullable=False, default=False, comment="范围待审批生效，期间仅 owner 可见"
-    )
+    scope_pending = Column(Boolean, nullable=False, default=False, comment="范围待审批生效，期间仅 owner 可见")
     plane_workspace_id = Column(String(64), nullable=True, index=True)
     plane_workspace_key = Column(String(64), nullable=False, default="")
     plane_workspace_slug = Column(String(128), nullable=False, default="")
@@ -1757,7 +1787,18 @@ class BotItem(Base):
     requester = Column(JSON_VALUE, nullable=False, default=dict)
     run_id = Column(String(64), nullable=True)
     thread_id = Column(String(64), nullable=True)
-    run_status = Column(String(32), nullable=True)
+    bot_thread_id = Column(
+        String(64),
+        ForeignKey("bot_threads.id", ondelete="SET NULL", name="fk_bot_items_bot_thread_id"),
+        nullable=True,
+        index=True,
+        comment="持续协作 Thread；旧 thread_id 继续保存执行会话标识",
+    )
+    run_status = Column(
+        String(32),
+        nullable=True,
+        comment="DEPRECATED：仅保留旧响应兼容，新写入只来自 AgentRun 的派生投影",
+    )
     decision = Column(JSON_VALUE, nullable=True)
     answer = Column(JSON_VALUE, nullable=True)
     result = Column(JSON_VALUE, nullable=True)
@@ -1831,6 +1872,15 @@ class BotAutomation(Base):
     creation_request_id = Column(String(64), nullable=False)
     last_request_id = Column(String(64), nullable=True)
     last_intent_hash = Column(String(64), nullable=False, default="")
+    bot_thread_id = Column(
+        String(64),
+        ForeignKey("bot_threads.id", ondelete="SET NULL", name="fk_bot_automations_bot_thread_id"),
+        nullable=True,
+        index=True,
+        comment="自动化持续协作 Thread；旧自动化为空并在首次新运行时补建",
+    )
+    task_brief = Column(JSON_VALUE, nullable=True, comment="自动运行预绑定的规范 TaskBrief")
+    declared_capabilities = Column(JSON_VALUE, nullable=False, default=list)
     created_at = Column(DateTime, default=utc_now_naive, nullable=False)
     updated_at = Column(DateTime, default=utc_now_naive, onupdate=utc_now_naive, nullable=False)
 
@@ -2097,5 +2147,415 @@ class BotExecutionAttempt(Base):
     next_attempt_at = Column(DateTime, nullable=False)
     last_error = Column(String(128), nullable=False, default="")
     result = Column(JSON_VALUE, nullable=True)
+    created_at = Column(DateTime, default=utc_now_naive, nullable=False)
+    updated_at = Column(DateTime, default=utc_now_naive, onupdate=utc_now_naive, nullable=False)
+
+
+class BotThread(Base):
+    """持续协作的稳定 Thread；执行会话和 runtime scope 由各 Run 自己拥有。"""
+
+    __tablename__ = "bot_threads"
+    __table_args__ = (
+        UniqueConstraint(
+            "instance_id",
+            "owner_uid",
+            "creation_request_id",
+            name="uq_bot_threads_creation_request",
+        ),
+        Index("ix_bot_threads_instance_owner_updated", "instance_id", "owner_uid", "updated_at"),
+    )
+
+    id = Column(String(64), primary_key=True, comment="Thread UUID")
+    instance_id = Column(
+        String(64),
+        ForeignKey("bot_instances.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    owner_uid = Column(String(64), nullable=False, index=True, comment="Thread 所属用户 UID")
+    plane_workspace_id = Column(String(64), nullable=False, default="", comment="创建时的 Plane 工作区快照")
+    title = Column(String(255), nullable=False, default="")
+    status = Column(String(16), nullable=False, default="ACTIVE", comment="ACTIVE/ARCHIVED")
+    creation_request_id = Column(String(190), nullable=False, comment="Thread 创建幂等键")
+    created_at = Column(DateTime, default=utc_now_naive, nullable=False)
+    updated_at = Column(DateTime, default=utc_now_naive, onupdate=utc_now_naive, nullable=False)
+
+
+class BotTurn(Base):
+    """Thread 中的一次真实用户输入；后台结果不会创建 Turn。"""
+
+    __tablename__ = "bot_turns"
+    __table_args__ = (
+        UniqueConstraint("thread_id", "sequence", name="uq_bot_turns_thread_sequence"),
+        UniqueConstraint("thread_id", "request_id", name="uq_bot_turns_thread_request"),
+        CheckConstraint("sequence >= 1", name="ck_bot_turns_sequence"),
+    )
+
+    id = Column(String(64), primary_key=True, comment="Turn UUID")
+    thread_id = Column(
+        String(64),
+        ForeignKey("bot_threads.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    sequence = Column(Integer, nullable=False, comment="Thread 内从 1 开始的 Turn 序号")
+    actor_uid = Column(String(64), nullable=False, comment="真实发起该 Turn 的用户 UID")
+    channel = Column(String(32), nullable=False, default="web")
+    request_id = Column(String(190), nullable=False, comment="Turn 创建幂等键")
+    created_at = Column(DateTime, default=utc_now_naive, nullable=False)
+
+
+class BotTaskBrief(Base):
+    """Turn 的唯一任务简报；载荷遵循 bot-collaboration.v1 TaskBrief。"""
+
+    __tablename__ = "bot_task_briefs"
+
+    turn_id = Column(
+        String(64),
+        ForeignKey("bot_turns.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    schema_id = Column(String(64), nullable=False, default="synlora-bot-collaboration.v1")
+    payload = Column(JSON_VALUE, nullable=False, comment="规范 TaskBrief JSON")
+    digest = Column(String(64), nullable=False, comment="规范 TaskBrief SHA-256")
+    created_at = Column(DateTime, default=utc_now_naive, nullable=False)
+
+
+class BotRunLink(Base):
+    """Run 到 Thread、Turn、触发来源和可选业务任务的显式关联。"""
+
+    __tablename__ = "bot_run_links"
+    __table_args__ = (
+        CheckConstraint(
+            "trigger_source IN "
+            "('USER_TURN', 'USER_DECISION', 'AUTOMATION', 'EVENT', "
+            "'LOOK_AROUND', 'MEMORY_UPKEEP', 'RETRY', 'RESULT')",
+            name="ck_bot_run_links_trigger_source",
+        ),
+        CheckConstraint(
+            "NOT (trigger_source IN "
+            "('AUTOMATION', 'EVENT', 'LOOK_AROUND', 'MEMORY_UPKEEP', 'RETRY', 'RESULT') "
+            "AND turn_id IS NOT NULL)",
+            name="ck_bot_run_links_background_has_no_turn",
+        ),
+        CheckConstraint(
+            "trigger_source <> 'USER_TURN' OR turn_id IS NOT NULL",
+            name="ck_bot_run_links_user_turn_has_turn",
+        ),
+        Index("ix_bot_run_links_thread_created", "thread_id", "created_at"),
+        Index("ix_bot_run_links_turn", "turn_id"),
+        Index("ix_bot_run_links_task", "task_id"),
+    )
+
+    run_id = Column(
+        String(64),
+        ForeignKey("agent_runs.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    thread_id = Column(
+        String(64),
+        ForeignKey("bot_threads.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    turn_id = Column(
+        String(64),
+        ForeignKey("bot_turns.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    task_id = Column(
+        String(64),
+        ForeignKey("bot_items.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    trigger_source = Column(String(32), nullable=False)
+    trigger_ref = Column(String(190), nullable=True, comment="事件、提案或请求的稳定引用")
+    created_at = Column(DateTime, default=utc_now_naive, nullable=False)
+
+
+class BotFinding(Base):
+    """发现是不可变结果，只引用主体与证据，不包含可执行命令。"""
+
+    __tablename__ = "bot_findings"
+    __table_args__ = (
+        UniqueConstraint("instance_id", "idempotency_key", name="uq_bot_findings_instance_key"),
+        Index("ix_bot_findings_thread_created", "thread_id", "created_at"),
+        Index("ix_bot_findings_run", "run_id"),
+    )
+
+    id = Column(String(64), primary_key=True, comment="Finding UUID")
+    instance_id = Column(
+        String(64),
+        ForeignKey("bot_instances.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    thread_id = Column(
+        String(64),
+        ForeignKey("bot_threads.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    run_id = Column(
+        String(64),
+        ForeignKey("agent_runs.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    idempotency_key = Column(String(190), nullable=False)
+    subject = Column(JSON_VALUE, nullable=True, comment="规范 ResourceRef；旧模型缺结构化主体时为空")
+    subject_ref = Column(String(255), nullable=True, comment="兼容读取的纯文本主体引用")
+    evidence_refs = Column(JSON_VALUE, nullable=False, default=list)
+    title = Column(String(255), nullable=False, default="")
+    description = Column(Text, nullable=False, default="")
+    category = Column(String(64), nullable=False, default="")
+    confidence = Column(Float, nullable=True)
+    created_at = Column(DateTime, default=utc_now_naive, nullable=False)
+
+
+class BotDecision(Base):
+    """业务问题、目标、交付、审阅人与提案接受/拒绝的唯一交互 Owner。"""
+
+    __tablename__ = "bot_decisions"
+    __table_args__ = (
+        UniqueConstraint("instance_id", "request_id", name="uq_bot_decisions_instance_request"),
+        Index(
+            "uq_bot_decisions_resolution_request",
+            "instance_id",
+            "resolution_request_id",
+            unique=True,
+            postgresql_where=text("resolution_request_id IS NOT NULL"),
+            sqlite_where=text("resolution_request_id IS NOT NULL"),
+        ),
+        CheckConstraint(
+            "interaction_kind IN ('QUESTION', 'TARGET', 'DELIVERY', 'REVIEWER', 'PROPOSAL')",
+            name="ck_bot_decisions_kind",
+        ),
+        CheckConstraint(
+            "status IN ('PENDING', 'ACCEPTED', 'REJECTED', 'EXPIRED', 'CANCELLED', 'SUPERSEDED')",
+            name="ck_bot_decisions_status",
+        ),
+        CheckConstraint("revision >= 1", name="ck_bot_decisions_revision"),
+        CheckConstraint(
+            "resolution_request_id IS NULL OR status <> 'PENDING'",
+            name="ck_bot_decisions_resolution_terminal",
+        ),
+        Index(
+            "uq_bot_decisions_pending_subject",
+            "instance_id",
+            "interaction_kind",
+            "subject_kind",
+            "subject_id",
+            unique=True,
+            postgresql_where=text("status = 'PENDING'"),
+            sqlite_where=text("status = 'PENDING'"),
+        ),
+        Index("ix_bot_decisions_thread_created", "thread_id", "created_at"),
+        Index("ix_bot_decisions_run_status", "run_id", "status"),
+    )
+
+    id = Column(String(64), primary_key=True, comment="Decision UUID")
+    instance_id = Column(
+        String(64),
+        ForeignKey("bot_instances.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    thread_id = Column(
+        String(64),
+        ForeignKey("bot_threads.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    run_id = Column(
+        String(64),
+        ForeignKey("agent_runs.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    turn_id = Column(
+        String(64),
+        ForeignKey("bot_turns.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    interaction_kind = Column(String(24), nullable=False)
+    subject_kind = Column(String(32), nullable=False)
+    subject_id = Column(String(128), nullable=False)
+    status = Column(String(16), nullable=False, default="PENDING")
+    revision = Column(Integer, nullable=False, default=1)
+    required_actor_uid = Column(String(64), nullable=False)
+    request_id = Column(String(190), nullable=False, comment="创建等待的幂等键")
+    resolution_request_id = Column(String(190), nullable=True, comment="提交决定时的幂等键")
+    payload = Column(JSON_VALUE, nullable=False, default=dict, comment="领域等待描述，不含可提交业务副本")
+    resolution = Column(JSON_VALUE, nullable=True)
+    resolved_by = Column(String(64), nullable=True)
+    resolved_at = Column(DateTime, nullable=True)
+    expires_at = Column(DateTime, nullable=False)
+    created_at = Column(DateTime, default=utc_now_naive, nullable=False)
+    updated_at = Column(DateTime, default=utc_now_naive, onupdate=utc_now_naive, nullable=False)
+
+
+class BotActivity(Base):
+    """Thread 的追加式活动引用；不保存可提交的业务正文或命令。"""
+
+    __tablename__ = "bot_activities"
+    __table_args__ = (
+        UniqueConstraint("instance_id", "dedup_key", name="uq_bot_activities_instance_dedup"),
+        Index("ix_bot_activities_thread_seq", "thread_id", "seq"),
+        Index("ix_bot_activities_run_seq", "run_id", "seq"),
+        Index("ix_bot_activities_task_seq", "task_id", "seq"),
+    )
+
+    seq = Column(BigInteger, primary_key=True, autoincrement=True, comment="全局追加序号")
+    instance_id = Column(
+        String(64),
+        ForeignKey("bot_instances.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    thread_id = Column(
+        String(64),
+        ForeignKey("bot_threads.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    run_id = Column(
+        String(64),
+        ForeignKey("agent_runs.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    turn_id = Column(
+        String(64),
+        ForeignKey("bot_turns.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    task_id = Column(
+        String(64),
+        ForeignKey("bot_items.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    activity_type = Column(String(48), nullable=False)
+    ref_kind = Column(String(32), nullable=False)
+    ref_id = Column(String(128), nullable=False)
+    related_refs = Column(JSON_VALUE, nullable=False, default=list)
+    dedup_key = Column(String(190), nullable=False)
+    created_at = Column(DateTime, default=utc_now_naive, nullable=False)
+
+
+class BotEventSnapshot(Base):
+    """领域事件的不可变快照；按实例与稳定去重键只保存一次。"""
+
+    __tablename__ = "bot_event_snapshots"
+    __table_args__ = (
+        UniqueConstraint("instance_id", "dedup_key", name="uq_bot_event_snapshots_instance_dedup"),
+        Index("ix_bot_event_snapshots_instance_occurred", "instance_id", "occurred_at"),
+        Index("ix_bot_event_snapshots_event", "instance_id", "event_key"),
+    )
+
+    id = Column(String(64), primary_key=True, comment="事件快照 UUID")
+    instance_id = Column(
+        String(64),
+        ForeignKey("bot_instances.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    dedup_key = Column(String(190), nullable=False)
+    event_key = Column(String(64), nullable=False)
+    trigger_id = Column(String(128), nullable=False)
+    target_kind = Column(String(32), nullable=False)
+    target_id = Column(String(128), nullable=False)
+    actor_ref = Column(String(128), nullable=True)
+    occurred_at = Column(DateTime, nullable=False)
+    payload = Column(JSON_VALUE, nullable=False, default=dict)
+    source_cursor = Column(String(2048), nullable=True)
+    content_digest = Column(String(64), nullable=False)
+    created_at = Column(DateTime, default=utc_now_naive, nullable=False)
+
+
+class BotAutomationCheckpoint(Base):
+    """自动化增量扫描的代际、提交游标与当前页游标。"""
+
+    __tablename__ = "bot_automation_checkpoints"
+
+    automation_id = Column(
+        String(64),
+        ForeignKey("bot_automations.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    generation = Column(Integer, nullable=False, default=1)
+    subscription_digest = Column(String(64), nullable=False, default="")
+    initialized = Column(Boolean, nullable=False, default=False, comment="是否已绑定首次补查水位")
+    cursor = Column(String(2048), nullable=True, comment="已确认成功的领域检查点")
+    scan_cursor = Column(String(2048), nullable=True, comment="当前已拉取但尚未全部确认的页尾游标")
+    scan_id = Column(String(64), nullable=True, comment="当前扫描页 UUID")
+    last_success_at = Column(DateTime, nullable=True)
+    last_run_id = Column(String(64), nullable=True)
+    last_error = Column(String(64), nullable=False, default="")
+    next_poll_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=utc_now_naive, nullable=False)
+    updated_at = Column(DateTime, default=utc_now_naive, onupdate=utc_now_naive, nullable=False)
+
+
+class BotAutomationEvent(Base):
+    """自动化对一份事件快照的独立处理状态与运行关联。"""
+
+    __tablename__ = "bot_automation_events"
+    __table_args__ = (
+        UniqueConstraint(
+            "automation_id",
+            "snapshot_id",
+            "generation",
+            name="uq_bot_automation_events_snapshot_generation",
+        ),
+        UniqueConstraint(
+            "automation_id",
+            "generation",
+            "scan_id",
+            "scan_sequence",
+            name="uq_bot_automation_events_scan_sequence",
+        ),
+        CheckConstraint(
+            "status IN ('PENDING', 'RUNNING', 'SUCCEEDED', 'RETRYABLE', 'FAILED', 'CANCELLED')",
+            name="ck_bot_automation_events_status",
+        ),
+        Index("ix_bot_automation_events_due", "status", "next_attempt_at"),
+        Index("ix_bot_automation_events_automation", "automation_id", "generation", "created_at"),
+        Index("ix_bot_automation_events_run", "run_id"),
+        Index("ix_bot_automation_events_item", "item_id"),
+    )
+
+    id = Column(String(64), primary_key=True, comment="自动化事件处理 UUID")
+    automation_id = Column(
+        String(64),
+        ForeignKey("bot_automations.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    instance_id = Column(
+        String(64),
+        ForeignKey("bot_instances.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    snapshot_id = Column(
+        String(64),
+        ForeignKey("bot_event_snapshots.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    generation = Column(Integer, nullable=False, default=1)
+    status = Column(String(16), nullable=False, default="PENDING")
+    scan_id = Column(String(64), nullable=True)
+    scan_sequence = Column(Integer, nullable=True)
+    cursor = Column(String(2048), nullable=True)
+    request_id = Column(String(190), nullable=True)
+    item_id = Column(
+        String(64),
+        ForeignKey("bot_items.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    run_id = Column(
+        String(64),
+        ForeignKey("agent_runs.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    attempts = Column(Integer, nullable=False, default=0)
+    lease_expires_at = Column(DateTime, nullable=True)
+    next_attempt_at = Column(DateTime, default=utc_now_naive, nullable=False)
+    last_error = Column(String(64), nullable=False, default="")
     created_at = Column(DateTime, default=utc_now_naive, nullable=False)
     updated_at = Column(DateTime, default=utc_now_naive, onupdate=utc_now_naive, nullable=False)

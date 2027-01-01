@@ -94,6 +94,58 @@ async def test_chat_endpoint_only_returns_current_users_dispatch_turns(integrati
 
 
 @pytest.mark.asyncio
+async def test_thread_api_is_private_idempotent_and_projection_is_rebuildable(integration):
+    """Thread 接口按当前用户隔离，重放返回同一 Thread，投影只读重建。"""
+    created = await integration.client.post(
+        "/api/bots",
+        headers=integration.member,
+        json={
+            "request_id": f"thread-api-create-{uuid.uuid4().hex[:12]}",
+            "bot_slug": "plane-topic-patrol",
+            "visibility": "personal",
+        },
+    )
+    assert created.status_code == 201, created.text
+    instance_id = created.json()["instance_id"]
+    thread_request = f"thread-api-{uuid.uuid4().hex[:12]}"
+    first = await integration.client.post(
+        f"/api/bots/{instance_id}/threads",
+        headers=integration.member,
+        json={"request_id": thread_request, "title": "持续协作"},
+    )
+    assert first.status_code == 201, first.text
+    thread_id = first.json()["thread_id"]
+    replay = await integration.client.post(
+        f"/api/bots/{instance_id}/threads",
+        headers=integration.member,
+        json={"request_id": thread_request, "title": "持续协作"},
+    )
+    assert replay.status_code == 201, replay.text
+    assert replay.json()["thread_id"] == thread_id
+    listed = await integration.client.get(
+        f"/api/bots/{instance_id}/threads",
+        headers=integration.member,
+    )
+    assert listed.status_code == 200, listed.text
+    assert [item["thread_id"] for item in listed.json()["threads"]] == [thread_id]
+    projection = await integration.client.get(
+        f"/api/bots/threads/{thread_id}",
+        headers=integration.member,
+    )
+    assert projection.status_code == 200, projection.text
+    payload = projection.json()
+    assert payload["thread"] == {"thread_id": thread_id}
+    assert payload["turns"] == []
+    assert payload["runs"] == []
+    denied = await integration.client.get(
+        f"/api/bots/threads/{thread_id}",
+        headers=integration.admin,
+    )
+    assert denied.status_code == 404
+    assert denied.json()["code"] == "bot_thread_not_found"
+
+
+@pytest.mark.asyncio
 async def test_memory_api_keeps_upkeep_revision_pending_until_confirmed(integration):
     """HTTP 记忆审阅在确认前返回原生效正文，并在确认后应用待审修订。"""
     created = await integration.client.post(

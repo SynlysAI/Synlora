@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
-from yuxi.services import bot_collaboration_service, bot_run_contract_service
+from yuxi.services import bot_collaboration_client, bot_collaboration_service, bot_run_contract_service
 from yuxi.services.bot_capability_runtime import (
     CAPABILITY_ADAPTERS,
     CATALOG_SCHEMA_VERSION,
@@ -24,6 +24,7 @@ from yuxi.services.bot_collaboration_service import (
     _operation_fingerprint,
     _operation_id,
 )
+from yuxi.services.bot_collaboration_contract import collaboration_digest
 from yuxi.services.bot_run_contract_service import normalize_collaboration_request
 from yuxi.services.bot_collaboration_tools import build_capability_tools
 from yuxi.services.bot_errors import BotError
@@ -69,6 +70,35 @@ def _catalog(*capabilities):
     }
 
 
+def _incremental_body(*, digest=None):
+    snapshot = {
+        "trigger_id": "trigger-1",
+        "event_key": "research_chain.task_updated",
+        "dedup_key": "task:1",
+        "occurred_at": "2027-01-01T00:00:00Z",
+        "target": {"type": "task", "id": "task-1"},
+        "actor_user_id": None,
+        "payload": {"status": "ASSIGNED"},
+    }
+    return {
+        "schema_version": "plane-bot-incremental-resolution.v1",
+        "resolver_version": "plane-bot-events.v1",
+        "provider": "plane",
+        "instance_id": "instance-1",
+        "scope_revision": "scope-1",
+        "events": [
+            {
+                **snapshot,
+                "snapshot_digest": digest or collaboration_digest(snapshot),
+                "cursor": "cursor-1",
+            }
+        ],
+        "next_cursor": "cursor-1",
+        "truncated": False,
+        "resolved_at": "2027-01-01T00:00:00Z",
+    }
+
+
 def test_catalog_negotiates_exact_version_and_installs_mandatory_rule():
     negotiation = negotiate_declared_capabilities(
         parse_catalog(_catalog()),
@@ -83,6 +113,33 @@ def test_catalog_negotiates_exact_version_and_installs_mandatory_rule():
     assert surface[0]["name"] != "plane_execute_research_operation"
     assert surface[0]["required_confirmation_rules"] == ["plane.report.submit.confirmation.v1"]
     assert surface[0]["adapter_version"] == CAPABILITY_ADAPTERS[("plane.report.submit", "1")]
+
+
+async def test_incremental_client_validates_snapshot_digest_and_fields(monkeypatch):
+    async def fake_request(*_args, **_kwargs):
+        return _incremental_body()
+
+    monkeypatch.setattr(bot_collaboration_client, "_request", fake_request)
+    result = await bot_collaboration_client.resolve_incremental(
+        object(),
+        user=SimpleNamespace(uid="user-1"),
+        workspace_id="workspace-1",
+        payload={"instance_id": "instance-1"},
+    )
+    assert result["events"][0]["dedup_key"] == "task:1"
+
+    async def tampered_request(*_args, **_kwargs):
+        return _incremental_body(digest="0" * 64)
+
+    monkeypatch.setattr(bot_collaboration_client, "_request", tampered_request)
+    with pytest.raises(BotError) as rejected:
+        await bot_collaboration_client.resolve_incremental(
+            object(),
+            user=SimpleNamespace(uid="user-1"),
+            workspace_id="workspace-1",
+            payload={"instance_id": "instance-1"},
+        )
+    assert rejected.value.code == "bot_collaboration_unavailable"
 
 
 @pytest.mark.parametrize(

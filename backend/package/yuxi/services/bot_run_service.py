@@ -278,10 +278,12 @@ async def resume_bot_run(
     run_uid: str,
     resume: Any,
     request_id: str,
-) -> AgentRun:
-    """按现有 resume 链路恢复被决策中断的运行；对外事项不变。"""
+    decision_id: str | None = None,
+) -> tuple[AgentRun, bool]:
+    """在调用方事务内恢复被决策中断的运行，返回运行与是否需要在提交后入队。"""
     if not item.run_id or not item.thread_id:
         raise BotError("bot_run_not_found", "该事项没有可恢复的运行")
+    existing = await AgentRunRepository(db).get_run_by_request_id(request_id)
     view = await agent_run_service.create_resume_run_view(
         agent_slug=await _agent_slug_for_thread(db, item.thread_id),
         thread_id=item.thread_id,
@@ -293,11 +295,29 @@ async def resume_bot_run(
         source=BOT_RUN_SOURCE,
         channel=BOT_RUN_CHANNEL,
         external_id=str(item.id),
+        defer_enqueue=True,
     )
     run = await AgentRunRepository(db).get_run(str(view["run_id"]))
     if run is None:
         raise BotError("bot_run_not_found", "恢复运行创建失败")
-    return run
+    from yuxi.repositories.bot_continuity_repository import BotContinuityRepository
+    from yuxi.services import bot_continuity_service
+
+    continuity_repository = BotContinuityRepository(db)
+    parent_link = await continuity_repository.get_run_link(str(item.run_id))
+    if parent_link is not None:
+        thread = await continuity_repository.get_thread(str(parent_link.thread_id))
+        if thread is not None:
+            await bot_continuity_service.link_run(
+                db,
+                run_id=str(run.id),
+                thread=thread,
+                trigger_source="USER_DECISION",
+                turn_id=str(parent_link.turn_id) if parent_link.turn_id else None,
+                task_id=str(item.id),
+                trigger_ref=decision_id or request_id,
+            )
+    return run, existing is None or existing.status == "pending"
 
 
 async def _agent_slug_for_thread(db: AsyncSession, thread_id: str) -> str:
@@ -318,6 +338,13 @@ async def cancel_bot_run(db: AsyncSession, *, item: BotItem, run_uid: str) -> bo
     from yuxi.services import bot_collaboration_service
 
     await bot_collaboration_service.cancel_pending_proposals(db, run_id=str(item.run_id), item_id=str(item.id))
+    from yuxi.services import bot_continuity_service
+
+    await bot_continuity_service.expire_pending_decisions(
+        db,
+        run_id=str(item.run_id),
+        terminal_status="CANCELLED",
+    )
     repo = AgentRunRepository(db)
     run = await repo.lock_run_for_user(item.run_id, str(run_uid))
     if run is None:
@@ -718,6 +745,7 @@ async def project_bot_run(db: AsyncSession, *, item: BotItem) -> None:
             )
             await db.commit()
             return
+        await _record_interrupt_owner(db, run=run, decision=decision)
         await service.mark_item_needs_you(
             db,
             item=item,
@@ -909,6 +937,8 @@ async def notify_bot_run_interrupt(*, run_id: str, chunk: dict[str, Any]) -> Non
                 expires_at=_weekly_report_grant_expiry(run),
             )
             service = _bot_service()
+            await _record_interrupt_owner(db, run=run, decision=decision)
+            item.run_status = str(run.status)
             await service.mark_item_needs_you(
                 db,
                 item=item,
@@ -918,6 +948,32 @@ async def notify_bot_run_interrupt(*, run_id: str, chunk: dict[str, Any]) -> Non
             await db.commit()
     except Exception:
         logger.warning("bot interrupt hook failed: run=%s", run_id, exc_info=True)
+
+
+async def _record_interrupt_owner(
+    db: AsyncSession,
+    *,
+    run: AgentRun,
+    decision: dict[str, Any] | None,
+) -> None:
+    """按唯一 Owner 落盘等待：工具确认归 AgentRun，问题归业务决定。"""
+    if not isinstance(decision, dict):
+        return
+    from yuxi.services import bot_continuity_service
+
+    kind = str(decision.get("kind") or "")
+    if kind == "approval":
+        await bot_continuity_service.ensure_tool_confirmation(
+            db,
+            run=run,
+            decision_payload=decision,
+        )
+    elif kind == "question":
+        await bot_continuity_service.ensure_question_decision(
+            db,
+            run_id=str(run.id),
+            decision_payload=decision,
+        )
 
 
 async def _project_progress_best_effort(db: AsyncSession, *, item: BotItem) -> None:

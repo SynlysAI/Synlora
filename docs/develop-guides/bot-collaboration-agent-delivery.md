@@ -14,19 +14,23 @@
 - **M1，已完成 Synlora 行为切片。** 四处看看的新结果直接收敛为只读发现；历史 `SUGGESTED` 通过幂等 SQL 迁移为发现并追加 `item.closed` 事件；旧接受入口拒绝再次启动模型。Plane 授权容量不足时，事项在 `bot_outbox_calls` 中持久排队并由 worker 恢复，不按次数失败；内部幂等冲突只做有限次自动恢复，耗尽后以通用系统失败关闭，不会永久占用队列或冒充业务审批。权限拒绝、定义失效和失效目标直接收敛，排队取消会删除启动重试。结果信封和旧相对 `outputs/...` 路径不再冒充可读正文或已确认交付，前端标为未确认历史路径。
 - **M2，Plane 领域事实闭环继续补齐。** 新增增量服务接口：科研真实关系范围解析、精确能力目录与授权、目标和领域/项目文件交付解析、报告保存草稿/提交、项目文件写入与科研任务创建/完成/取消的不可变提案和幂等执行、通知成员/角色目录与投递复查，以及按能力版本和约束绑定的无人值守写入批准。实例授权复用常驻 Bot 的可见性、可问范围与启用者规则；报告命令复用现有周报领域事务；项目文件命令只选择用户明确可写且非只读的课题工作分支，使用 Runner 写租约、预期 etag、显式路径提交与禁止强制的 push，并在 `git.blob` 和文件树回读通过后登记不可变产物；任务命令复用 `chain_tasks` 领域事务并绑定完整任务字段与课题版本，取消需要强制确认且禁止无人值守；通知 `main_pi` 按课题所属组织链解析，角色选择不找替代成员。其余领域仍按同一接口增补，Synlora 消费者属于 M3。
 - **M3，已完成 Synlora 可信执行切片。** Plane 目录经版本化适配器消费，按精确能力 ID 与版本协商协议、适配器、输入 Schema 和强制规则；缺失任何组件或未知版本失败关闭，原始 Plane MCP 写工具不进入协作工具面。运行创建 `bot_run_contract_revisions` 追加式契约，绑定范围、目标、交付、有效能力、授权引用、策略/目录修订和规则；worker 在执行前再次校验契约期限、适配器与规则。提案引用、确认绑定与持久执行尝试落在 `bot_collaboration_proposals`/`bot_execution_attempts`，接受后直接走 Plane 提案执行，不再调用模型；容量冲突在 `bot_outbox_calls` 持久退避，权限/目标/策略变化终止，worker 租约恢复和取消竞态保持单一业务结果。普通工具确认与强制规则分离：新实例默认完全允许、旧实例保留原值，强制规则在 `always_trust` 下仍安装并要求接受确认。通用提案卡展示差异、确认与结果，不按 Bot 或领域分支。实现取舍见 [可信执行决策](./decisions/implemented/2026-12-31-bot-collaboration-trusted-execution.md)。
+- **M4 第一阶段（持续协作事实层），已完成。** business Schema v28 新增 canonical `bot_threads`、`bot_turns`、`bot_task_briefs`、`bot_run_links`、`bot_findings`、`bot_decisions` 与 `bot_activities`，`BotItem` 继续作为业务任务但 `run_status` 只保留派生兼容投影。每个 Bot Run 保持独立执行线程与 runtime scope，通过 `bot_run_links` 显式关联 Thread、可选 Turn、触发来源和业务任务；等待 Run 不占实例容量，同一 Thread 可继续追加 Turn/Run。工具确认留在 AgentRun interrupt，问题、目标、交付、审阅人与提案接受/拒绝进入唯一业务决定 Owner，过期或 Run 关闭时入口在创建 outbox/执行尝试前失败关闭。实现取舍见 [持续协作事实层决策](./decisions/implemented/2027-01-01-bot-continuity-facts.md)。
+- **M4-B（自动化与增量），已完成 Synlora/Plane 可用切片。** business Schema v29 新增 `bot_event_snapshots`、`bot_automation_events` 与 `bot_automation_checkpoints`，推送和 Plane 通用增量接口共享稳定去重快照；重复事件不重复起跑，空页只推进检查点，失败或部分成功不越过未处理范围，首次补查先绑定当前水位而不重放历史。Plane 新增 `POST .../incremental/resolve/`，按已登记订阅、事件键、签名键集游标和快照摘要返回补查事件；同步补齐 `BotAutomation` 的独立 Thread 与交付预绑定，新自动化未提供业务交付时绑定专属 Thread 产物且更新不能清空，旧自动化字段保持为空并沿用旧路径。实现取舍见 [自动化与增量决策](./decisions/implemented/2027-01-01-bot-automation-incremental.md)。
 - **记录状态。** 本记录整体继续保持 `proposed`，直到 M2/M3 全量退出条件及后续兼容窗口通过。
 
 当前实际证据：
 
 - `test_bot_collaboration_contract.py` 30 项通过；Plane Canonical Schema 用同一 21 项向量与 2 项规范摘要向量独立校验通过。
 - `test_storage_migration.py` 19 项通过。
-- 后端完整 `test/unit -m "not slow"`：3473 passed，1 skipped。
-- 真实 PostgreSQL/HTTP Bot 账本与 API：`test_bot_ledger.py`、`test_bot_chat_api.py`、`test_bot_overview_api.py` 共 129 项通过。
+- 后端完整 `test/unit -m "not slow"`：3419 passed，59 skipped。
+- 真实 PostgreSQL/HTTP Bot 账本与 API：`test_bot_ledger.py`、`test_bot_chat_api.py`、`test_bot_overview_api.py` 共 139 项通过。
 - 前端全量 `pnpm test:unit`：658 项通过（含 Bot Chat、展示、运行和总览定向回归），`pnpm run lint:check` 与 `pnpm run build` 通过。
 - 真实 Chromium headless 走查通过：旧建议显示为只读“历史发现”且没有接受按钮；摘要中的 `plane-agent-result.v1` 转为可读回答；未经文件服务确认的 `outputs/...` 显示明确未确认提示。
 - Plane M2 领域闭环：`test_bot_collaboration_domain.py` 35 项通过（连同共享契约 5 项共 40 项），覆盖范围/目标/交付、可写工作副本与只读 mount、文件写入/回读与冲突分类、科研任务创建/完成/取消及课题版本失效、实例可见性/可问范围/无值守启用者授权边界、提案重放和失效、并发提交、无人值守批准与 owner 状态视图、通知角色与跨组织跳过原因及 HTTP 链路；周报与报告定向回归 141 项、通知/绑定/渠道定向回归 67 项通过（另 1 项既有跳过）；Django system check、迁移一致性检查和全新 PostgreSQL 前向迁移通过。
 - Synlora M3 可信执行：`test_bot_collaboration_runtime.py` 19 项通过；`test_bot_collaboration_m3.py` 29 项真实 PostgreSQL/HTTP 集成通过（目录/授权失败关闭与能力越界、适配器/规则缺失、未知版本、契约追加与修订重提、提案幂等与并发创建/失效、强制确认、并发接受、容量排队与临时交付故障重试、权限终止、实例解绑、执行响应篡改、租约恢复、取消不复活、凭据不进入契约/提案/快照）；`test_bot_ledger.py` 122 项通过（其中周报默认确认语义已更新为普通确认与强制规则分离）；`test_schema_migration_version.py` 22 项通过。后端完整单测 `3473 passed, 1 skipped`；business v27 在全新空库迁移链创建三张表并达到当前版本。
 - Synlora M3 真实 Runner：隔离 Plane 业务库经当前迁移链到达 `0367_bot_collaboration_file_delivery_ref`，由 M3 服务与持久 worker 经真实 Plane HTTP 服务和 `plane-rws-runner` 完成一次 `plane.project_file.write@1` 提案的写入、提交、回读与幂等重放；`main` 不变，Runner 工作副本、裸仓和 Plane 产物引用一致。该证据使用本地 bare Git 远端和持久 worker 函数调用，不等同于真实 Forgejo、独立 Synlora API/worker 进程或真实模型。详细结果与边界见[可信执行决策](./decisions/implemented/2026-12-31-bot-collaboration-trusted-execution.md)。
+- Synlora M4 持续协作事实层：`test_bot_continuity_facts.py` 16 项真实 PostgreSQL 通过（同 Thread 多 Turn/Run 与等待不阻断、并发决定只成功一次、关闭/过期提案入口不创建 attempt/outbox、关闭排队事项不误取消同 Thread 其他决定、失效交互投影、幂等冲突与实例域提交键、Thread 权限复核、宿主机路径拒绝、重复活动、发现不可变与证据约束、v1 投影、Thread 历史及两类交互 Owner）；`test_schema_migration_version.py` 与 v29 共同 25 项通过（v27→v28 与 v28→v29 幂等迁移、全新空库、旧事项/自动化关系保持为空）；`test_bot_ledger.py` 131 项、`test_bot_collaboration_m3.py` 29 项、`test_bot_chat_api.py` 5 项与 `test_bot_overview_api.py` 3 项通过；后端完整单测 `3419 passed, 59 skipped`。该切片不代表完整 M4 自动化检查点或 M5 工作台完成。
+- Synlora M4-B 自动化与增量：`test_bot_ledger.py` 131 项真实 PostgreSQL 通过，新增覆盖首次水位不重放、无效游标重新初始化、空页无运行、补查遗漏事件、重复/冲突快照、并发事件只起一次、部分成功检查点停在失败前、关闭/非法结果/决策过期结算工作、自动交付预绑定进入运行契约和禁止清空预绑定；`test_schema_migration_version.py` 25 项通过，覆盖 v28→v29 幂等迁移、旧自动化不猜测 Thread/TaskBrief、全新空库建表、初始化列、决定提交键实例化唯一索引与快照不可变触发器；`test_bot_continuity_facts.py` 16 项、`test_bot_chat_api.py` 与总览 API 通过。Plane 增量接口与既有领域契约 `40 passed`，覆盖签名游标、过滤收窄与多条析取、事件键隔离、空页推进与初始化水位、未绑定/不可问/未登记订阅拒绝及敏感载荷/宿主路径拒绝。
 - Synlora 前端：`botProposal.test.js`、`botPresentation.test.js` 定向 19 项通过，`pnpm run lint:check` 与 `pnpm run build` 通过；`BotProposalCard` 使用通用差异/确认/结果骨架。Web 全量 658 项通过。
 
 ## 架构边界
@@ -284,11 +288,11 @@ M1 不与 M2、M3 共享新增领域模型，只使用 M0 冻结的最小语义�
 | 排队和确认绑定完整上下文 | 上下文改变后复用确认；attempt 改变重复确认 | 两端执行事务 | `test_concurrent_accept_creates_one_attempt`、`test_expired_worker_lease_is_recovered_once` | 修改目标/交付/能力版本后成功；lease 转移要求新确认 | M3 切片通过；浏览器交互 Not run |
 | 强制确认无法绕过 | 事件、模型、回答或内部入口直接写 | 受信任执行层 | `test_bot_collaboration_runtime.py`、`test_bot_collaboration_m3.py::test_accept_requires_binding_and_rechecks_contract_expiry` | `always_trust` 跳过周报提交；缺失规则降级放行 | M3 切片通过；所有入口穷举 Not run |
 | 无人值守只执行已批准的有限命令 | 自动化绕过用户确认、所有者自行批准或选择替代目标 | 自动化服务、Plane 授权、执行层、管理员命令 | 能力批准版本、角色权限、自动目标/交付、撤销和重启测试 | 未批准写入直接执行；Bot 所有者调用批准成功；强制确认动作因无人值守跳过；能力或约束变化后旧批准仍有效 | Not run |
-| 持续 Thread 与 Run 独立 | 每次输入创建事项；后台活动冒充用户 | Thread、Request、Run Owner | PostgreSQL 连续交互和浏览器重载测试 | 等待 Run 封锁 Thread；活动成为用户 Turn | Not run |
-| 每项交互只有一个 Owner | 新并行表或事件恢复待处理 | Run、事项决策 | 并发提交、owner 命令和事件重放测试 | 两个入口各自提交；重放恢复可回答状态 | Not run |
-| 运行终态从真实事实重建 | 事项旧 `run_status` 显示等待回答 | Run、生命周期服务 | 取消、过期、lease 转移和旧投影测试 | Run 已取消仍有回答按钮 | Not run |
-| 自动化去重、增量且无空运行 | 事件重复执行；检查点越过失败 | 自动化服务、领域事件 | 事件重放、部分成功、补查和空增量测试 | 同一事件两个 Run；无变化创建事项；无候选运行记忆 | Not run |
-| 自动交付必须有效预绑定 | 无人值守时临时询问路径或换目录 | 自动化、文件 Owner | 自动任务配置和执行测试 | 无路径仍写文件；原目录失效后落到其他项目 | Not run |
+| 持续 Thread 与 Run 独立 | 每次输入创建事项；后台活动冒充用户 | Thread、Request、Run Owner | `test_bot_continuity_facts.py`、`test_bot_ledger.py::test_waiting_run_does_not_block_new_turn_in_same_thread` | 等待 Run 封锁 Thread；活动成为用户 Turn | M4 第一阶段真实 PostgreSQL 切片通过；完整浏览器重载 Not run |
+| 每项交互只有一个 Owner | 新并行表或事件恢复待处理 | Run、事项决策 | `test_bot_continuity_facts.py`、`test_bot_ledger.py` 决策回归 | 两个入口各自提交；重放恢复可回答状态 | M4 第一阶段真实 PostgreSQL 切片通过；完整 M5 交互 Not run |
+| 运行终态从真实事实重建 | 事项旧 `run_status` 显示等待回答 | Run、生命周期服务 | `test_bot_continuity_facts.py::test_v1_run_projection_uses_agent_run_status`、`test_bot_ledger.py` | Run 已取消仍有回答按钮 | M4 第一阶段真实 PostgreSQL 切片通过；完整工作台投影 Not run |
+| 自动化去重、增量且无空运行 | 事件重复执行；检查点越过失败 | 自动化服务、领域事件 | `test_bot_ledger.py` 的快照/补查/部分成功测试、Plane 增量契约 | 同一事件两个 Run；无变化创建事项；无候选运行记忆 | M4-B 真实 PostgreSQL 切片通过；完整多领域与独立多 Worker 进程 Not run |
+| 自动交付必须有效预绑定 | 无人值守时临时询问路径或换目录 | 自动化、文件 Owner | `test_bot_ledger.py::test_automation_preset_prebinds_delivery_for_every_run` | 无路径仍写文件；原目录失效后落到其他项目 | M4-B 预绑定进入运行契约切片通过；完整领域/文件 Owner 失效链路 Not run |
 | 公共界面由目录生成 | 增加领域需要改公共组件 | Synlora 工作台、领域目录 | 两个非周报领域接入和浏览器组件测试 | 公共组件出现周报名称；仅人工 Bot 显示自动化 | Not run |
 | 设置只展示适用能力并区分规则 | 用“审批模式”混合普通确认、强制确认和无人值守 | 设置投影、前端 | 设置投影契约与浏览器状态、窄屏和键盘测试 | 仅人工 Bot 出现自动化；工具栏藏入更多；锁定文案无法解释原因 | Not run |
 | 回答只展示可访问结果和产物 | 显示内部 JSON、相对路径或失败产物 | 结果适配器、文件 Owner | 文件提交回读、产物版本和浏览器链接测试 | 写入失败仍出现路径；模型计划路径被当成成品 | Not run |

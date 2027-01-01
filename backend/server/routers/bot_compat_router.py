@@ -613,6 +613,7 @@ async def dispatch(
         params=payload.get("params"),
         done_means=payload.get("done_means"),
         collaboration=payload.get("collaboration"),
+        thread_id=str(payload.get("thread_id") or "") or None,
     )
     return bot_service.serialize_item(item, viewer_uid=str(user.uid))
 
@@ -875,6 +876,7 @@ async def answer_item(
         item=item,
         request_id=str(payload.get("request_id") or ""),
         payload=payload.get("payload") if isinstance(payload.get("payload"), dict) else {},
+        expected_revision=payload.get("expected_revision", payload.get("interaction_revision")),
     )
     return bot_service.serialize_item(item, viewer_uid=str(user.uid))
 

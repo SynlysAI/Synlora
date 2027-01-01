@@ -150,6 +150,8 @@ async def main() -> None:
                     24,
                     25,
                     26,
+                    27,
+                    28,
                 ),
             )
             knowledge_version = versions.get("knowledge")
@@ -270,6 +272,59 @@ async def main() -> None:
                 26,
             }:
                 await pg_manager.upgrade_bot_collaboration_schema()
+            if business_version in {
+                None,
+                2,
+                7,
+                8,
+                9,
+                10,
+                11,
+                12,
+                13,
+                14,
+                15,
+                16,
+                17,
+                18,
+                19,
+                20,
+                21,
+                22,
+                23,
+                24,
+                25,
+                26,
+                27,
+            }:
+                await pg_manager.upgrade_bot_continuity_schema()
+            if business_version in {
+                None,
+                2,
+                7,
+                8,
+                9,
+                10,
+                11,
+                12,
+                13,
+                14,
+                15,
+                16,
+                17,
+                18,
+                19,
+                20,
+                21,
+                22,
+                23,
+                24,
+                25,
+                26,
+                27,
+                28,
+            }:
+                await pg_manager.upgrade_bot_automation_schema()
 
             if knowledge_version is None:
                 await pg_manager.create_knowledge_tables()

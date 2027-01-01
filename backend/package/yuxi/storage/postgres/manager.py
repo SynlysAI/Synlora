@@ -10,6 +10,8 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from yuxi.config import get_int_env
 from yuxi.storage.postgres.models_business import (
+    AGENT_RUN_BOT_INTERACTION_CONSTRAINT_NAME,
+    AGENT_RUN_BOT_INTERACTION_CONSTRAINT_SQL,
     AGENT_RUN_SHAPE_CONSTRAINT_NAME,
     AGENT_RUN_SHAPE_CONSTRAINT_SQL,
     AGENT_RUN_TERMINAL_STATUSES,
@@ -23,7 +25,7 @@ from yuxi.utils import logger
 from yuxi.utils.singleton import SingletonMeta
 
 AGENT_RUN_TERMINAL_STATUS_SQL = ", ".join(f"'{status}'" for status in AGENT_RUN_TERMINAL_STATUSES)
-BUSINESS_SCHEMA_VERSION = 27
+BUSINESS_SCHEMA_VERSION = 29
 KNOWLEDGE_SCHEMA_VERSION = 2
 SCHEMA_VERSION_TABLE = "yuxi_schema_migrations"
 BOT_FINDINGS_MIGRATION_SQL = """
@@ -84,21 +86,186 @@ BOT_COLLABORATION_TABLES = (
     "bot_collaboration_proposals",
     "bot_execution_attempts",
 )
+BOT_CONTINUITY_TABLES = (
+    "bot_threads",
+    "bot_turns",
+    "bot_task_briefs",
+    "bot_run_links",
+    "bot_findings",
+    "bot_decisions",
+    "bot_activities",
+)
+BOT_AUTOMATION_TABLES = (
+    "bot_automations",
+    "bot_event_snapshots",
+    "bot_automation_checkpoints",
+    "bot_automation_events",
+)
 MARKET_TABLES = ("market_listings", "market_revisions")
+BOT_CONTINUITY_SCHEMA_STATEMENTS = (
+    "ALTER TABLE IF EXISTS agent_runs ADD COLUMN IF NOT EXISTS bot_interaction_kind VARCHAR(32)",
+    "ALTER TABLE IF EXISTS agent_runs ADD COLUMN IF NOT EXISTS bot_interaction_revision INTEGER",
+    "ALTER TABLE IF EXISTS agent_runs ADD COLUMN IF NOT EXISTS bot_interaction_expires_at TIMESTAMP WITHOUT TIME ZONE",
+    "ALTER TABLE IF EXISTS agent_runs ADD COLUMN IF NOT EXISTS bot_interaction_idempotency_key VARCHAR(128)",
+    "ALTER TABLE IF EXISTS agent_runs ADD COLUMN IF NOT EXISTS bot_interaction_payload JSONB",
+    "ALTER TABLE IF EXISTS bot_items ADD COLUMN IF NOT EXISTS bot_thread_id VARCHAR(64)",
+    "CREATE INDEX IF NOT EXISTS ix_bot_items_bot_thread_id ON bot_items(bot_thread_id)",
+    "DROP INDEX IF EXISTS uq_bot_decisions_pending_subject",
+    "CREATE UNIQUE INDEX uq_bot_decisions_pending_subject "
+    "ON bot_decisions(instance_id, interaction_kind, subject_kind, subject_id) "
+    "WHERE status = 'PENDING'",
+    "COMMENT ON COLUMN bot_items.run_status IS "
+    "'DEPRECATED: only kept for legacy read compatibility; derive status from agent_runs'",
+    """
+    DO $$
+    BEGIN
+        IF NOT EXISTS (
+            SELECT 1 FROM pg_constraint
+            WHERE conname = 'fk_bot_items_bot_thread_id'
+              AND conrelid = 'bot_items'::regclass
+        ) THEN
+            ALTER TABLE bot_items
+            ADD CONSTRAINT fk_bot_items_bot_thread_id
+            FOREIGN KEY (bot_thread_id) REFERENCES bot_threads(id) ON DELETE SET NULL;
+        END IF;
+    END $$
+    """,
+    f"""
+    DO $$
+    BEGIN
+        IF NOT EXISTS (
+            SELECT 1 FROM pg_constraint
+            WHERE conname = '{AGENT_RUN_BOT_INTERACTION_CONSTRAINT_NAME}'
+              AND conrelid = 'agent_runs'::regclass
+        ) THEN
+            ALTER TABLE agent_runs
+            ADD CONSTRAINT {AGENT_RUN_BOT_INTERACTION_CONSTRAINT_NAME}
+            CHECK ({AGENT_RUN_BOT_INTERACTION_CONSTRAINT_SQL});
+        END IF;
+    END $$
+    """,
+)
+BOT_CONTINUITY_TRIGGER_STATEMENTS = (
+    """
+    CREATE OR REPLACE FUNCTION yuxi_reject_bot_fact_update()
+    RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+    BEGIN
+        RAISE EXCEPTION 'bot fact rows are immutable: %.%', TG_TABLE_SCHEMA, TG_TABLE_NAME
+            USING ERRCODE = '55000';
+    END;
+    $$
+    """,
+    """
+    CREATE OR REPLACE FUNCTION yuxi_require_finding_evidence()
+    RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+    BEGIN
+        IF NEW.evidence_refs IS NULL
+           OR jsonb_typeof(NEW.evidence_refs) <> 'array'
+           OR jsonb_array_length(NEW.evidence_refs) = 0 THEN
+            RAISE EXCEPTION 'bot findings require at least one evidence ref'
+                USING ERRCODE = '23514';
+        END IF;
+        IF EXISTS (
+            SELECT 1
+            FROM jsonb_array_elements(NEW.evidence_refs) AS evidence
+            WHERE jsonb_typeof(evidence) <> 'string'
+               OR btrim(evidence #>> '{}') = ''
+        ) THEN
+            RAISE EXCEPTION 'bot findings evidence refs must be non-empty strings'
+                USING ERRCODE = '23514';
+        END IF;
+        RETURN NEW;
+    END;
+    $$
+    """,
+    "DROP TRIGGER IF EXISTS trg_bot_turns_immutable ON bot_turns",
+    "CREATE TRIGGER trg_bot_turns_immutable BEFORE UPDATE ON bot_turns "
+    "FOR EACH ROW EXECUTE FUNCTION yuxi_reject_bot_fact_update()",
+    "DROP TRIGGER IF EXISTS trg_bot_task_briefs_immutable ON bot_task_briefs",
+    "CREATE TRIGGER trg_bot_task_briefs_immutable BEFORE UPDATE ON bot_task_briefs "
+    "FOR EACH ROW EXECUTE FUNCTION yuxi_reject_bot_fact_update()",
+    "DROP TRIGGER IF EXISTS trg_bot_findings_immutable ON bot_findings",
+    "CREATE TRIGGER trg_bot_findings_immutable BEFORE UPDATE ON bot_findings "
+    "FOR EACH ROW WHEN ("
+    "OLD.id IS DISTINCT FROM NEW.id "
+    "OR OLD.instance_id IS DISTINCT FROM NEW.instance_id "
+    "OR OLD.idempotency_key IS DISTINCT FROM NEW.idempotency_key "
+    "OR OLD.subject IS DISTINCT FROM NEW.subject "
+    "OR OLD.subject_ref IS DISTINCT FROM NEW.subject_ref "
+    "OR OLD.evidence_refs IS DISTINCT FROM NEW.evidence_refs "
+    "OR OLD.title IS DISTINCT FROM NEW.title "
+    "OR OLD.description IS DISTINCT FROM NEW.description "
+    "OR OLD.category IS DISTINCT FROM NEW.category "
+    "OR OLD.confidence IS DISTINCT FROM NEW.confidence "
+    "OR OLD.created_at IS DISTINCT FROM NEW.created_at "
+    "OR (NEW.thread_id IS NOT NULL AND OLD.thread_id IS DISTINCT FROM NEW.thread_id) "
+    "OR (NEW.run_id IS NOT NULL AND OLD.run_id IS DISTINCT FROM NEW.run_id)"
+    ") EXECUTE FUNCTION yuxi_reject_bot_fact_update()",
+    "DROP TRIGGER IF EXISTS trg_bot_activities_immutable ON bot_activities",
+    "CREATE TRIGGER trg_bot_activities_immutable BEFORE UPDATE ON bot_activities "
+    "FOR EACH ROW WHEN ("
+    "OLD.seq IS DISTINCT FROM NEW.seq "
+    "OR OLD.instance_id IS DISTINCT FROM NEW.instance_id "
+    "OR OLD.thread_id IS DISTINCT FROM NEW.thread_id "
+    "OR (NEW.run_id IS NOT NULL AND OLD.run_id IS DISTINCT FROM NEW.run_id) "
+    "OR (NEW.turn_id IS NOT NULL AND OLD.turn_id IS DISTINCT FROM NEW.turn_id) "
+    "OR (NEW.task_id IS NOT NULL AND OLD.task_id IS DISTINCT FROM NEW.task_id) "
+    "OR OLD.activity_type IS DISTINCT FROM NEW.activity_type "
+    "OR OLD.ref_kind IS DISTINCT FROM NEW.ref_kind "
+    "OR OLD.ref_id IS DISTINCT FROM NEW.ref_id "
+    "OR OLD.related_refs IS DISTINCT FROM NEW.related_refs "
+    "OR OLD.dedup_key IS DISTINCT FROM NEW.dedup_key "
+    "OR OLD.created_at IS DISTINCT FROM NEW.created_at"
+    ") EXECUTE FUNCTION yuxi_reject_bot_fact_update()",
+    "DROP TRIGGER IF EXISTS trg_bot_findings_evidence ON bot_findings",
+    "CREATE TRIGGER trg_bot_findings_evidence BEFORE INSERT OR UPDATE ON bot_findings "
+    "FOR EACH ROW EXECUTE FUNCTION yuxi_require_finding_evidence()",
+)
+BOT_AUTOMATION_SCHEMA_STATEMENTS = (
+    "ALTER TABLE IF EXISTS bot_automations ADD COLUMN IF NOT EXISTS bot_thread_id VARCHAR(64)",
+    "ALTER TABLE IF EXISTS bot_automations ADD COLUMN IF NOT EXISTS task_brief JSONB",
+    "ALTER TABLE IF EXISTS bot_automations "
+    "ADD COLUMN IF NOT EXISTS declared_capabilities JSONB NOT NULL DEFAULT '[]'::jsonb",
+    "ALTER TABLE IF EXISTS bot_automation_checkpoints "
+    "ADD COLUMN IF NOT EXISTS initialized BOOLEAN NOT NULL DEFAULT FALSE",
+    "ALTER TABLE IF EXISTS bot_decisions DROP CONSTRAINT IF EXISTS uq_bot_decisions_resolution_request",
+    "DROP INDEX IF EXISTS uq_bot_decisions_resolution_request",
+    "CREATE UNIQUE INDEX IF NOT EXISTS uq_bot_decisions_resolution_request "
+    "ON bot_decisions(instance_id, resolution_request_id) "
+    "WHERE resolution_request_id IS NOT NULL",
+    "CREATE INDEX IF NOT EXISTS ix_bot_automations_bot_thread_id ON bot_automations(bot_thread_id)",
+    """
+    DO $$
+    BEGIN
+        IF NOT EXISTS (
+            SELECT 1 FROM pg_constraint
+            WHERE conname = 'fk_bot_automations_bot_thread_id'
+              AND conrelid = 'bot_automations'::regclass
+        ) THEN
+            ALTER TABLE bot_automations
+            ADD CONSTRAINT fk_bot_automations_bot_thread_id
+            FOREIGN KEY (bot_thread_id) REFERENCES bot_threads(id) ON DELETE SET NULL;
+        END IF;
+    END $$
+    """,
+)
+BOT_AUTOMATION_TRIGGER_STATEMENTS = (
+    "DROP TRIGGER IF EXISTS trg_bot_event_snapshots_immutable ON bot_event_snapshots",
+    "CREATE TRIGGER trg_bot_event_snapshots_immutable BEFORE UPDATE ON bot_event_snapshots "
+    "FOR EACH ROW EXECUTE FUNCTION yuxi_reject_bot_fact_update()",
+)
 # 常驻 Bot 可见范围治理：范围字段与快照元数据，按模型定义补列。
 BOT_SCOPE_GOVERNANCE_SCHEMA_STATEMENTS = (
-    "ALTER TABLE IF EXISTS bot_instances "
-    "ADD COLUMN IF NOT EXISTS team_org_unit_ids JSONB NOT NULL DEFAULT '[]'::jsonb",
-    "ALTER TABLE IF EXISTS bot_instances "
-    "ADD COLUMN IF NOT EXISTS team_all_workspace BOOLEAN NOT NULL DEFAULT FALSE",
-    "ALTER TABLE IF EXISTS bot_instances "
-    "ADD COLUMN IF NOT EXISTS team_member_uids JSONB NOT NULL DEFAULT '[]'::jsonb",
-    "ALTER TABLE IF EXISTS bot_instances "
-    "ADD COLUMN IF NOT EXISTS scope_revision INTEGER NOT NULL DEFAULT 0",
-    "ALTER TABLE IF EXISTS bot_instances "
-    "ADD COLUMN IF NOT EXISTS scope_refreshed_at TIMESTAMP WITHOUT TIME ZONE",
-    "ALTER TABLE IF EXISTS bot_instances "
-    "ADD COLUMN IF NOT EXISTS scope_pending BOOLEAN NOT NULL DEFAULT FALSE",
+    "ALTER TABLE IF EXISTS bot_instances ADD COLUMN IF NOT EXISTS team_org_unit_ids JSONB NOT NULL DEFAULT '[]'::jsonb",
+    "ALTER TABLE IF EXISTS bot_instances ADD COLUMN IF NOT EXISTS team_all_workspace BOOLEAN NOT NULL DEFAULT FALSE",
+    "ALTER TABLE IF EXISTS bot_instances ADD COLUMN IF NOT EXISTS team_member_uids JSONB NOT NULL DEFAULT '[]'::jsonb",
+    "ALTER TABLE IF EXISTS bot_instances ADD COLUMN IF NOT EXISTS scope_revision INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE IF EXISTS bot_instances ADD COLUMN IF NOT EXISTS scope_refreshed_at TIMESTAMP WITHOUT TIME ZONE",
+    "ALTER TABLE IF EXISTS bot_instances ADD COLUMN IF NOT EXISTS scope_pending BOOLEAN NOT NULL DEFAULT FALSE",
 )
 # 同一实例只允许一份待裁决申请；create_all 之后补建，保证已存在的表也能幂等收敛。
 BOT_SCOPE_APPROVAL_INDEX_STATEMENTS = (
@@ -778,7 +945,9 @@ class PostgresManager(metaclass=SingletonMeta):
                 return
             if version not in (None, 15):
                 raise RuntimeError(f"Unsupported business schema version: {version}")
-            tables = [BusinessBase.metadata.tables[name] for name in BOT_LEDGER_TABLES]
+            # bot_items 的持续协作外键在模型上声明；旧版本先创建空 Thread 表以保持
+            # SQLAlchemy 建表顺序，v28 迁移再补齐其余事实表与列。
+            tables = [BusinessBase.metadata.tables[name] for name in (*BOT_LEDGER_TABLES, "bot_threads")]
             await conn.run_sync(
                 lambda sync_conn: BusinessBase.metadata.create_all(sync_conn, tables=tables, checkfirst=True)
             )
@@ -1023,7 +1192,7 @@ class PostgresManager(metaclass=SingletonMeta):
             version = await conn.scalar(
                 text(f"SELECT version FROM {SCHEMA_VERSION_TABLE} WHERE domain = 'business' FOR UPDATE")
             )
-            if version in (26, BUSINESS_SCHEMA_VERSION):
+            if version in (26, 27, BUSINESS_SCHEMA_VERSION):
                 return
             if version not in (None, 25):
                 raise RuntimeError(f"Unsupported business schema version: {version}")
@@ -1044,7 +1213,7 @@ class PostgresManager(metaclass=SingletonMeta):
             version = await conn.scalar(
                 text(f"SELECT version FROM {SCHEMA_VERSION_TABLE} WHERE domain = 'business' FOR UPDATE")
             )
-            if version == BUSINESS_SCHEMA_VERSION:
+            if version in (27, BUSINESS_SCHEMA_VERSION):
                 return
             if version not in (None, 26):
                 raise RuntimeError(f"Unsupported business schema version: {version}")
@@ -1058,6 +1227,64 @@ class PostgresManager(metaclass=SingletonMeta):
                     VALUES ('business', 27, CURRENT_TIMESTAMP)
                     ON CONFLICT (domain) DO UPDATE
                     SET version = 27, applied_at = EXCLUDED.applied_at
+                """)
+            )
+
+    async def upgrade_bot_continuity_schema(self) -> None:
+        """创建持续协作事实层并原子记录 business v28；不猜测回填历史关系。"""
+        self._check_initialized()
+        async with self.async_engine.begin() as conn:
+            version = await conn.scalar(
+                text(f"SELECT version FROM {SCHEMA_VERSION_TABLE} WHERE domain = 'business' FOR UPDATE")
+            )
+            if version in (28, BUSINESS_SCHEMA_VERSION):
+                return
+            if version not in (None, 27):
+                raise RuntimeError(f"Unsupported business schema version: {version}")
+            tables = [BusinessBase.metadata.tables[name] for name in BOT_CONTINUITY_TABLES]
+            await conn.run_sync(
+                lambda sync_conn: BusinessBase.metadata.create_all(sync_conn, tables=tables, checkfirst=True)
+            )
+            for statement in BOT_CONTINUITY_SCHEMA_STATEMENTS:
+                await conn.execute(text(statement))
+            for statement in BOT_CONTINUITY_TRIGGER_STATEMENTS:
+                await conn.execute(text(statement))
+            await conn.execute(
+                text(f"""
+                    INSERT INTO {SCHEMA_VERSION_TABLE} (domain, version, applied_at)
+                    VALUES ('business', 28, CURRENT_TIMESTAMP)
+                    ON CONFLICT (domain) DO UPDATE
+                    SET version = 28, applied_at = EXCLUDED.applied_at
+                """)
+            )
+
+    async def upgrade_bot_automation_schema(self) -> None:
+        """创建事件快照、自动化工作项与检查点，并原子记录 business v29。"""
+        self._check_initialized()
+        async with self.async_engine.begin() as conn:
+            version = await conn.scalar(
+                text(f"SELECT version FROM {SCHEMA_VERSION_TABLE} WHERE domain = 'business' FOR UPDATE")
+            )
+            if version == BUSINESS_SCHEMA_VERSION:
+                return
+            if version not in (None, 28):
+                raise RuntimeError(f"Unsupported business schema version: {version}")
+            tables = [BusinessBase.metadata.tables[name] for name in BOT_AUTOMATION_TABLES]
+            await conn.run_sync(
+                lambda sync_conn: BusinessBase.metadata.create_all(sync_conn, tables=tables, checkfirst=True)
+            )
+            for statement in BOT_AUTOMATION_SCHEMA_STATEMENTS:
+                await conn.execute(text(statement))
+            for statement in BOT_AUTOMATION_TRIGGER_STATEMENTS:
+                await conn.execute(text(statement))
+            for statement in BOT_CONTINUITY_TRIGGER_STATEMENTS:
+                await conn.execute(text(statement))
+            await conn.execute(
+                text(f"""
+                    INSERT INTO {SCHEMA_VERSION_TABLE} (domain, version, applied_at)
+                    VALUES ('business', 29, CURRENT_TIMESTAMP)
+                    ON CONFLICT (domain) DO UPDATE
+                    SET version = 29, applied_at = EXCLUDED.applied_at
                 """)
             )
 

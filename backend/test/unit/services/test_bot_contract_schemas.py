@@ -347,6 +347,34 @@ def test_run_serialization_matches_contract():
     _validate("bot-run.v1", bot_service.serialize_run(item, run=run))
 
 
+def test_run_serialization_prefers_agent_run_over_legacy_item_projection():
+    """旧事项 run_status 只作缺 Run 时的兼容读取，存在 AgentRun 时以其状态为准。"""
+    run = type(
+        "Run",
+        (),
+        {
+            "status": "cancelled",
+            "started_at": utc_now_naive(),
+            "finished_at": utc_now_naive(),
+            "error_type": None,
+            "error_message": None,
+            "origin_metadata": {},
+        },
+    )()
+    item = _item(
+        status="NEEDS_YOU",
+        run_id="run-1",
+        thread_id="thread-1",
+        run_status="interrupted",
+    )
+    derived = bot_service.serialize_run(item, run=run)
+    assert derived["status"] == "cancelled"
+    _validate("bot-run.v1", derived)
+    legacy = bot_service.serialize_run(item)
+    assert legacy["status"] == "interrupted"
+    _validate("bot-run.v1", legacy)
+
+
 def test_published_declaration_and_task_envelope_match_contract():
     declaration = parse_bot_declaration(
         {

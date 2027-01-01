@@ -13,9 +13,11 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from yuxi.storage.postgres.models_business import Agent, BotInstance, User
+from yuxi.storage.postgres.models_business import Agent, BotAutomation, BotInstance, BotItem, User
 from yuxi.storage.postgres.manager import (
+    BOT_AUTOMATION_TABLES,
     BOT_COLLABORATION_TABLES,
+    BOT_CONTINUITY_TABLES,
     BOT_DEFINITION_TABLES,
     BOT_LEDGER_TABLES,
     BOT_M5_TABLES,
@@ -900,6 +902,7 @@ async def test_business_v15_upgrades_to_current_with_bot_and_market_tables() -> 
                 *BOT_DEFINITION_TABLES,
                 *MARKET_TABLES,
                 *BOT_COLLABORATION_TABLES,
+                *BOT_CONTINUITY_TABLES,
             ):
                 await connection.execute(text(f"DROP TABLE IF EXISTS {table} CASCADE"))
         await manager.record_schema_version("business", 15)
@@ -936,6 +939,20 @@ async def test_business_v15_upgrades_to_current_with_bot_and_market_tables() -> 
         await manager.upgrade_bot_findings_schema()
         await manager.upgrade_bot_collaboration_schema()
         await manager.upgrade_bot_collaboration_schema()
+        async with scoped_engine.begin() as connection:
+            for column in (
+                "bot_interaction_kind",
+                "bot_interaction_revision",
+                "bot_interaction_expires_at",
+                "bot_interaction_idempotency_key",
+                "bot_interaction_payload",
+            ):
+                await connection.execute(text(f"ALTER TABLE agent_runs DROP COLUMN IF EXISTS {column} CASCADE"))
+            await connection.execute(text("ALTER TABLE bot_items DROP COLUMN IF EXISTS bot_thread_id CASCADE"))
+        await manager.upgrade_bot_continuity_schema()
+        await manager.upgrade_bot_continuity_schema()
+        await manager.upgrade_bot_automation_schema()
+        await manager.upgrade_bot_automation_schema()
 
         async with scoped_engine.connect() as connection:
             tables = {
@@ -948,6 +965,21 @@ async def test_business_v15_upgrades_to_current_with_bot_and_market_tables() -> 
             }
             assert {*BOT_LEDGER_TABLES, *BOT_M5_TABLES, *BOT_DEFINITION_TABLES} <= tables
             assert set(BOT_COLLABORATION_TABLES) <= tables
+            assert set(BOT_CONTINUITY_TABLES) <= tables
+            assert set(BOT_AUTOMATION_TABLES) <= tables
+            assert (
+                await connection.scalar(
+                    text(
+                        "SELECT count(*) FROM information_schema.columns "
+                        "WHERE table_schema = current_schema() "
+                        "AND table_name = 'agent_runs' "
+                        "AND column_name IN ("
+                        "'bot_interaction_kind', 'bot_interaction_revision', 'bot_interaction_expires_at', "
+                        "'bot_interaction_idempotency_key', 'bot_interaction_payload')"
+                    )
+                )
+                == 5
+            )
             assert (
                 await connection.scalar(
                     text(
@@ -999,5 +1031,251 @@ async def test_business_v15_upgrades_to_current_with_bot_and_market_tables() -> 
             )
             assert MARKET_TABLES[0] in tables and MARKET_TABLES[1] in tables
             assert await connection.scalar(text("SELECT count(*) FROM agents")) == 1
+    finally:
+        await _drop_isolated_schema(schema, admin_engine, scoped_engine)
+
+
+async def test_business_v27_to_v28_is_idempotent_and_preserves_legacy_relations() -> None:
+    """v27 升级建立 canonical 事实层，重复执行不改旧事项，也不伪造历史关系。"""
+    schema, admin_engine, scoped_engine, manager = await _create_isolated_manager("bot_v27_continuity")
+    try:
+        await manager.create_schema_version_table()
+        await manager.create_business_tables()
+        session_factory = async_sessionmaker(scoped_engine, expire_on_commit=False)
+        uid = f"legacy-{uuid.uuid4().hex[:10]}"
+        instance_id = str(uuid.uuid4())
+        item_id = str(uuid.uuid4())
+        async with session_factory() as session:
+            session.add(User(username=uid, uid=uid, password_hash="unused", role="user"))
+            await session.flush()
+            session.add(
+                BotInstance(
+                    id=instance_id,
+                    bot_slug="legacy-bot",
+                    manifest_revision="rev",
+                    manifest_snapshot={},
+                    visibility="personal",
+                    scope_key=f"user:{uid}",
+                    owner_uid=uid,
+                    status="ACTIVE",
+                    creation_request_id=f"instance-{uuid.uuid4().hex}",
+                    creation_intent_hash="intent",
+                )
+            )
+            session.add(
+                BotItem(
+                    id=item_id,
+                    instance_id=instance_id,
+                    status="NEEDS_YOU",
+                    source="DISPATCH",
+                    title="旧事项",
+                    intent="旧意图",
+                    requester={"kind": "user", "uid": uid},
+                    run_status="interrupted",
+                    evidence_refs=[],
+                    creation_request_id=f"item-{uuid.uuid4().hex}",
+                )
+            )
+            await session.commit()
+        async with scoped_engine.begin() as connection:
+            for table in BOT_CONTINUITY_TABLES:
+                await connection.execute(text(f"DROP TABLE IF EXISTS {table} CASCADE"))
+            for column in (
+                "bot_interaction_kind",
+                "bot_interaction_revision",
+                "bot_interaction_expires_at",
+                "bot_interaction_idempotency_key",
+                "bot_interaction_payload",
+            ):
+                await connection.execute(text(f"ALTER TABLE agent_runs DROP COLUMN IF EXISTS {column} CASCADE"))
+            await connection.execute(text("ALTER TABLE bot_items DROP COLUMN IF EXISTS bot_thread_id CASCADE"))
+        await manager.record_schema_version("business", 27)
+
+        await manager.upgrade_bot_continuity_schema()
+        await manager.upgrade_bot_continuity_schema()
+
+        async with scoped_engine.connect() as connection:
+            tables = set(
+                (
+                    await connection.execute(
+                        text("SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema()")
+                    )
+                ).scalars()
+            )
+            assert set(BOT_CONTINUITY_TABLES) <= tables
+            assert (
+                await connection.scalar(text("SELECT version FROM yuxi_schema_migrations WHERE domain = 'business'"))
+                == 28
+            )
+            legacy = (
+                await connection.execute(
+                    text("SELECT run_status, bot_thread_id FROM bot_items WHERE id = :item_id"),
+                    {"item_id": item_id},
+                )
+            ).one()
+            assert legacy.run_status == "interrupted"
+            assert legacy.bot_thread_id is None
+            assert await connection.scalar(text("SELECT count(*) FROM bot_threads")) == 0
+            assert await connection.scalar(text("SELECT count(*) FROM bot_turns")) == 0
+            assert await connection.scalar(text("SELECT count(*) FROM bot_decisions")) == 0
+            assert (
+                await connection.scalar(
+                    text(
+                        "SELECT count(*) FROM pg_proc "
+                        "WHERE pronamespace = current_schema()::regnamespace "
+                        "AND proname IN ('yuxi_reject_bot_fact_update', 'yuxi_require_finding_evidence')"
+                    )
+                )
+                == 2
+            )
+    finally:
+        await _drop_isolated_schema(schema, admin_engine, scoped_engine)
+
+
+async def test_fresh_empty_business_schema_creates_v29_facts() -> None:
+    """全新空库的 business 迁移链可建立 v29 表、列与触发器。"""
+    schema, admin_engine, scoped_engine, manager = await _create_isolated_manager("bot_v28_fresh")
+    try:
+        await manager.create_schema_version_table()
+        await manager.create_business_tables()
+        await manager.upgrade_bot_continuity_schema()
+        await manager.upgrade_bot_automation_schema()
+        async with scoped_engine.connect() as connection:
+            tables = set(
+                (
+                    await connection.execute(
+                        text("SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema()")
+                    )
+                ).scalars()
+            )
+            assert set(BOT_CONTINUITY_TABLES) <= tables
+            assert set(BOT_AUTOMATION_TABLES) <= tables
+            assert (
+                await connection.scalar(text("SELECT version FROM yuxi_schema_migrations WHERE domain = 'business'"))
+                == BUSINESS_SCHEMA_VERSION
+            )
+            assert (
+                await connection.scalar(
+                    text(
+                        "SELECT count(*) FROM information_schema.columns "
+                        "WHERE table_schema = current_schema() "
+                        "AND table_name = 'bot_items' AND column_name = 'bot_thread_id'"
+                    )
+                )
+                == 1
+            )
+    finally:
+        await _drop_isolated_schema(schema, admin_engine, scoped_engine)
+
+
+async def test_business_v28_to_v29_is_idempotent_and_preserves_legacy_automations() -> None:
+    """v28 升级建立事件快照/检查点表，不猜测历史自动化预绑定或事件关系。"""
+    schema, admin_engine, scoped_engine, manager = await _create_isolated_manager("bot_v28_incremental")
+    try:
+        await manager.create_schema_version_table()
+        await manager.create_business_tables()
+        await manager.record_schema_version("business", 27)
+        await manager.upgrade_bot_continuity_schema()
+        session_factory = async_sessionmaker(scoped_engine, expire_on_commit=False)
+        uid = f"legacy-auto-{uuid.uuid4().hex[:10]}"
+        instance_id = str(uuid.uuid4())
+        automation_id = str(uuid.uuid4())
+        async with session_factory() as session:
+            session.add(User(username=uid, uid=uid, password_hash="unused", role="user"))
+            await session.flush()
+            session.add(
+                BotInstance(
+                    id=instance_id,
+                    bot_slug="legacy-automation-bot",
+                    manifest_revision="rev",
+                    manifest_snapshot={},
+                    visibility="personal",
+                    scope_key=f"user:{uid}",
+                    owner_uid=uid,
+                    status="ACTIVE",
+                    creation_request_id=f"instance-{uuid.uuid4().hex}",
+                    creation_intent_hash="intent",
+                )
+            )
+            await session.flush()
+            session.add(
+                BotAutomation(
+                    id=automation_id,
+                    instance_id=instance_id,
+                    kind="EVENT",
+                    events=[{"event_key": "research_chain.task_updated", "filters": {}}],
+                    enabled=True,
+                    creation_request_id=f"automation-{uuid.uuid4().hex}",
+                )
+            )
+            await session.commit()
+        async with scoped_engine.begin() as connection:
+            for table in BOT_AUTOMATION_TABLES:
+                if table != "bot_automations":
+                    await connection.execute(text(f"DROP TABLE IF EXISTS {table} CASCADE"))
+            for column in ("bot_thread_id", "task_brief", "declared_capabilities"):
+                await connection.execute(text(f"ALTER TABLE bot_automations DROP COLUMN IF EXISTS {column} CASCADE"))
+
+        await manager.upgrade_bot_automation_schema()
+        await manager.upgrade_bot_automation_schema()
+
+        async with scoped_engine.connect() as connection:
+            tables = set(
+                (
+                    await connection.execute(
+                        text("SELECT table_name FROM information_schema.tables WHERE table_schema = current_schema()")
+                    )
+                ).scalars()
+            )
+            assert set(BOT_AUTOMATION_TABLES) <= tables
+            assert (
+                await connection.scalar(text("SELECT version FROM yuxi_schema_migrations WHERE domain = 'business'"))
+                == BUSINESS_SCHEMA_VERSION
+            )
+            legacy = (
+                await connection.execute(
+                    text(
+                        "SELECT bot_thread_id, task_brief, declared_capabilities "
+                        "FROM bot_automations WHERE id = :automation_id"
+                    ),
+                    {"automation_id": automation_id},
+                )
+            ).one()
+            assert legacy.bot_thread_id is None
+            assert legacy.task_brief is None
+            assert legacy.declared_capabilities == []
+            assert (
+                await connection.scalar(
+                    text(
+                        "SELECT count(*) FROM information_schema.columns "
+                        "WHERE table_schema = current_schema() "
+                        "AND table_name = 'bot_automation_checkpoints' "
+                        "AND column_name = 'initialized'"
+                    )
+                )
+                == 1
+            )
+            assert await connection.scalar(text("SELECT count(*) FROM bot_event_snapshots")) == 0
+            assert await connection.scalar(text("SELECT count(*) FROM bot_automation_checkpoints")) == 0
+            assert await connection.scalar(text("SELECT count(*) FROM bot_automation_events")) == 0
+            assert (
+                await connection.scalar(
+                    text(
+                        "SELECT count(*) FROM pg_trigger "
+                        "WHERE tgname = 'trg_bot_event_snapshots_immutable' "
+                        "AND tgrelid = 'bot_event_snapshots'::regclass"
+                    )
+                )
+                == 1
+            )
+            index_definition = await connection.scalar(
+                text(
+                    "SELECT indexdef FROM pg_indexes "
+                    "WHERE schemaname = current_schema() "
+                    "AND indexname = 'uq_bot_decisions_resolution_request'"
+                )
+            )
+            assert "(instance_id, resolution_request_id)" in index_definition
+            assert "resolution_request_id IS NOT NULL" in index_definition
     finally:
         await _drop_isolated_schema(schema, admin_engine, scoped_engine)

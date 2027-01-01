@@ -662,6 +662,26 @@ async def create_proposal_for_run(
         },
         source_key=f"proposal:{row.proposal_id}:created",
     )
+    from yuxi.repositories.bot_continuity_repository import BotContinuityRepository
+    from yuxi.services import bot_continuity_service
+
+    continuity_repository = BotContinuityRepository(db)
+    run_link = await continuity_repository.get_run_link(str(run_id))
+    if run_link is not None:
+        thread = await continuity_repository.get_thread(str(run_link.thread_id))
+        if thread is not None:
+            await bot_continuity_service.ensure_proposal_decision(
+                db,
+                instance_id=str(instance.id),
+                thread_id=str(thread.id),
+                run_id=str(run_id),
+                turn_id=str(run_link.turn_id) if run_link.turn_id else None,
+                proposal_row_id=str(row.id),
+                proposal_id=str(row.proposal_id),
+                proposal_version=int(row.proposal_version),
+                actor_uid=str(row.actor_uid),
+                expires_at=row.expires_at,
+            )
     await db.commit()
     return row
 
@@ -758,6 +778,23 @@ async def _mark_proposal_invalid(
     row.status = "INVALID"
     row.failure = {"code": code, "message": message}
     row.updated_at = utc_now_naive()
+    from yuxi.repositories.bot_continuity_repository import BotContinuityRepository
+    from yuxi.services import bot_continuity_service
+
+    decision = await BotContinuityRepository(db).get_decision_by_subject(
+        instance_id=str(row.instance_id),
+        subject_kind="PROPOSAL",
+        subject_id=str(row.id),
+        interaction_kind="PROPOSAL",
+        lock=True,
+    )
+    if decision is not None:
+        await bot_continuity_service.close_pending_decision(
+            db,
+            decision,
+            status="CANCELLED",
+            request_id=f"proposal-invalid:{row.id}",
+        )
     await _event(
         db,
         proposal=row,
@@ -776,6 +813,7 @@ async def accept_proposal(
     proposal_version: int | None = None,
     confirmation_digest: str | None = None,
     confirmed_rules: list[str] | None = None,
+    expected_revision: int | None = None,
 ) -> dict[str, Any]:
     """接受精确提案并登记唯一持久执行尝试；不调用模型。"""
     request_id = _require_request_id(request_id)
@@ -787,6 +825,11 @@ async def accept_proposal(
     if row is None:
         raise BotError("bot_collaboration_proposal_not_found", "提案不存在")
     _assert_actor_access(row, user)
+    if expected_revision is not None:
+        try:
+            expected_revision = int(expected_revision)
+        except (TypeError, ValueError) as exc:
+            raise BotError("bot_collaboration_invalid_request", "交互修订不合法") from exc
     if proposal_version is None or not confirmation_digest:
         raise BotError(
             "bot_collaboration_confirmation_required",
@@ -807,6 +850,75 @@ async def accept_proposal(
             return {"proposal": serialize_proposal(row), "attempt": None}
     if row.status in TERMINAL_PROPOSAL_STATUSES:
         raise BotError("bot_collaboration_proposal_not_executable", "提案已失效或已处理")
+    from yuxi.repositories.bot_continuity_repository import BotContinuityRepository
+    from yuxi.services import bot_continuity_service
+
+    decision = await BotContinuityRepository(db).get_decision_by_subject(
+        instance_id=str(row.instance_id),
+        subject_kind="PROPOSAL",
+        subject_id=str(row.id),
+        interaction_kind="PROPOSAL",
+        lock=True,
+    )
+    if decision is not None:
+        if decision.status == "EXPIRED":
+            _expire_local_proposal(row)
+            await _event(
+                db,
+                proposal=row,
+                event_type="item.proposal.expired",
+                payload={"proposal_id": row.proposal_id},
+            )
+            await db.commit()
+            raise BotError("bot_collaboration_proposal_expired", "提案已过期")
+        if decision.status != "PENDING":
+            raise BotError("bot_collaboration_proposal_not_executable", "提案决定已处理或已失效")
+        decision_payload = decision.payload if isinstance(decision.payload, dict) else {}
+        if str(decision_payload.get("proposal_id") or "") != str(row.proposal_id) or int(
+            decision_payload.get("proposal_version") or 0
+        ) != int(row.proposal_version):
+            await _mark_proposal_invalid(
+                db,
+                row=row,
+                code="bot_collaboration_target_changed",
+                message="提案版本与业务决定不一致",
+            )
+            raise BotError("bot_collaboration_target_changed", "提案版本已经变化")
+        if expected_revision is not None and expected_revision != int(decision.revision):
+            raise BotError("bot_collaboration_target_changed", "交互修订已经变化")
+        try:
+            await bot_continuity_service.validate_decision_submission(
+                db,
+                decision,
+                actor_uid=str(user.uid),
+                expected_revision=int(decision.revision),
+                action="ACCEPT",
+            )
+        except BotError as exc:
+            if exc.code == "bot_decision_expired":
+                _expire_local_proposal(row)
+                await _event(
+                    db,
+                    proposal=row,
+                    event_type="item.proposal.expired",
+                    payload={"proposal_id": row.proposal_id},
+                )
+                await db.commit()
+                raise BotError("bot_collaboration_proposal_expired", "提案已过期") from exc
+            if exc.code == "bot_decision_revision_conflict":
+                raise BotError("bot_collaboration_target_changed", "交互修订已经变化") from exc
+            if exc.code == "bot_decision_not_executable":
+                row.status = "CANCELLED"
+                row.failure = {"code": "bot_collaboration_proposal_not_executable", "message": "关联运行已关闭"}
+                await _event(
+                    db,
+                    proposal=row,
+                    event_type="item.proposal.cancelled",
+                    payload={"proposal_id": row.proposal_id},
+                )
+                await db.commit()
+                raise BotError("bot_collaboration_proposal_not_executable", "关联运行已关闭") from exc
+            raise
     instance = await BotRepository(db).get_instance(str(row.instance_id))
     if instance is None or instance.archived_at is not None:
         await _mark_proposal_invalid(
@@ -828,11 +940,25 @@ async def accept_proposal(
     if item is not None and item.closed_reason in {"cancelled", "dismissed", "expired"}:
         row.status = "CANCELLED"
         row.failure = {"code": "bot_collaboration_proposal_not_executable", "message": "关联事项已取消"}
+        if decision is not None:
+            await bot_continuity_service.close_pending_decision(
+                db,
+                decision,
+                status="CANCELLED",
+                request_id=f"proposal-cancel:{row.id}",
+            )
         await _event(db, proposal=row, event_type="item.proposal.cancelled", payload={"proposal_id": row.proposal_id})
         await db.commit()
         raise BotError("bot_collaboration_proposal_not_executable", "关联事项已取消")
     if _aware(row.expires_at) <= datetime.now(UTC):
         _expire_local_proposal(row)
+        if decision is not None:
+            await bot_continuity_service.close_pending_decision(
+                db,
+                decision,
+                status="EXPIRED",
+                request_id=f"proposal-expire:{row.id}",
+            )
         await _event(db, proposal=row, event_type="item.proposal.expired", payload={"proposal_id": row.proposal_id})
         await db.commit()
         raise BotError("bot_collaboration_proposal_expired", "提案已过期")
@@ -863,6 +989,13 @@ async def accept_proposal(
     )
     if contract_expiry <= datetime.now(UTC):
         _expire_local_proposal(row)
+        if decision is not None:
+            await bot_continuity_service.close_pending_decision(
+                db,
+                decision,
+                status="EXPIRED",
+                request_id=f"proposal-contract-expire:{row.id}",
+            )
         await _event(db, proposal=row, event_type="item.proposal.expired", payload={"proposal_id": row.proposal_id})
         await db.commit()
         raise BotError("bot_collaboration_proposal_expired", "运行契约已过期")
@@ -889,6 +1022,15 @@ async def accept_proposal(
     plane_status = str(plane_state.get("status") or "")
     if plane_status == "COMMITTED":
         result = _bounded_projection(plane_state.get("result") or {})
+        if decision is not None and decision.status == "PENDING":
+            await bot_continuity_service.mark_decision_resolved(
+                db,
+                decision,
+                actor_uid=str(user.uid),
+                request_id=request_id,
+                action="ACCEPT",
+                resolution={"proposal_id": row.proposal_id, "proposal_version": row.proposal_version},
+            )
         row.status = "COMMITTED"
         row.result = result
         row.failure = None
@@ -904,6 +1046,13 @@ async def accept_proposal(
         await db.commit()
         return {"proposal": serialize_proposal(row, committed_attempt), "attempt": serialize_attempt(committed_attempt)}
     if plane_status in {"EXPIRED", "CANCELLED", "REJECTED"}:
+        if decision is not None:
+            await bot_continuity_service.close_pending_decision(
+                db,
+                decision,
+                status="EXPIRED" if plane_status == "EXPIRED" else "CANCELLED",
+                request_id=request_id,
+            )
         row.status = plane_status
         row.failure = {"code": f"bot_collaboration_{plane_status.lower()}", "message": "提案当前不可执行"}
         await db.commit()
@@ -912,6 +1061,32 @@ async def accept_proposal(
         raise BotError("bot_collaboration_proposal_not_executable", "提案当前状态不可执行")
     if attempt is not None:
         return {"proposal": serialize_proposal(row, attempt), "attempt": serialize_attempt(attempt)}
+    if decision is not None and decision.status == "PENDING" and decision.expires_at <= utc_now_naive():
+        await bot_continuity_service.close_pending_decision(
+            db,
+            decision,
+            status="EXPIRED",
+            actor_uid=str(user.uid),
+            request_id=request_id,
+        )
+        _expire_local_proposal(row)
+        await _event(
+            db,
+            proposal=row,
+            event_type="item.proposal.expired",
+            payload={"proposal_id": row.proposal_id},
+        )
+        await db.commit()
+        raise BotError("bot_collaboration_proposal_expired", "提案已过期")
+    if decision is not None:
+        await bot_continuity_service.mark_decision_resolved(
+            db,
+            decision,
+            actor_uid=str(user.uid),
+            request_id=request_id,
+            action="ACCEPT",
+            resolution={"proposal_id": row.proposal_id, "proposal_version": row.proposal_version},
+        )
     attempt = _new_attempt(row, request_id=request_id, status="QUEUED")
     await repository.add_attempt(attempt)
     row.status = "ACCEPTED"
@@ -979,6 +1154,7 @@ async def reject_proposal(
     user: User,
     proposal_id: str,
     request_id: str,
+    expected_revision: int | None = None,
 ) -> dict[str, Any]:
     """拒绝提案并取消尚未完成的执行尝试，阻止后续恢复。"""
     _require_request_id(request_id)
@@ -997,10 +1173,49 @@ async def reject_proposal(
     if row is None:
         raise BotError("bot_collaboration_proposal_not_found", "提案不存在")
     _assert_actor_access(row, user)
+    if expected_revision is not None:
+        try:
+            expected_revision = int(expected_revision)
+        except (TypeError, ValueError) as exc:
+            raise BotError("bot_collaboration_invalid_request", "交互修订不合法") from exc
     if row.status == "REJECTED":
         return serialize_proposal(row, attempt, viewer_uid=str(user.uid))
     if row.status in TERMINAL_PROPOSAL_STATUSES or (attempt is not None and attempt.status in {"COMMITTED", "FAILED"}):
         raise BotError("bot_collaboration_proposal_not_executable", "提案已是终态，不能撤销")
+    from yuxi.repositories.bot_continuity_repository import BotContinuityRepository
+    from yuxi.services import bot_continuity_service
+
+    decision = await BotContinuityRepository(db).get_decision_by_subject(
+        instance_id=str(row.instance_id),
+        subject_kind="PROPOSAL",
+        subject_id=str(row.id),
+        interaction_kind="PROPOSAL",
+        lock=True,
+    )
+    if decision is not None:
+        if decision.status != "PENDING":
+            raise BotError("bot_collaboration_proposal_not_executable", "提案决定已处理或已失效")
+        if expected_revision is not None and expected_revision != int(decision.revision):
+            raise BotError("bot_collaboration_target_changed", "交互修订已经变化")
+        now = utc_now_naive()
+        if decision.expires_at <= now:
+            await bot_continuity_service.close_pending_decision(
+                db,
+                decision,
+                status="EXPIRED",
+                actor_uid=str(user.uid),
+                request_id=request_id,
+            )
+            await db.commit()
+            raise BotError("bot_collaboration_proposal_expired", "提案已过期")
+        await bot_continuity_service.mark_decision_resolved(
+            db,
+            decision,
+            actor_uid=str(user.uid),
+            request_id=request_id,
+            action="REJECT",
+            resolution={"proposal_id": row.proposal_id, "proposal_version": row.proposal_version},
+        )
     row.status = "REJECTED"
     row.failure = {"code": "proposal_rejected", "message": "用户拒绝了该提案"}
     row.updated_at = utc_now_naive()
@@ -1032,6 +1247,10 @@ async def cancel_pending_proposals(
     repository = BotCollaborationRepository(db)
     rows = await repository.list_proposals(run_id=run_id, item_id=item_id)
     cancelled = 0
+    from yuxi.repositories.bot_continuity_repository import BotContinuityRepository
+    from yuxi.services import bot_continuity_service
+
+    continuity_repository = BotContinuityRepository(db)
     for located in rows:
         # 与 worker 保持 outbox call → proposal → attempt 的固定锁序。
         await BotRepository(db).delete_call(f"execute_proposal:{located.id}")
@@ -1043,6 +1262,20 @@ async def cancel_pending_proposals(
         row.status = "CANCELLED"
         row.failure = {"code": "bot_collaboration_proposal_not_executable", "message": "关联运行或事项已取消"}
         row.updated_at = utc_now_naive()
+        decision = await continuity_repository.get_decision_by_subject(
+            instance_id=str(row.instance_id),
+            subject_kind="PROPOSAL",
+            subject_id=str(row.id),
+            interaction_kind="PROPOSAL",
+            lock=True,
+        )
+        if decision is not None:
+            await bot_continuity_service.close_pending_decision(
+                db,
+                decision,
+                status="CANCELLED",
+                request_id=f"proposal-cancel:{run_id or item_id}:{row.id}",
+            )
         if attempt is not None:
             attempt.status = "CANCELLED"
             attempt.lease_owner = None

@@ -451,8 +451,9 @@ async def create_resume_run_view(
     channel: str | None = None,
     external_id: str | None = None,
     origin_metadata: dict[str, Any] | None = None,
+    defer_enqueue: bool = False,
 ) -> dict:
-    """继承中断 Run 的配置创建恢复运行，提交后投递 worker。"""
+    """继承中断 Run 的配置创建恢复运行，按调用方事务边界决定是否立即投递。"""
     meta = meta or {}
     if resume is None:
         raise HTTPException(status_code=422, detail="resume 不能为空")
@@ -478,7 +479,7 @@ async def create_resume_run_view(
         created_by_run_id=created_by_run_id,
     )
     if scope.existing_run:
-        if scope.existing_run.status == "pending":
+        if scope.existing_run.status == "pending" and not defer_enqueue:
             await _commit_and_enqueue(db, scope.existing_run.id)
         return _build_run_response(scope.existing_run)
 
@@ -524,7 +525,7 @@ async def create_resume_run_view(
         external_id=external_id,
         origin_metadata=origin_metadata,
     )
-    if created:
+    if created and not defer_enqueue:
         await _commit_and_enqueue(db, run.id)
 
     return _build_run_response(run)
