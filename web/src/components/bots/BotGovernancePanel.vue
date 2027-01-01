@@ -94,6 +94,12 @@
           工作区实例请在 Plane「工作区设置 › Bot」中下架。
         </p>
 
+        <BotUnattendedApprovalPanel
+          v-if="loadedInstanceId"
+          :instance-id="loadedInstanceId"
+          @changed="emit('changed')"
+        />
+
         <p v-if="notice" class="notice" :class="`notice--${notice.kind}`" role="status">
           {{ notice.text }}
         </p>
@@ -105,6 +111,7 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
 import { Loader2 } from '@lucide/vue'
+import BotUnattendedApprovalPanel from '@/components/bots/BotUnattendedApprovalPanel.vue'
 import { botApi, requestId } from '@/apis/bot_api'
 import { formatDateTime } from '@/utils/time'
 

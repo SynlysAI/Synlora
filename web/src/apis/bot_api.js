@@ -156,6 +156,28 @@ export const botApi = {
   adminArchiveInstance: (instanceId, payload) =>
     apiPost(`/api/bots/${encodeURIComponent(instanceId)}/admin-archive`, payload),
 
+  /** 无人值守写入批准：启用者只读状态，平台权限持有者读取完整记录。 */
+  listUnattendedApprovals: (instanceId) =>
+    apiGet(`/api/bots/${encodeURIComponent(instanceId)}/unattended-approvals`),
+
+  /** 实例所在工作区的精确能力目录；用于选择要批准的无人值守命令。 */
+  getCapabilityCatalog: (instanceId) =>
+    apiGet(`/api/bots/${encodeURIComponent(instanceId)}/capability-catalog`),
+
+  /** 平台管理员创建绑定确切能力版本与约束的无人值守写入批准。 */
+  createUnattendedApproval: (instanceId, payload) =>
+    apiPost(`/api/bots/${encodeURIComponent(instanceId)}/unattended-approvals`, {
+      ...payload,
+      request_id: payload.request_id || requestId('bot-unattended-approval')
+    }),
+
+  /** 平台管理员立即撤销一项无人值守写入批准。 */
+  revokeUnattendedApproval: (instanceId, approvalId, payload = {}) =>
+    apiPost(
+      `/api/bots/${encodeURIComponent(instanceId)}/unattended-approvals/${encodeURIComponent(approvalId)}/revoke`,
+      payload
+    ),
+
   createDraft: (payload) => apiPost('/api/bots/drafts', payload),
 
   getDraft: (draftId) => apiGet(`/api/bots/drafts/${encodeURIComponent(draftId)}`),

@@ -333,6 +333,31 @@ test('提案事件以通用时间线展示确认、执行与失效', () => {
   assert.equal(timeline.entries[2].tone, 'success')
 })
 
+test('无人值守自动执行的提案不显示为用户确认', () => {
+  const timeline = buildBotTimeline([
+    {
+      seq: 1,
+      type: 'item.proposal',
+      created_at: '2027-01-01T08:00:00Z',
+      payload: {
+        action_key: 'report.save_draft',
+        diff: { summary: '保存周报草稿' },
+        auto_execute: true
+      }
+    },
+    {
+      seq: 2,
+      type: 'item.proposal.accepted',
+      created_at: '2027-01-01T08:00:01Z',
+      payload: { auto_execute: true }
+    }
+  ])
+
+  assert.equal(timeline.entries[0].detail, 'report.save_draft · 保存周报草稿 · 已获无人值守批准，将自动执行')
+  assert.equal(timeline.entries[1].label, '操作提案已自动进入执行')
+  assert.equal(timeline.entries[1].detail, '按平台管理员批准执行，无需用户确认')
+})
+
 test('生命周期状态区分归档、旧绑定失败与可重试接入', () => {
   const archived = {
     status: 'PAUSED',

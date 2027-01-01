@@ -519,13 +519,18 @@ const mapTimelineEvent = (event, summary) => {
   if (event.type === 'item.proposal') {
     const action = clipText(payload.action_key || payload.capability?.capability_id, 80)
     const summary = clipText(payload.diff?.summary, 180)
+    const parts = [action, summary].filter(Boolean)
+    if (payload.auto_execute) parts.push('已获无人值守批准，将自动执行')
     return {
       label: '已生成操作提案',
-      detail: [action, summary].filter(Boolean).join(' · ') || '等待用户确认后执行',
+      detail: parts.join(' · ') || '等待用户确认后执行',
       tone: 'warning'
     }
   }
   if (event.type === 'item.proposal.accepted') {
+    if (payload.auto_execute) {
+      return { label: '操作提案已自动进入执行', detail: '按平台管理员批准执行，无需用户确认', tone: 'active' }
+    }
     return { label: '已接受操作提案', detail: '等待执行容量，系统会自动继续', tone: 'active' }
   }
   if (event.type === 'item.proposal.executed') {

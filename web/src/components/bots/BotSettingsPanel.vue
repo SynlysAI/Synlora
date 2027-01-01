@@ -350,6 +350,7 @@
           <p v-if="!automationApproved" class="inline-guide">
             {{ automationGuide }}
           </p>
+          <BotUnattendedApprovalStatus v-if="canManage" :instance-id="instance.instance_id" />
         </section>
       </template>
 
@@ -591,6 +592,7 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { Loader2, Pencil } from '@lucide/vue'
 import BotAvatar from '@/components/BotAvatar.vue'
 import BotAvatarPicker from '@/components/bots/BotAvatarPicker.vue'
+import BotUnattendedApprovalStatus from '@/components/bots/BotUnattendedApprovalStatus.vue'
 import { botApi } from '@/apis/bot_api'
 import {
   botScopeWillBeSaved,

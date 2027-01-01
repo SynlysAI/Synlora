@@ -91,6 +91,18 @@ const ModalStub = {
   }
 }
 
+// 无人值守写入批准面板有自己的组件测试；这里只验证治理面板按已加载实例挂载它。
+const approvalPanelStub = `import { h } from 'vue'
+export default {
+  name: 'BotUnattendedApprovalPanelStub',
+  props: { instanceId: { type: String, default: '' } },
+  emits: ['changed'],
+  setup(props) {
+    return () => h('div', { class: 'unattended-approval-stub' }, [props.instanceId])
+  }
+}
+`
+
 const panelSource = readFileSync(
   new URL('../../src/components/bots/BotGovernancePanel.vue', import.meta.url),
   'utf8'
@@ -124,6 +136,9 @@ before(async () => {
           if (id === '@/utils/time' || /\/src\/utils\/time(\.js)?$/.test(id)) {
             return '\0virtual:time-mock'
           }
+          if (/\/src\/components\/bots\/BotUnattendedApprovalPanel(\.vue)?$/.test(id)) {
+            return '\0stub:bot-unattended-approval-panel'
+          }
           return null
         },
         load(id) {
@@ -133,6 +148,7 @@ before(async () => {
           if (id === '\0virtual:time-mock') {
             return 'export const formatDateTime = (value) => String(value || "")'
           }
+          if (id === '\0stub:bot-unattended-approval-panel') return approvalPanelStub
           return null
         }
       },
@@ -295,6 +311,18 @@ test('未填写实例 ID 时不发请求，手工输入后再读取', async () =
   await fillField(inputField(host), 'bot-2')
   await submitLookup(host)
   assert.deepEqual(calls.governance, ['bot-2'])
+  unmount()
+})
+
+test('读取到治理事实后按实例挂载无人值守写入批准面板', async () => {
+  const { host, unmount } = await mountPanel({ instanceId: 'bot-1' })
+  const stub = find(host, (node) => node.props?.class === 'unattended-approval-stub')
+  assert.ok(stub, '未挂载无人值守写入批准面板')
+  assert.equal(textContent(stub), 'bot-1')
+
+  // 输入改成另一个实例后旧事实清空，批准面板不再按旧实例展示。
+  await fillField(inputField(host), 'bot-2')
+  assert.equal(Boolean(find(host, (node) => node.props?.class === 'unattended-approval-stub')), false)
   unmount()
 })
 
