@@ -24,7 +24,6 @@ const form = {
   visibility: 'personal',
   team: { department_ids: [3], user_uids: ['u1'] },
   memoryEnabled: true,
-  lookAroundEnabled: false,
   memoryUpkeepEnabled: false,
   concurrencyLimit: 4,
   dailyUnattendedLimit: 30,

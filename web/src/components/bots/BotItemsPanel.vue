@@ -125,8 +125,7 @@
               <button
                 v-if="
                   canManage &&
-                  item.status === 'CLOSED' &&
-                  ['failed', 'expired'].includes(item.closed_reason)
+                  canRerunBotItem(item)
                 "
                 type="button"
                 class="text-btn"
@@ -192,7 +191,7 @@ import BotProposalCard from '@/components/bots/BotProposalCard.vue'
 import BotTimeline from '@/components/bots/BotTimeline.vue'
 import { botItemUnverifiedPaths, botReadableItemSummary } from '@/utils/botChat'
 import { useVisiblePolling } from '@/composables/useVisiblePolling'
-import { botItemStatusDisplay, groupBotItems } from '@/utils/botItemState'
+import { botItemStatusDisplay, canRerunBotItem, groupBotItems } from '@/utils/botItemState'
 import { itemMetaLabel, itemStatusTone } from '@/utils/botPresentation'
 
 const props = defineProps({

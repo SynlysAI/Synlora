@@ -13,10 +13,10 @@
     </div>
     <div v-if="needsPlaneBinding" class="blocked-note" role="status">
       <Lock :size="14" aria-hidden="true" />
-      <span>Plane 型定时、事件和四处看看已暂停；先接入工作区后恢复。</span>
+      <span>Plane 型定时与事件自动化已暂停；先接入工作区后恢复。</span>
     </div>
     <p v-if="instance.automation_state !== 'none'" class="boundary-note">
-      无人值守只在授权范围内只读运行；四处看看只产出带依据的发现，不执行修改；夜间整理需人工确认。
+      无人值守只在授权范围内只读运行；事件自动化按增量发现，没有新增不启动；夜间记忆整理由记忆维护接管。
     </p>
 
     <div v-if="loading && !automations.length" class="state" role="status">
@@ -29,7 +29,7 @@
     </div>
     <div v-else-if="!automations.length" class="empty">
       <h2>暂无自动化</h2>
-      <p>可以按周期、事件、四处看看或夜间记忆整理运行。</p>
+      <p>可以按周期或事件运行；声明发现结果的 Bot 用事件自动化做增量发现。</p>
     </div>
     <div v-else class="list">
       <article v-for="automation in automations" :key="automation.automation_id" class="row">
@@ -37,6 +37,9 @@
           <div class="row-copy">
             <h3>{{ kindLabel(automation.kind) }}</h3>
             <p>{{ describeAutomation(automation) }}</p>
+            <p v-if="automation.kind === 'LOOK_AROUND'" class="muted small">
+              旧版固定巡检；新的发现请用事件自动化。
+            </p>
             <p class="row-meta">
               {{ automationReason(automation) || (automation.enabled ? '已启用' : '已暂停') }}
               <template v-if="!automationBlocked(automation) && automation.enabled && automation.next_run_at">
@@ -138,14 +141,8 @@
           >
             <option value="SCHEDULE" :disabled="needsPlaneBinding">周期</option>
             <option value="EVENT" :disabled="needsPlaneBinding">事件</option>
-            <option
-              value="LOOK_AROUND"
-              :disabled="!instance.look_around_enabled || needsPlaneBinding"
-            >
-              四处看看{{ instance.look_around_enabled ? '' : '（需先启用）' }}
-            </option>
-            <option value="MEMORY_UPKEEP" :disabled="!instance.memory_upkeep_enabled">
-              夜间记忆整理{{ instance.memory_upkeep_enabled ? '' : '（需先启用）' }}
+            <option v-if="editor.kind === 'LOOK_AROUND'" value="LOOK_AROUND" disabled>
+              四处看看（旧版）
             </option>
           </select>
         </label>
@@ -366,8 +363,7 @@ const kindLabel = (kind) =>
   ({
     SCHEDULE: '周期',
     EVENT: '事件',
-    LOOK_AROUND: '四处看看',
-    MEMORY_UPKEEP: '夜间记忆整理'
+    LOOK_AROUND: '四处看看'
   })[kind] || kind
 
 const lastRunLabel = (status) =>
@@ -434,11 +430,9 @@ const blockedReason = computed(() => {
 })
 
 const needsPlaneBinding = computed(() =>
-  botAutomationNeedsPlane(props.instance, { kind: 'SCHEDULE' })
+  botAutomationNeedsPlane(props.instance)
 )
-const canCreateAutomation = computed(
-  () => !needsPlaneBinding.value || Boolean(props.instance.memory_upkeep_enabled)
-)
+const canCreateAutomation = computed(() => !needsPlaneBinding.value)
 const automationReason = (automation) =>
   botAutomationBoundary(props.instance, automation)
 const automationBlocked = (automation) => Boolean(automationReason(automation))
@@ -512,23 +506,7 @@ const setEditorKind = (kind) => {
   if (!editor.value) return
   const defaults = props.instance.bot?.automation_defaults?.schedule || {}
   let schedule = editor.value.schedule
-  if (kind === 'LOOK_AROUND') {
-    schedule = {
-      every: 'workdays',
-      at: '08:00',
-      weekdays: [],
-      times: ['08:00', '12:00', '16:00', '20:00'],
-      timezone: defaults.timezone || 'Asia/Shanghai'
-    }
-  } else if (kind === 'MEMORY_UPKEEP') {
-    schedule = {
-      every: 'daily',
-      at: '03:00',
-      weekdays: [],
-      times: [],
-      timezone: defaults.timezone || 'Asia/Shanghai'
-    }
-  } else if (kind === 'SCHEDULE') {
+  if (kind === 'SCHEDULE') {
     schedule = {
       every: defaults.every || 'daily',
       at: defaults.at || '08:00',
@@ -574,11 +552,7 @@ const openEditor = (automation) => {
     return
   }
   const defaults = props.instance.bot?.automation_defaults?.schedule || {}
-  const defaultKind = needsPlaneBinding.value
-    ? 'MEMORY_UPKEEP'
-    : props.instance.bot?.automation_defaults?.events?.length
-      ? 'EVENT'
-      : 'SCHEDULE'
+  const defaultKind = props.instance.bot?.automation_defaults?.events?.length ? 'EVENT' : 'SCHEDULE'
   editor.value = {
     automationId: null,
     revision: null,
@@ -610,7 +584,7 @@ const nextStep = () => {
   const state = editor.value
   if (!state) return
   state.error = ''
-  if (needsPlaneBinding.value && state.kind !== 'MEMORY_UPKEEP') {
+  if (needsPlaneBinding.value) {
     state.error = '请先接入 Plane 工作区，再新建或编辑 Plane 型自动化'
     return
   }
@@ -677,7 +651,7 @@ const payloadFromEditor = () => {
 const save = async () => {
   const state = editor.value
   if (!state || state.saving) return
-  if (needsPlaneBinding.value && state.kind !== 'MEMORY_UPKEEP') {
+  if (needsPlaneBinding.value) {
     state.error = '请先接入 Plane 工作区，再新建或编辑 Plane 型自动化'
     return
   }

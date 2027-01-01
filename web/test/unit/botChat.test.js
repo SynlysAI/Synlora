@@ -258,6 +258,28 @@ test('只有 kind=finding 的历史摘要也能识别为发现', () => {
   assert.equal(botChatMessage(item).label, '发现')
 })
 
+test('事件自动化产生的只读发现显示为发现', () => {
+  const message = botChatMessage({
+    status: 'CLOSED',
+    closed_reason: 'completed',
+    source: 'EVENT',
+    summary: '发现一项风险。',
+    result: {
+      kind: 'finding',
+      envelope: {
+        findings: [
+          {
+            title: '阶段逾期',
+            description: 'S2 阶段已超过计划完成时间。',
+            evidence_refs: ['stage:2f3a9c7e']
+          }
+        ]
+      }
+    }
+  })
+  assert.equal(message.label, '发现')
+})
+
 test('中文相邻与句末标点下的 outputs 路径完整标记，并合并摘要与正文', () => {
   assert.deepEqual(botUnverifiedOutputPaths('已写入outputs/a.md，路径：outputs/b.md。'), [
     'outputs/a.md',

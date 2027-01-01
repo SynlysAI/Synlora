@@ -108,7 +108,6 @@ export const buildBotSettingsInstancePayload = ({
     }
   } else if (section === 'automation') {
     payload.memory_enabled = form.memoryEnabled
-    payload.look_around_enabled = form.lookAroundEnabled
     payload.memory_upkeep_enabled = form.memoryUpkeepEnabled
   } else if (section === 'limits') {
     payload.concurrency_limit = form.concurrencyLimit

@@ -3,6 +3,7 @@ import test from 'node:test'
 
 import {
   botItemStatusDisplay,
+  canRerunBotItem,
   decisionExpiryDelay,
   decisionFingerprint,
   groupBotItems,
@@ -91,4 +92,14 @@ test('未知状态不暴露内部枚举，已知状态沿用既有文案', () =>
     '等待发起人处理'
   )
   assert.equal(botItemStatusDisplay({ status: 'CLOSED', start_failed: true }), '运行未能启动')
+})
+
+test('只有失败或过期的已关闭事项可以重新发起，记忆维护事项除外', () => {
+  const failed = { status: 'CLOSED', closed_reason: 'failed', source: 'DISPATCH' }
+  assert.equal(canRerunBotItem(failed), true)
+  assert.equal(canRerunBotItem({ ...failed, closed_reason: 'expired' }), true)
+  assert.equal(canRerunBotItem({ ...failed, closed_reason: 'completed' }), false)
+  assert.equal(canRerunBotItem({ ...failed, status: 'IN_PROGRESS' }), false)
+  assert.equal(canRerunBotItem({ ...failed, source: 'MEMORY_UPKEEP' }), false)
+  assert.equal(canRerunBotItem(null), false)
 })

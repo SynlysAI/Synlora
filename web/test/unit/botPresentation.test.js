@@ -392,3 +392,14 @@ test('只有摘要的历史发现迁移后仍显示为发现', () => {
     '发现'
   )
 })
+
+test('事件自动化产生的只读发现同样显示为发现', () => {
+  const discovery = {
+    source: 'EVENT',
+    status: 'CLOSED',
+    closed_reason: 'completed',
+    result: { kind: 'finding', envelope: { findings: [{ title: '阶段逾期' }] } }
+  }
+  assert.equal(itemStatusLabel(discovery), '发现')
+  assert.equal(itemStatusLabel({ ...discovery, result: { envelope: { findings: [] } } }), '已完成')
+})

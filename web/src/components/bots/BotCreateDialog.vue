@@ -461,28 +461,6 @@
                   />
                   <i aria-hidden="true"></i>
                 </label>
-                <label class="switch-row" :class="{ disabled: lookAroundBlocked }">
-                  <span>
-                    <strong>四处看看</strong>
-                    <small>
-                      {{
-                        lookAroundBlocked
-                          ? sourceMode === 'template'
-                            ? automationBlocked
-                              ? '该模板尚未开放无人值守。'
-                              : '需要先在 Plane 关联工作区，才能启用四处看看。'
-                            : '新建 Bot 默认只接收人工派发。'
-                          : '按周期发现变化，只给出带依据的发现。'
-                      }}
-                    </small>
-                  </span>
-                  <input
-                    v-model="form.lookAroundEnabled"
-                    type="checkbox"
-                    :disabled="lookAroundBlocked"
-                  />
-                  <i aria-hidden="true"></i>
-                </label>
               </template>
 
               <template v-else-if="section.key === 'limits'">
@@ -908,7 +886,6 @@ const initialForm = () => ({
   workspaceUserIds: [],
   memoryEnabled: false,
   memoryUpkeepEnabled: false,
-  lookAroundEnabled: false,
   concurrencyLimit: 2,
   dailyUnattendedLimit: 20,
   notification: cloneBotNotification(),
@@ -950,17 +927,6 @@ const adminOnlyContextKeys = [
 const templateAutomationState = computed(() => selectedTemplate.value?.automation_state || 'none')
 const automationBlocked = computed(() =>
   sourceMode.value === 'template' ? templateAutomationState.value !== 'approved' : true
-)
-const templateNeedsPlane = computed(
-  () => (selectedTemplate.value?.bot?.capabilities?.roles || []).length > 0
-)
-const lookAroundBlocked = computed(
-  () =>
-    automationBlocked.value ||
-    (sourceMode.value === 'template' &&
-      form.visibility !== 'workspace' &&
-      templateNeedsPlane.value &&
-      !botsStore.planeAccountLinked)
 )
 const canCreateInWorkspace = computed(
   () => sourceMode.value === 'template' && manageableWorkspaces.value.length > 0
@@ -1100,7 +1066,6 @@ const applyBase = ({ name, purpose, avatar, category, tools, resultKind = 'repor
   form.workspaceUserIds = defaults.workspaceUserIds
   form.memoryEnabled = defaults.memoryEnabled
   form.memoryUpkeepEnabled = defaults.memoryUpkeepEnabled
-  form.lookAroundEnabled = defaults.lookAroundEnabled
   form.concurrencyLimit = defaults.concurrencyLimit
   form.dailyUnattendedLimit = defaults.dailyUnattendedLimit
   form.notification = cloneBotNotification(defaults.notification)
@@ -1275,7 +1240,6 @@ const sectionSummary = (key) => {
   if (key === 'profile') return form.purpose || form.name || '尚未填写'
   if (key === 'access') return accessSummary()
   if (key === 'automation') {
-    if (form.lookAroundEnabled) return '记忆 · 四处看看'
     if (form.memoryEnabled) return form.memoryUpkeepEnabled ? '记忆 · 夜间整理' : '记忆已开启'
     return '记忆与周期任务未开启'
   }
@@ -1432,9 +1396,7 @@ const reviewGroups = computed(() => [
       {
         label: '周期任务',
         value:
-          [form.lookAroundEnabled ? '四处看看' : '', form.memoryUpkeepEnabled ? '夜间整理' : '']
-            .filter(Boolean)
-            .join('、') || '未开启'
+          form.memoryUpkeepEnabled ? '夜间整理' : '未开启'
       },
       {
         label: '运行上限',
@@ -1481,7 +1443,6 @@ const instancePayload = () => {
     memory_enabled: form.memoryEnabled,
     memory_upkeep_enabled:
       form.memoryEnabled && !automationBlocked.value && form.memoryUpkeepEnabled,
-    look_around_enabled: !lookAroundBlocked.value && form.lookAroundEnabled,
     concurrency_limit: Number(form.concurrencyLimit),
     daily_unattended_limit: Number(form.dailyUnattendedLimit),
     notification: notificationPayload()
@@ -1675,10 +1636,6 @@ watch(
 
 watch(automationBlocked, (blocked) => {
   if (blocked) form.memoryUpkeepEnabled = false
-})
-
-watch(lookAroundBlocked, (blocked) => {
-  if (blocked) form.lookAroundEnabled = false
 })
 </script>
 

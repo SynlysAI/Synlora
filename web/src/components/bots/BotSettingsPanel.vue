@@ -318,18 +318,6 @@
             <h3>无人值守</h3>
             <p>无人值守需要平台管理员批准，并在授权范围内运行。</p>
           </div>
-          <label class="switch-row" :class="{ disabled: !canManage || !automationApproved }">
-            <span>
-              <strong>四处看看</strong>
-              <small>按周期发现值得处理的变化，只给出带依据的发现，不执行修改。</small>
-            </span>
-            <input
-              v-model="form.lookAroundEnabled"
-              type="checkbox"
-              :disabled="!canManage || !automationApproved"
-            />
-            <i aria-hidden="true"></i>
-          </label>
           <label
             class="switch-row"
             :class="{
@@ -349,6 +337,9 @@
           </label>
           <p v-if="!automationApproved" class="inline-guide">
             {{ automationGuide }}
+          </p>
+          <p class="inline-guide">
+            增量发现（原「四处看看」）改为事件自动化：在自动化中声明订阅，没有新增不运行。
           </p>
           <BotUnattendedApprovalStatus v-if="canManage" :instance-id="instance.instance_id" />
         </section>
@@ -670,7 +661,6 @@ const form = reactive({
   visibility: 'personal',
   scope: { orgUnitIds: [], allWorkspace: false, reason: '' },
   memoryEnabled: false,
-  lookAroundEnabled: false,
   memoryUpkeepEnabled: false,
   concurrencyLimit: 2,
   dailyUnattendedLimit: 20,
@@ -900,7 +890,6 @@ const currentSnapshotFor = (section) => {
   if (section === 'automation') {
     return JSON.stringify({
       memoryEnabled: form.memoryEnabled,
-      lookAroundEnabled: form.lookAroundEnabled,
       memoryUpkeepEnabled: form.memoryUpkeepEnabled
     })
   }
@@ -949,7 +938,7 @@ const moduleState = computed(() => {
       : {
           tone: 'warning',
           label: '无人值守未批准',
-          text: '可以保存记忆设置；四处看看和夜间整理保持关闭。'
+          text: '可以保存记忆设置；夜间整理保持关闭。'
         }
   }
   if (props.section === 'limits') {
@@ -1024,7 +1013,6 @@ const hydrateSection = (section) => {
     hydratedApprovalMode.value = form.approvalMode
   } else if (section === 'automation') {
     form.memoryEnabled = Boolean(instance.memory_enabled)
-    form.lookAroundEnabled = Boolean(instance.look_around_enabled)
     form.memoryUpkeepEnabled = form.memoryEnabled && Boolean(instance.memory_upkeep_enabled)
   } else if (section === 'limits') {
     form.concurrencyLimit = Number(instance.concurrency_limit ?? 2)

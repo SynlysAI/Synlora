@@ -4,7 +4,8 @@ import { botSafeResultText, botUnverifiedOutputPaths } from './botChat.js'
 export const canRerunBotRun = (run) =>
   Boolean(run) &&
   ['completed', 'failed', 'cancelled'].includes(run.status) &&
-  !(run.kind === 'look_around' && run.status === 'completed')
+  !(run.kind === 'look_around' && run.status === 'completed') &&
+  run.kind !== 'memory_upkeep'
 
 const PLANE_ROLE_PREFIXES = [
   'research_alert.',
@@ -27,8 +28,7 @@ export const botUsesPlane = (instance) => {
 }
 
 /** 内置 Plane 角色没有工作区时，相关自动化只能等待绑定。 */
-export const botAutomationNeedsPlane = (instance, automation) => {
-  if (automation?.kind === 'MEMORY_UPKEEP') return false
+export const botAutomationNeedsPlane = (instance) => {
   if (instance?.plane_workspace?.workspace_id || instance?.plane_workspace_id) {
     return false
   }
@@ -42,15 +42,11 @@ export const botAutomationBoundary = (instance, automation) => {
     return instance.status === 'PENDING_BINDING' ? '等待接入 Plane' : '实例当前不可运行'
   }
   if (instance.automation_state !== 'approved') return '无值守尚未获批准'
-  if (automation.kind !== 'MEMORY_UPKEEP' && botAutomationNeedsPlane(instance, automation)) {
+  if (botAutomationNeedsPlane(instance)) {
     return '等待接入 Plane'
   }
   if (automation.kind === 'LOOK_AROUND' && !instance.look_around_enabled) {
     return '未开启四处看看'
-  }
-  if (automation.kind === 'MEMORY_UPKEEP') {
-    if (!instance.memory_enabled) return '未开启实例记忆'
-    if (!instance.memory_upkeep_enabled) return '未开启夜间记忆整理'
   }
   return ''
 }
@@ -59,9 +55,6 @@ export const botAutomationBoundary = (instance, automation) => {
 export const botAutomationBoundaryNote = (kind) => {
   if (kind === 'LOOK_AROUND') {
     return '只读检查授权范围，只产出带依据的发现，不直接修改业务对象。'
-  }
-  if (kind === 'MEMORY_UPKEEP') {
-    return '不读取 Plane 数据；整理结果先生成待审修订，确认前不影响当前记忆。'
   }
   if (kind === 'EVENT') {
     return '事件命中后在授权范围内只读运行，结果进入事项与站内收件箱。'

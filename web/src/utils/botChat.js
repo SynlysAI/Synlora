@@ -195,10 +195,9 @@ export const botChatMessage = (item) => {
         : ''
   const findings = botChatFindings(item)
   const completedFinding =
-    item?.source === 'LOOK_AROUND' &&
     item?.status === 'CLOSED' &&
     item?.closed_reason === 'completed' &&
-    (item?.result?.kind === 'finding' || findings.length > 0)
+    (item?.result?.kind === 'finding' || (item?.source === 'LOOK_AROUND' && findings.length > 0))
   const status = completedFinding ? { label: '发现', tone: 'muted' } : statusMeta(item)
   const unverifiedPaths = itemUnverifiedPaths(item, envelope)
   const base = {

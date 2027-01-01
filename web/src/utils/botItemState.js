@@ -59,6 +59,21 @@ export const decisionFingerprint = (item) => {
 }
 
 /**
+ * 事项面板是否展示「重新发起」。
+ *
+ * Args:
+ *   item: `bot-item.v1` 事项对象。
+ *
+ * Returns:
+ *   只有失败或决策过期的已关闭事项可以重跑；记忆维护事项由维护服务接管，不能重跑。
+ */
+export const canRerunBotItem = (item) =>
+  Boolean(item) &&
+  item.status === 'CLOSED' &&
+  ['failed', 'expired'].includes(item.closed_reason) &&
+  item.source !== 'MEMORY_UPKEEP'
+
+/**
  * 按固定分组排列事项；未知状态归入「其他」，不静默丢弃。
  *
  * Args:

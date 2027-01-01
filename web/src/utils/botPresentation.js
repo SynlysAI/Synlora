@@ -349,11 +349,11 @@ export const botEntryHints = (target, pageKind = '', limit = 2) => {
 export const itemSourceLabel = (source) => SOURCE_LABELS[String(source || '')] || 'Bot'
 
 const isCompletedFinding = (item) =>
-  item?.source === 'LOOK_AROUND' &&
   item?.status === 'CLOSED' &&
   item?.closed_reason === 'completed' &&
   (item?.result?.kind === 'finding' ||
-    (Array.isArray(item?.result?.envelope?.findings) &&
+    (item?.source === 'LOOK_AROUND' &&
+      Array.isArray(item?.result?.envelope?.findings) &&
       item.result.envelope.findings.length > 0))
 
 /** 显示状态的用户语言；失败起跑优先显示“运行未能启动”。 */

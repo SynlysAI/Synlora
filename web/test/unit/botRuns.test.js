@@ -24,6 +24,7 @@ test('运行页只对可重跑的终态显示重跑', () => {
   assert.equal(canRerunBotRun({ status: 'completed', kind: 'dispatch' }), true)
   assert.equal(canRerunBotRun({ status: 'completed', kind: 'look_around' }), false)
   assert.equal(canRerunBotRun({ status: 'failed', kind: 'look_around' }), true)
+  assert.equal(canRerunBotRun({ status: 'failed', kind: 'memory_upkeep' }), false)
 })
 
 test('未接入 Plane 的空巡检显示为无效，有范围且无变化才显示无变化', () => {
@@ -68,18 +69,13 @@ test('未接入 Plane 的空巡检显示为无效，有范围且无变化才显�
   assert.equal(isInvalidBotLookAround(invalid, boundPlaneInstance), true)
 })
 
-test('未绑定的内置角色暂停 Plane 型自动化，但记忆整理仍可用', () => {
+test('未绑定的内置角色暂停 Plane 型自动化', () => {
   const instance = {
     bot: { capabilities: { roles: ['research.topic_patrol'] } }
   }
-  assert.equal(botAutomationNeedsPlane(instance, { kind: 'LOOK_AROUND' }), true)
-  assert.equal(botAutomationNeedsPlane(instance, { kind: 'SCHEDULE' }), true)
-  assert.equal(botAutomationNeedsPlane(instance, { kind: 'MEMORY_UPKEEP' }), false)
+  assert.equal(botAutomationNeedsPlane(instance), true)
   assert.equal(
-    botAutomationNeedsPlane(
-      { ...instance, plane_workspace: { workspace_id: 'workspace-1' } },
-      { kind: 'LOOK_AROUND' }
-    ),
+    botAutomationNeedsPlane({ ...instance, plane_workspace: { workspace_id: 'workspace-1' } }),
     false
   )
 })
@@ -100,14 +96,6 @@ test('自动化阻塞原因来自真实实例状态与开关，不把暂停误�
     '未开启四处看看'
   )
   assert.equal(
-    botAutomationBoundary({ ...base, memory_upkeep_enabled: false }, { kind: 'MEMORY_UPKEEP' }),
-    '未开启夜间记忆整理'
-  )
-  assert.equal(
-    botAutomationBoundary({ ...base, memory_enabled: false }, { kind: 'MEMORY_UPKEEP' }),
-    '未开启实例记忆'
-  )
-  assert.equal(
     botAutomationBoundary({ ...base, automation_state: 'pending_approval' }, { kind: 'SCHEDULE' }),
     '无值守尚未获批准'
   )
@@ -119,7 +107,6 @@ test('自动化阻塞原因来自真实实例状态与开关，不把暂停误�
     botAutomationBoundary({ ...base, plane_workspace: null }, { kind: 'SCHEDULE' }),
     '等待接入 Plane'
   )
-  assert.match(botAutomationBoundaryNote('MEMORY_UPKEEP'), /确认前不影响当前记忆/)
   assert.match(botAutomationBoundaryNote('LOOK_AROUND'), /只产出带依据的发现/)
 })
 
