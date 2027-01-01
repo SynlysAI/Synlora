@@ -32,7 +32,7 @@ Plane 已拥有协作能力目录、领域事实和不可变提案，但 Synlora
 
 ## 后果
 
-普通旧 Bot 运行和 Plane 旧接口保持原行为；只有携带协作上下文的运行创建并读取运行契约。业务对象、提案正文和幂等提交仍归 Plane，Synlora 负责目录消费、运行授权上下文、确认绑定、执行调度与结果投影。完整 Thread/Turn 自动化、通用工作台和旧领域切换仍由后续里程碑完成；本地真实模型/Runner 与 92/93 部署不在本记录的通过范围内。
+普通旧 Bot 运行和 Plane 旧接口保持原行为；只有携带协作上下文的运行创建并读取运行契约。业务对象、提案正文和幂等提交仍归 Plane，Synlora 负责目录消费、运行授权上下文、确认绑定、执行调度与结果投影。完整 Thread/Turn 自动化、通用工作台和旧领域切换仍由后续里程碑完成；真实模型与 92/93 部署不在本记录的通过范围内。
 
 ## 验证
 
@@ -40,4 +40,5 @@ Plane 已拥有协作能力目录、领域事实和不可变提案，但 Synlora
 - M3 真实 PostgreSQL/HTTP 集成：`test_bot_collaboration_m3.py` 29 项通过，覆盖目录/授权失败关闭与能力越界、适配器/规则缺失、契约追加与修订重提、提案幂等与并发创建/失效、强制规则、并发接受、容量与临时交付故障重试、权限终止、实例解绑、执行响应篡改、租约恢复、取消不复活和凭据边界。
 - 迁移：business v27 从 v26 幂等创建协作表；全新空库运行迁移器到达 business 27、knowledge 2，三张新表存在；本地非 root 环境在既有 runtime identity 步骤因权限限制停止。
 - 前端：`botProposal.test.js`、`botPresentation.test.js` 定向 19 项通过；`pnpm run lint:check` 与 `pnpm run build` 通过；Web 全量 658 项通过。
-- 未验证：真实 Runner 进程端到端、真实模型调用、浏览器完整交互矩阵、92/93 部署。
+- 真实 Runner 端到端（2027-01-01）：在全新隔离 Plane 业务库运行当前迁移链至 `0367_bot_collaboration_file_delivery_ref`，由 Synlora M3 服务与持久 worker 函数经真实 Plane HTTP 服务、真实 `plane-rws-runner` 和本地 bare Git 远端执行一次 `plane.project_file.write@1` 提案。链路覆盖目录消费、范围/目标/交付解析、契约持久化、提案创建与接受、worker 执行、Runner 租约与原子写入、回读、提交、非强制 push、blob 复核和产物登记；提案与执行尝试均为 `COMMITTED`，提交为 `8f4e0c363f4c6eb6fa04d56751d269d3be5036d9`，文件 SHA-256 为 `536561e35e6d1d95470bf72d810cb20644541356e16ed532bad22b0c59af1beb`。首次 worker 处理 `processed=1`、`succeeded=1`，第二次 `processed=0`，重放返回相同 `operation_id`；远端分支相对 `main` 仅新增一个提交，`main` 不变，Runner 工作副本、裸仓和 Plane 产物引用一致，契约、提案与结果不含服务 Token 或宿主路径。隔离数据库、临时 API 容器、Runner 副本和测试远端均已清理。
+- 未验证：真实 Forgejo 远端、独立启动的 Synlora API/worker 进程、真实模型调用、浏览器完整交互矩阵、92/93 部署。

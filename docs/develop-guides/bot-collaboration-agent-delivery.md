@@ -26,6 +26,7 @@
 - 真实 Chromium headless 走查通过：旧建议显示为只读“历史发现”且没有接受按钮；摘要中的 `plane-agent-result.v1` 转为可读回答；未经文件服务确认的 `outputs/...` 显示明确未确认提示。
 - Plane M2 领域闭环：`test_bot_collaboration_domain.py` 35 项通过（连同共享契约 5 项共 40 项），覆盖范围/目标/交付、可写工作副本与只读 mount、文件写入/回读与冲突分类、科研任务创建/完成/取消及课题版本失效、实例可见性/可问范围/无值守启用者授权边界、提案重放和失效、并发提交、无人值守批准与 owner 状态视图、通知角色与跨组织跳过原因及 HTTP 链路；周报与报告定向回归 141 项、通知/绑定/渠道定向回归 67 项通过（另 1 项既有跳过）；Django system check、迁移一致性检查和全新 PostgreSQL 前向迁移通过。
 - Synlora M3 可信执行：`test_bot_collaboration_runtime.py` 19 项通过；`test_bot_collaboration_m3.py` 29 项真实 PostgreSQL/HTTP 集成通过（目录/授权失败关闭与能力越界、适配器/规则缺失、未知版本、契约追加与修订重提、提案幂等与并发创建/失效、强制确认、并发接受、容量排队与临时交付故障重试、权限终止、实例解绑、执行响应篡改、租约恢复、取消不复活、凭据不进入契约/提案/快照）；`test_bot_ledger.py` 122 项通过（其中周报默认确认语义已更新为普通确认与强制规则分离）；`test_schema_migration_version.py` 22 项通过。后端完整单测 `3473 passed, 1 skipped`；business v27 在全新空库迁移链创建三张表并达到当前版本。
+- Synlora M3 真实 Runner：隔离 Plane 业务库经当前迁移链到达 `0367_bot_collaboration_file_delivery_ref`，由 M3 服务与持久 worker 经真实 Plane HTTP 服务和 `plane-rws-runner` 完成一次 `plane.project_file.write@1` 提案的写入、提交、回读与幂等重放；`main` 不变，Runner 工作副本、裸仓和 Plane 产物引用一致。该证据使用本地 bare Git 远端和持久 worker 函数调用，不等同于真实 Forgejo、独立 Synlora API/worker 进程或真实模型。详细结果与边界见[可信执行决策](./decisions/implemented/2026-12-31-bot-collaboration-trusted-execution.md)。
 - Synlora 前端：`botProposal.test.js`、`botPresentation.test.js` 定向 19 项通过，`pnpm run lint:check` 与 `pnpm run build` 通过；`BotProposalCard` 使用通用差异/确认/结果骨架。Web 全量 658 项通过。
 
 ## 架构边界
@@ -278,7 +279,7 @@ M1 不与 M2、M3 共享新增领域模型，只使用 M0 冻结的最小语义�
 | 能力不因意图、模型或完全允许扩大 | 草稿意图不能提交；无权限可写 | Plane 授权、执行层 | `test_bot_collaboration_runtime.py`、`test_bot_collaboration_m3.py` | 模型扩权；规则缺失仍执行；意图收窄合法能力 | M3 切片通过；真实模型与多领域链路 Not run |
 | 新实例默认能力完整，普通确认与强制规则独立 | 创建时漏掉可用 MCP；完全允许掩盖强制确认 | Bot 配置、Plane 授权、执行层 | `test_bot_service_pure.py`、`test_bot_ledger.py::test_weekly_instance_defaults_full_allow_and_preserves_explicit_choice` | 新实例缺少创建者可用的声明能力；锁死整个确认方式；已有值被迁移改写 | Synlora M3 切片通过；创建时完整能力展开 Not run |
 | 提案接受只授权当前完整变化 | 修改对象、参数、目标或交付后仍执行 | 领域提案、决策 Owner | `test_bot_collaboration_m3.py::test_target_changed_and_leaked_response_fail_closed`、`test_new_contract_revision_invalidates_queued_proposal` | 正文、审阅人、目录变动后写入；重复点击写两次 | M3 切片通过；完整领域矩阵 Not run |
-| 精确提案直接命令执行且只写一次 | 接受后再次调用模型或重复业务修改 | 领域命令、执行尝试 | `test_bot_collaboration_m3.py::test_contract_proposal_accept_execute_once_and_credentials_absent`、并发接受与租约恢复测试 | 同一提案两个结果；新 HTTP 尝试重复写入 | M3 切片通过（Runner 以 HTTP stub 替代）；真实 Runner 进程 Not run |
+| 精确提案直接命令执行且只写一次 | 接受后再次调用模型或重复业务修改 | 领域命令、执行尝试 | `test_bot_collaboration_m3.py::test_contract_proposal_accept_execute_once_and_credentials_absent`、并发接受与租约恢复测试 | 同一提案两个结果；新 HTTP 尝试重复写入 | M3 切片通过；真实 Runner 项目文件提案写入、提交与幂等重放通过；其余领域真实 Runner 链路 Not run |
 | 容量冲突排队，权限拒绝不重试 | 授权占用关闭任务；403 循环重试 | Synlora 队列、Plane 授权 | `test_transient_capacity_queues_then_recovers`、`test_permission_denial_terminates_without_retry` | 临时冲突成为红色失败；无权限被自动重试 | M3 切片通过；真实 Plane 并发授权链路 Not run |
 | 排队和确认绑定完整上下文 | 上下文改变后复用确认；attempt 改变重复确认 | 两端执行事务 | `test_concurrent_accept_creates_one_attempt`、`test_expired_worker_lease_is_recovered_once` | 修改目标/交付/能力版本后成功；lease 转移要求新确认 | M3 切片通过；浏览器交互 Not run |
 | 强制确认无法绕过 | 事件、模型、回答或内部入口直接写 | 受信任执行层 | `test_bot_collaboration_runtime.py`、`test_bot_collaboration_m3.py::test_accept_requires_binding_and_rechecks_contract_expiry` | `always_trust` 跳过周报提交；缺失规则降级放行 | M3 切片通过；所有入口穷举 Not run |
