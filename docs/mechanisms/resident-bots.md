@@ -50,6 +50,8 @@
 
 工具确认归 AgentRun interrupt，其类型、修订、期限与幂等键保存在 `agent_runs.bot_interaction_*`；问题、目标、交付、审阅人与提案接受/拒绝归 `bot_decisions`，不建立第二份待提交副本。两类等待都携带修订、期限和幂等键。提交前在事务内校验 Owner 状态、预期修订、期限与关联 Run；关联等待 Run 已关闭或决定过期时返回稳定不可执行错误，不创建 outbox call 或执行尝试。提案执行状态仍由 M3 表投影，但接受/拒绝真相与并发胜负由 `bot_decisions` 行锁决定。
 
+无人值守写入批准由 Plane 拥有：Synlora 通过 `unattended-approvals` 列表、创建与撤销接口读写，响应按 `plane-bot-unattended-approval.v1` 严格校验。实例治理入口对 owner 与平台权限持有者开放读取（owner 只拿到状态），创建与撤销先要求 Synlora 平台级权限、再由 Plane 按平台管理员复核；实例设置只读状态，没有批准入口。无人值守运行的契约准备先按有人值守规则确定可安装能力，再按无人值守规则把有效批准命中且无强制确认规则的能力标为 `auto_execute`，其余标为 `proposal_only`；`auto_execute` 提案创建后直接登记执行尝试并排入持久队列、不创建人工决定，`proposal_only` 提案仍创建待决业务决定。批准在运行开始后被撤销时 Plane 在提案创建或执行时拒绝，下一次运行按新授权收敛为只生成提案。旧契约修订没有执行方式标注时沿用原无人值守上下文且需要人工决定；人工派发不能声明无人值守，只有自动化运行可以进入无人值守契约。
+
 运行事件流包含模型工具参数与中断块，只允许当前 `AgentRun.uid` 本人读取；其他可见成员访问原生或 Plane 兼容运行事件接口均返回 `bot_run_not_found`，服务在读取短期事件流前拒绝。事项事件视图继续向有实例可见性的成员提供状态与审计，但决策正文按发起人裁剪。
 
 `plane-weekly-report` 只发布 `dispatch`，`action` 默认 `save_draft`，显式 `submit` 才正式提交。Plane 按动作签发一小时独立周报 grant，并在服务端把 `tools/list` 与 `execute` 都收窄到四个固定工具；令牌只进入当前线程的 Redis TTL 键，`origin_metadata` 不保存 Provider URL，只保留 grant ID、动作、工具名、期限与签名研究上下文。模型可见工具限于本次周报 grant 允许的四个 MCP 工具与 `ask_user_question`；运行装配按配置与签名上下文重建 MCP 路由，使用封闭装配和执行入口白名单，不创建通用沙盒后端，不注入 `execute`、文件、技能、普通 MCP、记忆或子智能体，也不拼接通用文件系统与 Bot 派发提示。`execute_weekly_report_operation` 必须通过工具审批，决策期限与一小时 grant 对齐；审批表只包含该写入工具。`settle` 和 Plane 过期兜底同时撤销通用连接与周报 grant，清空密文并写 revoke 审计。
@@ -139,6 +141,7 @@ Plane 在同一事务内写入命令结果与审计，按 `(workspace, request_i
 
 - 声明与回填：`backend/package/yuxi/agents/bot_manifest.py`、`backend/package/yuxi/services/bot_backfill.py`。
 - 持续协作事实与决定：`backend/package/yuxi/services/bot_continuity_service.py`、`backend/package/yuxi/repositories/bot_continuity_repository.py`、`backend/package/yuxi/services/bot_collaboration_service.py`、`backend/server/routers/bot_router.py`。
+- 无人值守写入批准：`backend/package/yuxi/services/bot_collaboration_client.py` 的批准调用、`backend/package/yuxi/services/bot_run_contract_service.py` 的执行方式标注、`backend/package/yuxi/services/bot_collaboration_service.py` 的自动入队、`backend/package/yuxi/services/bot_service.py` 与 `backend/server/routers/bot_router.py` 的治理入口、`web/src/components/bots/BotUnattendedApprovalPanel.vue`、`web/src/components/bots/BotUnattendedApprovalStatus.vue`。
 - 账本、调度与迁移：`backend/package/yuxi/services/bot_service.py`、`bot_scheduler.py`、`bot_plan_import.py`、`backend/package/yuxi/repositories/bot_*.py`、`backend/package/yuxi/storage/postgres/manager.py`。
 - 记忆审阅与自动化边界：`backend/package/yuxi/services/bot_memory_service.py` 的 `read_memory` / `read_memory_revision` / `apply_upkeep_output` / `acknowledge_memory_review`、`backend/package/yuxi/services/bot_automation_service.py` 的事件快照/检查点/补查、`backend/package/yuxi/services/bot_service.py` 的自动化预绑定与起跑、`web/src/components/bots/BotMemoryPanel.vue`、`web/src/components/bots/BotAutomationsPanel.vue`。
 - 主对话投影：`backend/server/routers/bot_router.py`、`backend/package/yuxi/services/bot_service.py` 的 `list_chat` / `_chat_history`、`web/src/components/bots/BotChatPanel.vue`。
@@ -148,3 +151,4 @@ Plane 在同一事务内写入命令结果与审计，按 `(workspace, request_i
 - GFZ 巡检与 golden set：`backend/package/yuxi/agents/presets/plane_admin/gfz_patrol.py`、`backend/package/yuxi/services/bot_gfz_golden.py`、`backend/test/data/bot-golden/gfz-patrol`、`backend/scripts/eval_gfz_golden.py`。
 - 周报 Bot：`backend/package/yuxi/agents/presets/plane_automation/weekly_report.py`、`backend/package/yuxi/services/plane_mcp_client.py`、`backend/package/yuxi/agents/tool_approval.py`、`backend/test/unit/agents/test_weekly_report_bot.py`。
 - 验证：`backend/test/unit/agents/test_bot_backfill.py`、`backend/test/integration/services/test_bot_ledger.py`、`backend/test/integration/services/test_bot_continuity_facts.py`、`backend/test/integration/services/test_bot_collaboration_m3.py`、`backend/test/integration/api/test_bot_chat_api.py`、`backend/test/integration/api/test_bot_overview_api.py`、`backend/test/integration/services/test_bot_m5_migration.py`、`backend/test/integration/services/test_schema_migration_version.py` 与 Plane 仓库 M5 验收记录。
+- 无人值守写入批准验证：`backend/test/unit/services/test_bot_unattended_approval_runtime.py`、`backend/test/integration/services/test_bot_unattended_approval.py`、`backend/test/integration/api/test_bot_unattended_approval_api.py`、`web/test/unit/botUnattendedApproval.test.js`。
