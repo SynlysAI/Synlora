@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -18,6 +19,9 @@ CATALOG_SCHEMA_VERSION = "plane-bot-capability-catalog.v1"
 SUPPORTED_CAPABILITY_PROTOCOL_VERSIONS = frozenset({1})
 BASE_ACCEPTANCE_RULE_VERSION = "synlora.proposal.acceptance.v1"
 CAPABILITY_TOOL_PREFIX = "plane_capability_"
+# 契约能力的执行方式：无人值守批准下自动执行，或只生成提案等待人工决定。
+EXECUTION_MODE_AUTO = "auto_execute"
+EXECUTION_MODE_PROPOSAL_ONLY = "proposal_only"
 _TOOL_NAME_PATTERN = re.compile(r"[^a-z0-9_]+")
 _UUID_PATTERN = re.compile(
     r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-5][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$"
@@ -236,8 +240,13 @@ def installed_rules_payload(negotiation: CatalogNegotiation) -> list[dict[str, s
     return rows
 
 
-def tool_surface(installed: list[InstalledCapability] | tuple[InstalledCapability, ...]) -> list[dict[str, Any]]:
-    """生成模型可见的精确能力工具面；不允许原始 MCP 写工具混入。"""
+def tool_surface(
+    installed: list[InstalledCapability] | tuple[InstalledCapability, ...],
+    *,
+    auto_execute: Iterable[tuple[str, str]] = (),
+) -> list[dict[str, Any]]:
+    """生成模型可见的精确能力工具面；``auto_execute`` 中的能力标注为无人值守自动执行。"""
+    auto_keys = set(auto_execute)
     result: list[dict[str, Any]] = []
     names: set[str] = set()
     for item in installed:
@@ -263,6 +272,7 @@ def tool_surface(installed: list[InstalledCapability] | tuple[InstalledCapabilit
                 "reversible": descriptor.reversible,
                 "unattended_policy": descriptor.unattended_policy,
                 "policy_id": descriptor.policy_id,
+                "execution_mode": EXECUTION_MODE_AUTO if item.key in auto_keys else EXECUTION_MODE_PROPOSAL_ONLY,
                 "adapter_version": item.adapter_version,
                 "confirmation_rule_version": item.confirmation_rule_version,
             }
@@ -453,6 +463,8 @@ __all__ = [
     "CAPABILITY_ADAPTERS",
     "CATALOG_SCHEMA_VERSION",
     "CONFIRMATION_RULE_BINDINGS",
+    "EXECUTION_MODE_AUTO",
+    "EXECUTION_MODE_PROPOSAL_ONLY",
     "CapabilityCatalog",
     "CapabilityDescriptor",
     "CatalogNegotiation",

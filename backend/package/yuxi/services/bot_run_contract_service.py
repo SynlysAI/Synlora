@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from uuid import UUID
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -14,6 +15,9 @@ from yuxi.services import bot_collaboration_client
 from yuxi.services.bot_capability_runtime import (
     CAPABILITY_ADAPTERS,
     CONFIRMATION_RULE_BINDINGS,
+    EXECUTION_MODE_AUTO,
+    EXECUTION_MODE_PROPOSAL_ONLY,
+    CapabilityCatalog,
     CatalogNegotiation,
     InstalledCapability,
     installed_rules_payload,
@@ -53,6 +57,8 @@ class PreparedCollaborationContract:
     installed: tuple[InstalledCapability, ...]
     workspace_id: str
     unattended: bool = False
+    auto_capabilities: frozenset[tuple[str, str]] = frozenset()
+    approval_references: dict[tuple[str, str], str] = field(default_factory=dict)
 
 
 def _parse_aware_datetime(value: Any, *, fallback: datetime | None = None) -> datetime:
@@ -272,6 +278,7 @@ async def prepare_collaboration_contract(
         )
         if delivery_state.get("status") != "resolved" or delivery_state.get("delivery") != delivery.model_dump():
             raise BotError("bot_collaboration_target_changed", "交付当前位置或权限已经变化")
+    # 契约先按有人值守规则确认哪些能力可以创建提案；无人值守自动执行资格在下面单独授权。
     authorization = await bot_collaboration_client.authorize_capabilities(
         db,
         user=user,
@@ -281,48 +288,15 @@ async def prepare_collaboration_contract(
             "target": target.model_dump() if target else None,
             "delivery": delivery.model_dump() if delivery else None,
             "declared_capabilities": declared,
-            "unattended": unattended,
+            "unattended": False,
             "scope_relation_modes": list(scope.relation_modes),
         },
     )
-    if str(authorization.get("catalog_revision") or "") != catalog.catalog_revision:
-        raise BotError("bot_collaboration_catalog_unavailable", "目录在授权期间发生变化，请重试", status_code=409)
-    authorization_ref = str(authorization.get("authorization_ref") or "").strip()
-    policy_revision = str(authorization.get("policy_revision") or "").strip()
-    if not authorization_ref or len(authorization_ref) > 128 or not policy_revision or len(policy_revision) > 128:
-        raise BotError("bot_collaboration_capability_unavailable", "授权响应缺少契约引用")
-    effective = authorization.get("effective_capabilities")
-    if not isinstance(effective, list):
-        raise BotError("bot_collaboration_capability_unavailable", "有效能力响应不完整")
-    denied = authorization.get("denied")
-    if not isinstance(denied, list):
-        raise BotError("bot_collaboration_capability_unavailable", "能力拒绝响应不完整")
-    declared_keys = {(str(item["capability_id"]), str(item["version"])) for item in declared}
-    denied_by_key: dict[tuple[str, str], str] = {}
-    for item in denied:
-        if not isinstance(item, dict):
-            raise BotError("bot_collaboration_capability_denied", "授权拒绝响应不合法")
-        capability_id = str(item.get("capability_id") or "").strip()
-        version = str(item.get("version") or "").strip()
-        reason = str(item.get("reason") or "").strip()
-        key = (capability_id, version)
-        if not capability_id or not version or key not in declared_keys or key in denied_by_key:
-            raise BotError("bot_collaboration_capability_denied", "授权拒绝响应与能力声明不一致")
-        if not reason or len(reason) > 64:
-            raise BotError("bot_collaboration_capability_denied", "授权拒绝原因不合法")
-        denied_by_key[key] = reason
-    effective_keys: set[tuple[str, str]] = set()
-    for item in effective:
-        if not isinstance(item, dict):
-            raise BotError("bot_collaboration_capability_denied", "有效能力响应不合法")
-        capability_id = str(item.get("capability_id") or "").strip()
-        version = str(item.get("version") or "").strip()
-        key = (capability_id, version)
-        if not capability_id or not version or len(capability_id) > 128 or len(version) > 32:
-            raise BotError("bot_collaboration_capability_denied", "有效能力响应不合法")
-        if key not in declared_keys or key in denied_by_key or key in effective_keys:
-            raise BotError("bot_collaboration_capability_denied", "授权响应扩大了声明能力")
-        effective_keys.add(key)
+    authorization_ref, policy_revision, effective, denied_by_key = _validated_authorization(
+        authorization,
+        catalog=catalog,
+        declared=declared,
+    )
     for item in declared:
         key = (str(item["capability_id"]), str(item["version"]))
         if key in denied_by_key:
@@ -331,16 +305,51 @@ async def prepare_collaboration_contract(
                 version=key[1],
                 reason=denied_by_key[key],
             )
-        if key not in effective_keys:
+        if key not in effective:
             raise BotError(
                 "bot_collaboration_capability_denied",
                 f"授权响应遗漏了已声明能力：{key[0]}@{key[1]}",
                 details={"capability_id": key[0], "version": key[1], "reason": "not_authorized"},
             )
-    effective_negotiation = negotiate_effective_capabilities(catalog, effective)
+    effective_negotiation = negotiate_effective_capabilities(catalog, list(effective.values()))
     if effective_negotiation.fatal:
         raise _negotiation_error(effective_negotiation)
     installed = tuple(sorted(effective_negotiation.accepted.values(), key=lambda item: item.key))
+    expires_at = _contract_expiry(authorization)
+    auto_capabilities: frozenset[tuple[str, str]] = frozenset()
+    approval_references: dict[tuple[str, str], str] = {}
+    if unattended:
+        unattended_authorization = await bot_collaboration_client.authorize_capabilities(
+            db,
+            user=user,
+            workspace_id=workspace_id,
+            payload={
+                "instance_id": str(instance.id),
+                "target": target.model_dump() if target else None,
+                "delivery": delivery.model_dump() if delivery else None,
+                "declared_capabilities": declared,
+                "unattended": True,
+                "scope_relation_modes": list(scope.relation_modes),
+            },
+        )
+        _unattended_ref, unattended_policy_revision, unattended_effective, _unattended_denied = (
+            _validated_authorization(
+                unattended_authorization,
+                catalog=catalog,
+                declared=declared,
+            )
+        )
+        if unattended_policy_revision != policy_revision:
+            raise BotError("bot_collaboration_target_changed", "无人值守授权期间策略修订发生变化，请重试")
+        # 只有实时批准命中、且不带强制确认规则的能力可以在无人值守下自动执行。
+        references = {key: _approval_reference(item) for key, item in unattended_effective.items()}
+        auto_capabilities = frozenset(
+            key
+            for key, reference in references.items()
+            if reference is not None and not effective_negotiation.accepted[key].installed_rules
+        )
+        approval_references = {key: str(references[key]) for key in auto_capabilities}
+        expires_at = min(expires_at, _contract_expiry(unattended_authorization))
     contract = RunContractRevision(
         schema=COLLABORATION_CONTRACT_SCHEMA,
         protocol_version=CONTRACT_PROTOCOL_VERSION,
@@ -354,7 +363,7 @@ async def prepare_collaboration_contract(
         ),
         authorization_ref=authorization_ref,
         policy_revision=policy_revision,
-        expires_at=_contract_expiry(authorization),
+        expires_at=expires_at,
     )
     return PreparedCollaborationContract(
         contract=contract,
@@ -362,7 +371,97 @@ async def prepare_collaboration_contract(
         installed=installed,
         workspace_id=workspace_id,
         unattended=unattended,
+        auto_capabilities=auto_capabilities,
+        approval_references=approval_references,
     )
+
+
+def _validated_authorization(
+    body: dict[str, Any],
+    *,
+    catalog: CapabilityCatalog,
+    declared: list[dict[str, str]],
+) -> tuple[str, str, dict[tuple[str, str], dict[str, Any]], dict[tuple[str, str], str]]:
+    """校验一次 Plane 授权响应，返回授权引用、策略修订、有效能力与逐项拒绝原因。"""
+    if str(body.get("catalog_revision") or "") != catalog.catalog_revision:
+        raise BotError("bot_collaboration_catalog_unavailable", "目录在授权期间发生变化，请重试", status_code=409)
+    authorization_ref = str(body.get("authorization_ref") or "").strip()
+    policy_revision = str(body.get("policy_revision") or "").strip()
+    if not authorization_ref or len(authorization_ref) > 128 or not policy_revision or len(policy_revision) > 128:
+        raise BotError("bot_collaboration_capability_unavailable", "授权响应缺少契约引用")
+    raw_effective = body.get("effective_capabilities")
+    raw_denied = body.get("denied")
+    if not isinstance(raw_effective, list):
+        raise BotError("bot_collaboration_capability_unavailable", "有效能力响应不完整")
+    if not isinstance(raw_denied, list):
+        raise BotError("bot_collaboration_capability_unavailable", "能力拒绝响应不完整")
+    declared_keys = {(str(item["capability_id"]), str(item["version"])) for item in declared}
+    denied: dict[tuple[str, str], str] = {}
+    for item in raw_denied:
+        if not isinstance(item, dict):
+            raise BotError("bot_collaboration_capability_denied", "授权拒绝响应不合法")
+        capability_id = str(item.get("capability_id") or "").strip()
+        version = str(item.get("version") or "").strip()
+        reason = str(item.get("reason") or "").strip()
+        key = (capability_id, version)
+        if not capability_id or not version or key not in declared_keys or key in denied:
+            raise BotError("bot_collaboration_capability_denied", "授权拒绝响应与能力声明不一致")
+        if not reason or len(reason) > 64:
+            raise BotError("bot_collaboration_capability_denied", "授权拒绝原因不合法")
+        denied[key] = reason
+    effective: dict[tuple[str, str], dict[str, Any]] = {}
+    for item in raw_effective:
+        if not isinstance(item, dict):
+            raise BotError("bot_collaboration_capability_denied", "有效能力响应不合法")
+        capability_id = str(item.get("capability_id") or "").strip()
+        version = str(item.get("version") or "").strip()
+        key = (capability_id, version)
+        if not capability_id or not version or len(capability_id) > 128 or len(version) > 32:
+            raise BotError("bot_collaboration_capability_denied", "有效能力响应不合法")
+        if key not in declared_keys or key in denied or key in effective:
+            raise BotError("bot_collaboration_capability_denied", "授权响应扩大了声明能力")
+        effective[key] = item
+    return authorization_ref, policy_revision, effective, denied
+
+
+def _approval_reference(item: dict[str, Any]) -> str | None:
+    """读取无人值守授权返回的批准引用；存在但不合法时失败关闭。"""
+    value = item.get("approval_id")
+    if value in (None, ""):
+        return None
+    try:
+        return str(UUID(str(value)))
+    except (TypeError, ValueError) as exc:
+        raise BotError("bot_collaboration_capability_denied", "无人值守批准引用不合法") from exc
+
+
+def _is_uuid_text(value: Any) -> bool:
+    """判断值是否为 UUID 文本；用于复核契约里的批准引用。"""
+    try:
+        UUID(str(value))
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
+def contract_capability_descriptors(prepared: PreparedCollaborationContract) -> list[dict[str, Any]]:
+    """生成契约修订持久化的能力描述，并标注执行方式与自动执行依据的批准。"""
+    surface = tool_surface(prepared.installed, auto_execute=prepared.auto_capabilities)
+    for spec in surface:
+        key = (str(spec["capability_id"]), str(spec["version"]))
+        spec["unattended_approval_id"] = prepared.approval_references.get(key)
+    return surface
+
+
+def _execution_annotations(descriptors: list[dict[str, Any]]) -> dict[tuple[str, str], tuple[str, str | None]]:
+    """按能力归一执行方式与批准引用，用于判断契约修订是否真的没有变化。"""
+    return {
+        (str(spec.get("capability_id") or ""), str(spec.get("version") or "")): (
+            str(spec.get("execution_mode") or EXECUTION_MODE_PROPOSAL_ONLY),
+            str(spec.get("unattended_approval_id") or "") or None,
+        )
+        for spec in descriptors
+    }
 
 
 def _negotiation_error(negotiation: CatalogNegotiation) -> BotError:
@@ -436,7 +535,7 @@ async def persist_prepared_contract(
             {"capability_id": item.descriptor.capability_id, "version": item.descriptor.version}
             for item in prepared.installed
         ],
-        capability_descriptors=tool_surface(prepared.installed),
+        capability_descriptors=contract_capability_descriptors(prepared),
         installed_rules=installed_rules_payload(prepared.negotiation),
         expires_at=contract.expires_at.astimezone(UTC).replace(tzinfo=None),
     )
@@ -463,7 +562,9 @@ async def append_contract_revision(
     comparison = new_model.model_copy(update={"revision": latest_model.revision})
     if new_model.expires_at >= latest_model.expires_at:
         comparison = comparison.model_copy(update={"expires_at": latest_model.expires_at})
-    if comparison.digest() == latest_model.digest():
+    if comparison.digest() == latest_model.digest() and _execution_annotations(
+        list(latest.capability_descriptors or [])
+    ) == _execution_annotations(contract_capability_descriptors(prepared)):
         return latest
     row = BotRunContractRevision(
         id=str(uuid.uuid4()),
@@ -482,7 +583,7 @@ async def append_contract_revision(
             {"capability_id": item.descriptor.capability_id, "version": item.descriptor.version}
             for item in prepared.installed
         ],
-        capability_descriptors=tool_surface(prepared.installed),
+        capability_descriptors=contract_capability_descriptors(prepared),
         installed_rules=installed_rules_payload(prepared.negotiation),
         expires_at=new_model.expires_at.astimezone(UTC).replace(tzinfo=None),
     )
@@ -636,6 +737,18 @@ def validate_contract_runtime_context(context: dict[str, Any]) -> None:
         }
         if len(stored_rules) != len(raw_rules) or stored_rules != expected_rules:
             raise BotError("bot_collaboration_rule_missing", "协作能力强制规则未完整安装")
+        execution_mode = spec.get("execution_mode", EXECUTION_MODE_PROPOSAL_ONLY)
+        if execution_mode not in (EXECUTION_MODE_AUTO, EXECUTION_MODE_PROPOSAL_ONLY):
+            raise BotError("bot_collaboration_capability_unavailable", "协作能力执行方式不合法")
+        if execution_mode == EXECUTION_MODE_AUTO and stored_rules:
+            raise BotError("bot_collaboration_confirmation_required", "无人值守自动执行的能力不能带强制确认规则")
+        if execution_mode == EXECUTION_MODE_AUTO and not context.get("unattended"):
+            raise BotError("bot_collaboration_capability_denied", "有人值守契约不能包含自动执行能力")
+        approval_id = spec.get("unattended_approval_id")
+        if execution_mode == EXECUTION_MODE_AUTO and not _is_uuid_text(approval_id):
+            raise BotError("bot_collaboration_capability_unavailable", "无人值守自动执行缺少批准引用")
+        if execution_mode != EXECUTION_MODE_AUTO and approval_id is not None:
+            raise BotError("bot_collaboration_capability_unavailable", "非自动执行的能力不应带批准引用")
         for rule in stored_rules:
             expected_installed.add((rule, capability_id, version, adapter_version))
     raw_installed = context.get("installed_rules")

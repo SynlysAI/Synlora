@@ -3701,6 +3701,9 @@ async def _start_run_for_item(
         try:
             if not instance.plane_workspace_id or run_user is None:
                 raise BotError("bot_plane_binding_required", "协作运行需要 Plane 工作区与有效执行者")
+            if not automation_id and collaboration.get("unattended") is True:
+                # 自动执行只属于预绑定目标与交付的自动化运行；人工派发不能声明无人值守。
+                raise BotError("bot_collaboration_invalid_request", "只有自动化运行可以声明无人值守")
             from yuxi.services import bot_run_contract_service
 
             run_id = str(uuid.uuid4())

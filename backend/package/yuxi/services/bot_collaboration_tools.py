@@ -14,6 +14,8 @@ from sqlalchemy import select
 from yuxi.repositories.bot_repository import BotRepository
 from yuxi.services import bot_collaboration_service
 from yuxi.services.bot_capability_runtime import (
+    EXECUTION_MODE_AUTO,
+    EXECUTION_MODE_PROPOSAL_ONLY,
     build_capability_args_schema,
     validate_capability_input,
 )
@@ -41,11 +43,20 @@ def _build_tool(*, context, collaboration: dict[str, Any], spec: dict[str, Any])
     if not capability_id or not version or not name:
         raise BotError("bot_collaboration_adapter_missing", "能力工具描述不完整")
     rules = [str(item) for item in spec.get("required_confirmation_rules") or []]
-    description = (
-        f"{spec.get('title') or capability_id}（{capability_id}@{version}）。"
-        f"{spec.get('description') or ''} "
-        "该工具只创建不可变提案，不会直接写入；用户接受提案后由执行器提交。"
-    )
+    execution_mode = str(spec.get("execution_mode") or EXECUTION_MODE_PROPOSAL_ONLY)
+    auto_execute = execution_mode == EXECUTION_MODE_AUTO
+    if auto_execute:
+        description = (
+            f"{spec.get('title') or capability_id}（{capability_id}@{version}）。"
+            f"{spec.get('description') or ''} "
+            "该命令已获无人值守批准：提案创建后自动进入执行，无需用户确认。"
+        )
+    else:
+        description = (
+            f"{spec.get('title') or capability_id}（{capability_id}@{version}）。"
+            f"{spec.get('description') or ''} "
+            "该工具只创建不可变提案，不会直接写入；用户接受提案后由执行器提交。"
+        )
     if rules:
         description += f" 强制确认规则：{', '.join(rules)}。"
     args_schema = build_capability_args_schema(spec)
@@ -84,7 +95,12 @@ def _build_tool(*, context, collaboration: dict[str, Any], spec: dict[str, Any])
                     "reversible": row.reversible,
                     "required_confirmation_rules": list(row.required_rules or []),
                     "expires_at": row.expires_at.isoformat() + "Z",
-                    "message": "提案已创建，等待用户确认后执行；当前没有写入业务数据。",
+                    "execution_mode": execution_mode,
+                    "message": (
+                        "提案已创建并按无人值守批准自动进入执行。"
+                        if auto_execute
+                        else "提案已创建，等待用户确认后执行；当前没有写入业务数据。"
+                    ),
                 },
                 ensure_ascii=False,
             )

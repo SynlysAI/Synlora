@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -18,7 +19,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from yuxi.repositories.bot_collaboration_repository import BotCollaborationRepository
 from yuxi.repositories.bot_repository import BotRepository
 from yuxi.services import bot_collaboration_client
-from yuxi.services.bot_capability_runtime import validate_capability_input
+from yuxi.services.bot_capability_runtime import (
+    EXECUTION_MODE_AUTO,
+    EXECUTION_MODE_PROPOSAL_ONLY,
+    validate_capability_input,
+)
 from yuxi.services.bot_collaboration_contract import (
     CapabilityRef,
     ConfirmationBinding,
@@ -207,14 +212,48 @@ def _validate_proposal_binding(
     if contract_row is not None:
         contract = RunContractRevision.model_validate(contract_row.contract_payload)
         raw_modes = body.get("scope_relation_modes")
+        execution = _capability_execution(contract_row, row.capability_id, row.capability_version)
         if (
             not isinstance(raw_modes, list)
             or any(not isinstance(mode, str) for mode in raw_modes)
             or list(raw_modes) != list(contract.task.scope.relation_modes)
             or not isinstance(body.get("unattended"), bool)
-            or body.get("unattended") != bool(contract_row.unattended)
+            or body.get("unattended") != execution.unattended
         ):
             raise BotError("bot_collaboration_target_changed", "提案范围或无人值守上下文已经变化")
+
+
+@dataclass(frozen=True)
+class _CapabilityExecution:
+    """契约对一项能力的执行约束：无人值守上下文、是否自动执行与依据的批准。"""
+
+    unattended: bool
+    auto_execute: bool
+    approval_id: str | None = None
+
+
+def _capability_execution(
+    contract_row: BotRunContractRevision,
+    capability_id: str,
+    version: str,
+) -> _CapabilityExecution:
+    """按契约修订判定一项能力的执行约束；旧修订没有标注时沿用原无人值守上下文且需要人工决定。"""
+    for spec in contract_row.capability_descriptors or []:
+        if str(spec.get("capability_id") or "") == str(capability_id) and str(spec.get("version") or "") == str(
+            version
+        ):
+            if "execution_mode" not in spec:
+                return _CapabilityExecution(unattended=bool(contract_row.unattended), auto_execute=False)
+            mode = spec.get("execution_mode")
+            if mode not in (EXECUTION_MODE_AUTO, EXECUTION_MODE_PROPOSAL_ONLY):
+                raise BotError("bot_collaboration_capability_unavailable", "协作能力执行方式不合法")
+            auto_execute = mode == EXECUTION_MODE_AUTO
+            return _CapabilityExecution(
+                unattended=auto_execute,
+                auto_execute=auto_execute,
+                approval_id=str(spec.get("unattended_approval_id") or "") or None,
+            )
+    raise BotError("bot_collaboration_capability_unavailable", "契约缺少该能力的执行方式")
 
 
 def _sanitize_projection(value: Any, *, depth: int = 0) -> Any:
@@ -511,7 +550,11 @@ async def create_proposal_for_run(
     request_id: str | None = None,
     unattended: bool | None = None,
 ) -> BotCollaborationProposal:
-    """在运行契约约束下请求 Plane 创建不可变提案并保存引用。"""
+    """在运行契约约束下请求 Plane 创建不可变提案并保存引用。
+
+    ``unattended`` 是调用方声明的运行上下文，只用于与契约核对；提案的无人值守上下文与是否
+    自动执行由契约对该能力的执行方式决定。
+    """
     from yuxi.services import bot_run_contract_service
 
     repository = BotCollaborationRepository(db)
@@ -541,6 +584,8 @@ async def create_proposal_for_run(
         bot_run_contract_service.runtime_context_from_row(contract_row)
     )
     spec = _contract_spec(contract_row, capability_id, str(capability_version))
+    # 契约决定提案上下文：已获无人值守批准的精确命令自动执行，其余只生成提案等待人工决定。
+    execution = _capability_execution(contract_row, capability_id, str(capability_version))
     target = contract.task.target
     delivery = contract.task.delivery
     if target is None or delivery is None:
@@ -569,7 +614,7 @@ async def create_proposal_for_run(
             "delivery": delivery.model_dump(),
             "input": normalized_input,
             "instance_id": str(instance.id),
-            "unattended": contract_unattended,
+            "unattended": execution.unattended,
             "scope_relation_modes": list(contract.task.scope.relation_modes),
             "declared_capabilities": [
                 {"capability_id": capability.capability_id, "version": capability.version}
@@ -584,7 +629,7 @@ async def create_proposal_for_run(
         spec=spec,
         target=target,
         delivery=delivery,
-        unattended=contract_unattended,
+        unattended=execution.unattended,
     )
     existing = await repository.get_proposal_by_plane_id(
         str(instance.plane_workspace_id),
@@ -658,10 +703,22 @@ async def create_proposal_for_run(
         event_type="item.proposal",
         payload={
             **serialize_proposal(row),
+            "unattended": execution.unattended,
+            "auto_execute": execution.auto_execute,
             "proposal_ref": _proposal_ref(row).model_dump(mode="json", by_alias=True),
         },
         source_key=f"proposal:{row.proposal_id}:created",
     )
+    if execution.auto_execute:
+        # 无人值守批准已在契约与 Plane 授权中确认；这里只登记执行尝试，不创建人工决定。
+        await _queue_accepted_proposal(
+            db,
+            row=row,
+            contract_row=contract_row,
+            request_id=f"auto-accept:{row.proposal_id}",
+        )
+        await db.commit()
+        return row
     from yuxi.repositories.bot_continuity_repository import BotContinuityRepository
     from yuxi.services import bot_continuity_service
 
@@ -1087,31 +1144,7 @@ async def accept_proposal(
             action="ACCEPT",
             resolution={"proposal_id": row.proposal_id, "proposal_version": row.proposal_version},
         )
-    attempt = _new_attempt(row, request_id=request_id, status="QUEUED")
-    await repository.add_attempt(attempt)
-    row.status = "ACCEPTED"
-    row.updated_at = utc_now_naive()
-    call_id = f"execute_proposal:{row.id}"
-    existing_call = await db.scalar(select(BotOutboxCall.id).where(BotOutboxCall.id == call_id))
-    if existing_call is None:
-        db.add(
-            BotOutboxCall(
-                id=call_id,
-                kind=EXECUTE_PROPOSAL_CALL_KIND,
-                payload={"attempt_id": str(attempt.id), "proposal_row_id": str(row.id)},
-                attempts=0,
-                next_attempt_at=utc_now_naive(),
-                last_error="",
-            )
-        )
-        await db.flush()
-    await _event(
-        db,
-        proposal=row,
-        event_type="item.proposal.accepted",
-        payload=serialize_proposal(row, attempt),
-        source_key=f"proposal:{row.proposal_id}:accepted:{request_id}",
-    )
+    attempt = await _queue_accepted_proposal(db, row=row, contract_row=latest_contract, request_id=request_id)
     await db.commit()
     return {"proposal": serialize_proposal(row, attempt), "attempt": serialize_attempt(attempt)}
 
@@ -1146,6 +1179,49 @@ def _new_attempt(
         created_at=now,
         updated_at=now,
     )
+
+
+async def _queue_accepted_proposal(
+    db: AsyncSession,
+    *,
+    row: BotCollaborationProposal,
+    contract_row: BotRunContractRevision,
+    request_id: str,
+) -> BotExecutionAttempt:
+    """登记唯一执行尝试并排入持久队列；人工接受与无人值守自动执行共用同一入口。"""
+    attempt = _new_attempt(row, request_id=request_id, status="QUEUED")
+    await BotCollaborationRepository(db).add_attempt(attempt)
+    row.status = "ACCEPTED"
+    row.updated_at = utc_now_naive()
+    call_id = f"execute_proposal:{row.id}"
+    if await db.scalar(select(BotOutboxCall.id).where(BotOutboxCall.id == call_id)) is None:
+        db.add(
+            BotOutboxCall(
+                id=call_id,
+                kind=EXECUTE_PROPOSAL_CALL_KIND,
+                payload={"attempt_id": str(attempt.id), "proposal_row_id": str(row.id)},
+                attempts=0,
+                next_attempt_at=utc_now_naive(),
+                last_error="",
+            )
+        )
+        await db.flush()
+    execution = _capability_execution(contract_row, row.capability_id, row.capability_version)
+    payload = {
+        **serialize_proposal(row, attempt),
+        "unattended": execution.unattended,
+        "auto_execute": execution.auto_execute,
+    }
+    if execution.approval_id:
+        payload["unattended_approval_id"] = execution.approval_id
+    await _event(
+        db,
+        proposal=row,
+        event_type="item.proposal.accepted",
+        payload=payload,
+        source_key=f"proposal:{row.proposal_id}:accepted:{request_id}",
+    )
+    return attempt
 
 
 async def reject_proposal(
