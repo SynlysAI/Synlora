@@ -9,7 +9,6 @@ import {
   botRunFacts,
   botRunItemView,
   botRunResultView,
-  botUsesPlane,
   canRerunBotRun,
   isInvalidBotLookAround
 } from '../../src/utils/botRuns.js'
@@ -31,13 +30,16 @@ test('未接入 Plane 的空巡检显示为无效，有范围且无变化才显�
   const planeInstance = {
     bot: { capabilities: { roles: ['research.topic_patrol'] } }
   }
+  const planeProjection = {
+    identity: { has_plane_capabilities: true, requires_plane_workspace: true }
+  }
   const invalid = {
     kind: 'look_around',
     status: 'completed',
     result: { findings: [] }
   }
-  assert.equal(isInvalidBotLookAround(invalid, planeInstance), true)
-  assert.deepEqual(botRunResultView(invalid, planeInstance), {
+  assert.equal(isInvalidBotLookAround(invalid, planeInstance, planeProjection), true)
+  assert.deepEqual(botRunResultView(invalid, planeInstance, planeProjection), {
     label: '巡检无效',
     text: '未接入 Plane 工作区，本次没有有效检查范围。',
     tone: 'warning'
@@ -47,16 +49,16 @@ test('未接入 Plane 的空巡检显示为无效，有范围且无变化才显�
     ...invalid,
     plane_workspace_id: 'workspace-1'
   }
-  assert.equal(isInvalidBotLookAround(unchanged, planeInstance), false)
-  assert.deepEqual(botRunResultView(unchanged, planeInstance), {
+  assert.equal(isInvalidBotLookAround(unchanged, planeInstance, planeProjection), false)
+  assert.deepEqual(botRunResultView(unchanged, planeInstance, planeProjection), {
     label: '无变化',
     text: '本次回看窗口内没有发生变化的科研链。',
     tone: 'neutral'
   })
 
   const genericInstance = { bot: { capabilities: { roles: [] } } }
-  assert.equal(isInvalidBotLookAround(invalid, genericInstance), false)
-  assert.deepEqual(botRunResultView(invalid, genericInstance), {
+  assert.equal(isInvalidBotLookAround(invalid, genericInstance, null), false)
+  assert.deepEqual(botRunResultView(invalid, genericInstance, null), {
     label: '无变化',
     text: '本次巡检没有发现需要处理的内容。',
     tone: 'neutral'
@@ -66,57 +68,62 @@ test('未接入 Plane 的空巡检显示为无效，有范围且无变化才显�
     ...planeInstance,
     plane_workspace: { workspace_id: 'workspace-1' }
   }
-  assert.equal(isInvalidBotLookAround(invalid, boundPlaneInstance), true)
+  assert.equal(isInvalidBotLookAround(invalid, boundPlaneInstance, planeProjection), true)
 })
 
-test('未绑定的内置角色暂停 Plane 型自动化', () => {
+test('未绑定的 Plane 能力投影暂停自动化', () => {
   const instance = {
     bot: { capabilities: { roles: ['research.topic_patrol'] } }
   }
-  assert.equal(botAutomationNeedsPlane(instance), true)
+  const projection = { identity: { requires_plane_workspace: true } }
+  assert.equal(botAutomationNeedsPlane(instance, projection), true)
   assert.equal(
-    botAutomationNeedsPlane({ ...instance, plane_workspace: { workspace_id: 'workspace-1' } }),
+    botAutomationNeedsPlane(
+      { ...instance, plane_workspace: { workspace_id: 'workspace-1' } },
+      projection
+    ),
     false
   )
 })
 
-test('自动化阻塞原因来自真实实例状态与开关，不把暂停误报为已启用', () => {
+test('自动化阻塞原因来自服务端投影与存量开关，不把暂停误报为已启用', () => {
   const base = {
-    status: 'ACTIVE',
-    automation_state: 'approved',
     memory_enabled: true,
     memory_upkeep_enabled: true,
     look_around_enabled: false,
-    plane_workspace: { workspace_id: 'workspace-1' },
     bot: { capabilities: { roles: ['research.topic_patrol'] } }
   }
-  assert.equal(botAutomationBoundary(base, { kind: 'SCHEDULE' }), '')
+  const ready = { automation: { run_block: { available: true, reason: '' } } }
+  assert.equal(botAutomationBoundary(base, { kind: 'SCHEDULE' }, ready), '')
   assert.equal(
-    botAutomationBoundary(base, { kind: 'LOOK_AROUND' }),
+    botAutomationBoundary(base, { kind: 'LOOK_AROUND' }, ready),
     '未开启四处看看'
   )
   assert.equal(
-    botAutomationBoundary({ ...base, automation_state: 'pending_approval' }, { kind: 'SCHEDULE' }),
+    botAutomationBoundary(
+      base,
+      { kind: 'SCHEDULE' },
+      { automation: { run_block: { available: false, reason: '无值守尚未获批准' } } }
+    ),
     '无值守尚未获批准'
   )
   assert.equal(
-    botAutomationBoundary({ ...base, status: 'PAUSED' }, { kind: 'SCHEDULE' }),
+    botAutomationBoundary(
+      base,
+      { kind: 'SCHEDULE' },
+      { automation: { run_block: { available: false, reason: '实例当前不可运行' } } }
+    ),
     '实例当前不可运行'
   )
   assert.equal(
-    botAutomationBoundary({ ...base, plane_workspace: null }, { kind: 'SCHEDULE' }),
+    botAutomationBoundary(
+      base,
+      { kind: 'SCHEDULE' },
+      { automation: { run_block: { available: false, reason: '等待接入 Plane' } } }
+    ),
     '等待接入 Plane'
   )
   assert.match(botAutomationBoundaryNote('LOOK_AROUND'), /只产出带依据的发现/)
-})
-
-test('只有声明 Plane 角色或工具档位的 Bot 才需要接入工作区', () => {
-  assert.equal(botUsesPlane({ bot: { capabilities: { roles: [], requires_tools: [] } } }), false)
-  assert.equal(botUsesPlane({ bot: { capabilities: { roles: [], requires_tools: ['research.read'] } } }), true)
-  assert.equal(
-    botUsesPlane({ bot: { capabilities: { roles: ['research.topic_patrol'], requires_tools: ['research.read'] } } }),
-    true
-  )
 })
 
 test('运行详情用事项时间线所需的最小视图，未知运行状态不臆测', () => {

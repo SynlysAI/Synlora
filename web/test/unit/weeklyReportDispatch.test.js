@@ -2,20 +2,11 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   buildWeeklyReportDispatch,
-  isWeeklyReportBot,
   resetWeeklyReportDispatch,
   weeklyReportDispatchDefaults
 } from '../../src/utils/weeklyReportDispatch.js'
 
-test('周报 Bot 的 Dock 动作默认保存草稿并允许显式提交', () => {
-  assert.equal(
-    isWeeklyReportBot({ bot: { capabilities: { roles: ['research.weekly_report'] } } }),
-    true
-  )
-  assert.equal(
-    isWeeklyReportBot({ bot: { capabilities: { roles: ['research.topic_patrol'] } } }),
-    false
-  )
+test('周报派发动作默认保存草稿并允许显式提交', () => {
   assert.deepEqual(buildWeeklyReportDispatch(weeklyReportDispatchDefaults()), {
     params: { action: 'save_draft' },
     error: ''

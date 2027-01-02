@@ -79,7 +79,6 @@ import {
   sortBotInstances
 } from '@/utils/botPresentation'
 import { botDisplayName } from '@/utils/bot_mentions'
-import { botUsesPlane } from '@/utils/botRuns'
 
 const route = useRoute()
 const botsStore = useBotsStore()
@@ -87,6 +86,7 @@ const { instances, isLoading, error, planeAccountLinked } = storeToRefs(botsStor
 const expanded = ref(true)
 
 const sortedInstances = computed(() => sortBotInstances(instances.value))
+const projectionFor = (instance) => botsStore.getProjection(instance?.instance_id)
 
 const needsYou = (instance) => Number(instance.counts?.needs_you || 0)
 const needsAttention = (instance) =>
@@ -95,7 +95,11 @@ const botMeta = (instance) => {
   if (needsAttention(instance)) return botStatusDetail(instance)
   if (instance.status === 'PENDING_BINDING') return '等待接入'
   if (instance.status === 'PAUSED') return '已暂停'
-  if (botUsesPlane(instance) && !instance.plane_workspace && planeAccountLinked.value)
+  if (
+    projectionFor(instance)?.identity?.has_plane_capabilities === true &&
+    !instance.plane_workspace &&
+    planeAccountLinked.value
+  )
     return '未接入 Plane'
   const counts = instance.counts || {}
   if (needsYou(instance)) return `${needsYou(instance)} 待你处理`

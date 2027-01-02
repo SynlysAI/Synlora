@@ -2211,7 +2211,8 @@ const botMentionConfig = computed(() => ({
       description: [
         { personal: '个人', team: '团队', workspace: '工作区' }[instance.visibility] ||
           instance.visibility,
-        instance.automation_state === 'approved' ? '可自动化' : instance.bot_slug
+        botsStore.getProjection(instance.instance_id)?.automation?.badge?.label ||
+          instance.bot_slug
       ]
         .filter(Boolean)
         .join(' · ')

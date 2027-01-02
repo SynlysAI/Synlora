@@ -40,10 +40,10 @@ from yuxi.repositories.agent_repository import (
 from yuxi.repositories.bot_repository import BotRepository, decode_cursor, encode_cursor
 from yuxi.repositories.department_repository import DepartmentRepository
 from yuxi.repositories.user_repository import UserRepository
-from yuxi.services import bot_collaboration_client, bot_scope_service, plane_bot_client
+from yuxi.services import bot_collaboration_client, bot_scope_service, bot_workbench_service, plane_bot_client
 from yuxi.services.agent_config_service import prepare_agent_config_write
 from yuxi.services.bot_avatar_service import validate_avatar
-from yuxi.services.bot_capability_runtime import parse_catalog
+from yuxi.services.bot_capability_runtime import CapabilityCatalog, parse_catalog
 from yuxi.services.bot_collaboration_client import APPROVAL_CONSTRAINT_KEYS
 from yuxi.services.bot_config import (
     BIND_RETRY_SECONDS,
@@ -457,6 +457,115 @@ async def serialize_instance_detail(
     payload["latest_manifest_revision"] = latest
     payload["definition_pinned"] = bool(latest and instance.manifest_revision and instance.manifest_revision != latest)
     return payload
+
+
+async def get_workbench_projections(
+    db: AsyncSession,
+    *,
+    user: User,
+    instance_id: str | None = None,
+    instance_ids: list[str] | None = None,
+    manage: bool = False,
+) -> list[dict[str, Any]]:
+    """读取单个或批量实例的工作台投影，并执行调用者可见性与管理边界。"""
+    require_enabled()
+    if instance_id and instance_ids is not None:
+        raise BotError("bot_invalid_request", "instance_id 与 instance_ids 不能同时提供")
+    if not instance_id and not instance_ids:
+        raise BotError("bot_invalid_request", "必须提供一个实例或批量实例列表")
+    if manage and not instance_id:
+        raise BotError("bot_invalid_request", "管理投影只能读取单个实例")
+
+    if instance_id:
+        instance = await get_instance(db, user=user, instance_id=instance_id, for_manage=manage)
+        catalog, catalog_reason = await _workbench_catalog(db, user=user, instance=instance)
+        return [
+            await _workbench_projection(
+                db,
+                instance=instance,
+                user=user,
+                catalog=catalog,
+                catalog_reason=catalog_reason,
+            )
+        ]
+
+    requested: list[str] = []
+    seen: set[str] = set()
+    for raw in instance_ids or []:
+        candidate = str(raw or "").strip()
+        if not candidate:
+            raise BotError("bot_invalid_request", "instance_ids 不能包含空标识")
+        if candidate not in seen:
+            requested.append(candidate)
+            seen.add(candidate)
+    if not requested:
+        raise BotError("bot_invalid_request", "必须提供一个实例或批量实例列表")
+    if len(requested) > MAX_PAGE_SIZE:
+        raise BotError("bot_invalid_request", f"批量投影最多 {MAX_PAGE_SIZE} 个实例")
+
+    rows = await BotRepository(db).list_instances_by_ids(requested)
+    visible = await _visible_instances(db, user=user, candidates=rows, archived="include")
+    visible_by_id = {str(instance.id): instance for instance in visible}
+    ordered = [visible_by_id[instance_id] for instance_id in requested if instance_id in visible_by_id]
+    metadata = await bot_metadata_for_instances(db, ordered)
+    return [
+        bot_workbench_service.build_workbench_projection(
+            instance,
+            automation_state=metadata[str(instance.id)][1],
+            requires_plane_workspace=requires_plane_workspace(instance),
+            has_plane_capabilities=has_plane_capabilities(instance.manifest_snapshot),
+            approval_mode=effective_approval_mode(instance),
+            can_manage=can_manage_instance(instance, user),
+            catalog=None,
+            catalog_reason_code="catalog_not_loaded_for_batch",
+        )
+        for instance in ordered
+    ]
+
+
+async def _workbench_projection(
+    db: AsyncSession,
+    *,
+    instance: BotInstance,
+    user: User,
+    catalog: CapabilityCatalog | None,
+    catalog_reason: str,
+) -> dict[str, Any]:
+    """组装单实例投影，补齐目录元数据与当前调用者的管理资格。"""
+    metadata = await bot_metadata_for_instances(db, [instance])
+    return bot_workbench_service.build_workbench_projection(
+        instance,
+        automation_state=metadata[str(instance.id)][1],
+        requires_plane_workspace=requires_plane_workspace(instance),
+        has_plane_capabilities=has_plane_capabilities(instance.manifest_snapshot),
+        approval_mode=effective_approval_mode(instance),
+        can_manage=can_manage_instance(instance, user),
+        catalog=catalog,
+        catalog_reason_code=catalog_reason,
+    )
+
+
+async def _workbench_catalog(
+    db: AsyncSession,
+    *,
+    user: User,
+    instance: BotInstance,
+) -> tuple[CapabilityCatalog | None, str]:
+    """读取单实例设置所需的能力目录；不可达时保留稳定降级原因。"""
+    if not can_manage_instance(instance, user):
+        return None, "workspace_management_only" if instance.visibility == "workspace" else "management_required"
+    if not instance.plane_workspace_id:
+        return None, "plane_workspace_not_bound"
+    try:
+        payload = await bot_collaboration_client.fetch_catalog(
+            db,
+            user=user,
+            workspace_id=str(instance.plane_workspace_id),
+        )
+        return parse_catalog(payload), ""
+    except BotError as exc:
+        logger.info("bot workbench catalog unavailable: instance=%s error=%s", instance.id, exc.code)
+        return None, "catalog_unavailable"
 
 
 def _present_definition_revision(row: BotDefinitionRevision, *, latest: str = "") -> dict[str, Any]:
@@ -6066,6 +6175,7 @@ __all__ = [
     "get_instance_governance",
     "get_bot_definition",
     "get_item_for_user",
+    "get_workbench_projections",
     "import_plans",
     "list_automations",
     "list_expired_decision_items",

@@ -150,6 +150,7 @@ import {
 
 const props = defineProps({
   instance: { type: Object, required: true },
+  projection: { type: Object, default: null },
   canManage: { type: Boolean, default: false }
 })
 const emit = defineEmits(['changed', 'open-item'])
@@ -187,12 +188,14 @@ const statusLabel = (status) =>
 
 const canRerun = canRerunBotRun
 const runStatusLabel = (run) =>
-  isInvalidBotLookAround(run, props.instance) ? '无效' : statusLabel(run.status)
+  isInvalidBotLookAround(run, props.instance, props.projection) ? '无效' : statusLabel(run.status)
 const runStatusClass = (run) =>
-  isInvalidBotLookAround(run, props.instance)
+  isInvalidBotLookAround(run, props.instance, props.projection)
     ? 'run-status--invalid'
     : `run-status--${run.status}`
-const resultView = computed(() => botRunResultView(selectedRun.value, props.instance))
+const resultView = computed(() =>
+  botRunResultView(selectedRun.value, props.instance, props.projection)
+)
 const timelineItem = computed(() => botRunItemView(selectedRun.value))
 const runError = computed(() => botRunErrorView(selectedRun.value))
 const runFacts = computed(() => botRunFacts(selectedRun.value))

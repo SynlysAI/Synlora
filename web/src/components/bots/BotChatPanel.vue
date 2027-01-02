@@ -226,9 +226,10 @@
         {{ actionError }}
       </p>
       <div class="composer-box" :class="{ 'is-disabled': !instanceActive }">
-        <WeeklyReportDispatchFields
-          v-if="weeklyBot"
-          v-model="weeklyDispatch"
+        <component
+          :is="dispatchForm.component"
+          v-if="dispatchForm"
+          v-model="dispatchState"
           :disabled="!instanceActive || sending"
         />
         <label for="bot-chat-message" class="composer-label">交给它一件事</label>
@@ -293,7 +294,6 @@ import BotAvatar from '@/components/BotAvatar.vue'
 import BotDecisionCard from '@/components/bots/BotDecisionCard.vue'
 import BotProposalCard from '@/components/bots/BotProposalCard.vue'
 import BotTimeline from '@/components/bots/BotTimeline.vue'
-import WeeklyReportDispatchFields from '@/components/bots/WeeklyReportDispatchFields.vue'
 import MarkdownPreview from '@/components/common/MarkdownPreview.vue'
 import { botApi } from '@/apis/bot_api'
 import { useVisiblePolling } from '@/composables/useVisiblePolling'
@@ -301,15 +301,10 @@ import { botChatComposerState, botChatMessage, botChatShouldPoll } from '@/utils
 import { prepareBotMarkdown } from '@/utils/botMarkdown'
 import { botDisplayName } from '@/utils/bot_mentions'
 import { botDispatchReceipt, botEntryHints, botIsArchived, botStatusDetail } from '@/utils/botPresentation'
-import {
-  buildWeeklyReportDispatch,
-  isWeeklyReportBot,
-  resetWeeklyReportDispatch,
-  weeklyReportDispatchDefaults
-} from '@/utils/weeklyReportDispatch'
 
 const props = defineProps({
-  instance: { type: Object, required: true }
+  instance: { type: Object, required: true },
+  dispatchForm: { type: Object, default: null }
 })
 const emit = defineEmits(['changed', 'open-item'])
 
@@ -321,7 +316,7 @@ const loading = ref(false)
 const loadError = ref('')
 const syncWarning = ref('')
 const draft = ref('')
-const weeklyDispatch = ref(weeklyReportDispatchDefaults())
+const dispatchState = ref(props.dispatchForm?.defaults?.() || {})
 const doneMeans = ref('')
 const showCriterion = ref(false)
 const sending = ref(false)
@@ -337,7 +332,6 @@ let polling = false
 let disposed = false
 
 const botName = computed(() => botDisplayName(props.instance))
-const weeklyBot = computed(() => isWeeklyReportBot(props.instance))
 const instanceActive = computed(
   () => props.instance.status === 'ACTIVE' && !botIsArchived(props.instance)
 )
@@ -645,11 +639,11 @@ const send = async () => {
   if (sendDisabled.value) return
   const intent = draft.value.trim()
   if (!intent) return
-  const weeklyParams = weeklyBot.value
-    ? buildWeeklyReportDispatch(weeklyDispatch.value)
+  const dispatchPayload = props.dispatchForm?.build
+    ? props.dispatchForm.build(dispatchState.value)
     : { params: null, error: '' }
-  if (weeklyParams.error) {
-    actionError.value = weeklyParams.error
+  if (dispatchPayload.error) {
+    actionError.value = dispatchPayload.error
     return
   }
   sending.value = true
@@ -659,7 +653,7 @@ const send = async () => {
     const item = await botApi.dispatch(
       props.instance.instance_id,
       intent,
-      weeklyParams.params,
+      dispatchPayload.params,
       doneMeans.value.trim()
     )
     items.value = [...items.value, item]
@@ -670,7 +664,7 @@ const send = async () => {
     if (!receipt.keepDraft) {
       draft.value = ''
       doneMeans.value = ''
-      if (weeklyBot.value) resetWeeklyReportDispatch(weeklyDispatch.value)
+      if (props.dispatchForm?.reset) props.dispatchForm.reset(dispatchState.value)
       showCriterion.value = false
       await resetComposerHeight()
     }
@@ -758,8 +752,16 @@ watch(
     syncWarning.value = ''
     draft.value = ''
     doneMeans.value = ''
+    dispatchState.value = props.dispatchForm?.defaults?.() || {}
     showCriterion.value = false
     void loadChat()
+  }
+)
+
+watch(
+  () => props.dispatchForm,
+  (dispatchForm) => {
+    dispatchState.value = dispatchForm?.defaults?.() || {}
   }
 )
 

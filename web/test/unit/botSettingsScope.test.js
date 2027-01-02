@@ -253,7 +253,10 @@ const mountPanel = async ({
   instanceValue,
   governanceValue,
   scopeOptionsValue = scopeOptions,
-  canManage = true
+  canManage = true,
+  section = 'availability',
+  projectionValue = null,
+  definitionError = false
 }) => {
   const calls = {
     scopeOptionArgs: [],
@@ -263,7 +266,10 @@ const mountPanel = async ({
   }
   const scopeQueue = Array.isArray(scopeOptionsValue) ? [...scopeOptionsValue] : [scopeOptionsValue]
   const governanceQueue = Array.isArray(governanceValue) ? [...governanceValue] : [governanceValue]
-  botApi.getDefinition = async () => definition
+  botApi.getDefinition = async () => {
+    if (definitionError) throw backendError(403, 'bot_forbidden', '无权读取定义')
+    return definition
+  }
   botApi.listScopeOptions = async (...args) => {
     calls.scopeOptionArgs.push(args)
     const next = nextFrom(scopeQueue)
@@ -287,7 +293,12 @@ const mountPanel = async ({
 
   const host = makeNode('root')
   const app = renderer.createApp(() =>
-    h(Panel, { instance: instanceValue, canManage, section: 'access' })
+    h(Panel, {
+      instance: instanceValue,
+      projection: projectionValue,
+      canManage,
+      section
+    })
   )
   app.mount(host)
   await settle()
@@ -301,6 +312,28 @@ const selectApprovalMode = async (host, value) => {
   select.options = [{ value, selected: true }]
   select.listeners.change()
   await settle()
+}
+
+const capabilityProjection = {
+  settings: {
+    capabilities: {
+      declaration: { roles: [], available_tools: [] },
+      confirmation: {
+        ordinary: {
+          mode: 'default',
+          label: '关键审批',
+          reason: '普通工具确认说明'
+        },
+        required: { available: true, reason: '', reason_code: '', items: [] }
+      },
+      catalog: { available: true, reason: '', reason_code: '', items: [] },
+      default_target: {
+        available: false,
+        reason: '当前没有可持久化的默认目标与交付偏好。',
+        reason_code: 'default_target_not_persisted'
+      }
+    }
+  }
 }
 
 /** 模拟用户勾选或取消一个科研小组。 */
@@ -334,28 +367,34 @@ const submitSave = async (host) => {
   await settle()
 }
 
-test('未改动的范围不进 payload，待审批实例才能保存审批方式', () => {
+test('未改动的范围不进 payload，审批方式由能力模块单独保存', () => {
   const payload = buildBotSettingsInstancePayload({
-    section: 'access',
+    section: 'availability',
     instance: instance(),
     form: {
-      approvalMode: 'always_trust',
       visibility: 'team',
       scope: { orgUnitIds: ['unit-2'], allWorkspace: false, reason: '' }
     },
-    approvalBaseline: 'default',
     notificationBaseline: null,
     scopeBaseline: { orgUnitIds: ['unit-2'], allWorkspace: false }
   })
-  assert.deepEqual(payload, { revision: 3, approval_mode: 'always_trust' })
+  assert.deepEqual(payload, { revision: 3 })
+
+  const approvalPayload = buildBotSettingsInstancePayload({
+    section: 'capabilities',
+    instance: instance(),
+    form: { approvalMode: 'always_trust' },
+    approvalBaseline: 'default',
+    notificationBaseline: null
+  })
+  assert.deepEqual(approvalPayload, { revision: 3, approval_mode: 'always_trust' })
 })
 
 test('范围被改动时才带 scope 与申请理由', () => {
   const payload = buildBotSettingsInstancePayload({
-    section: 'access',
+    section: 'availability',
     instance: instance(),
     form: {
-      approvalMode: 'default',
       visibility: 'team',
       scope: { orgUnitIds: ['unit-1', 'unit-2'], allWorkspace: false, reason: '需要跨组协作' }
     },
@@ -432,6 +471,30 @@ test('待审批实例按申请中的范围 hydrate 并展示，范围候选项�
   unmount()
 })
 
+test('只读可见与可用不依赖管理态定义读取', async () => {
+  const { host, unmount } = await mountPanel({
+    instanceValue: instance({ visibility: 'workspace', can_manage: false }),
+    governanceValue: effectiveGovernance,
+    canManage: false,
+    definitionError: true
+  })
+  const text = textContent(host)
+  assert.doesNotMatch(text, /无权读取定义/)
+  assert.match(text, /可见范围/)
+  unmount()
+
+  const shared = await mountPanel({
+    instanceValue: instance({ visibility: 'team', can_manage: false }),
+    governanceValue: effectiveGovernance,
+    canManage: false,
+    definitionError: true
+  })
+  const sharedText = textContent(shared.host)
+  assert.doesNotMatch(sharedText, /无权读取定义/)
+  assert.match(sharedText, /可见范围/)
+  shared.unmount()
+})
+
 test('待审批申请已被取代时提示重新提交范围，不再显示等待审批', async () => {
   const superseded = {
     ...pendingGovernance,
@@ -448,56 +511,109 @@ test('待审批申请已被取代时提示重新提交范围，不再显示等�
   unmount()
 })
 
-test('申请已被取代时只改审批方式保存，提示范围尚未生效而不是仍在审批', async () => {
-  const superseded = {
-    ...pendingGovernance,
-    approval: { ...pendingGovernance.approval, status: 'SUPERSEDED' }
+test('审批模块只提交 approval_mode，不混入范围字段', async () => {
+  const { host, calls, unmount } = await mountPanel({
+    instanceValue: instance(),
+    governanceValue: effectiveGovernance,
+    section: 'capabilities',
+    projectionValue: capabilityProjection
+  })
+  await selectApprovalMode(host, 'always_trust')
+  await submitSave(host)
+  assert.deepEqual(calls.updates, [
+    { instanceId: 'bot-1', payload: { revision: 3, approval_mode: 'always_trust' } }
+  ])
+  unmount()
+})
+
+test('能力模块不展示范围治理提示，普通工具确认单独保存', async () => {
+  const { host, calls, unmount } = await mountPanel({
+    instanceValue: instance(),
+    governanceValue: pendingGovernance,
+    section: 'capabilities',
+    projectionValue: capabilityProjection
+  })
+  await selectApprovalMode(host, 'always_trust')
+  assert.match(textContent(host), /有未保存更改/)
+  await submitSave(host)
+  assert.deepEqual(calls.updates, [
+    { instanceId: 'bot-1', payload: { revision: 3, approval_mode: 'always_trust' } }
+  ])
+  const text = textContent(host)
+  assert.doesNotMatch(text, /批准前只有启用者可见/)
+  assert.doesNotMatch(text, /申请中的范围/)
+  unmount()
+})
+
+test('能力模块保留不可用能力原因与必须确认的操作', async () => {
+  const projection = {
+    settings: {
+      capabilities: {
+        declaration: { roles: [], available_tools: [] },
+        confirmation: {
+          ordinary: { mode: 'default', label: '关键审批', reason: '普通工具确认说明' },
+          required: {
+            available: true,
+            reason: '',
+            reason_code: '',
+            items: [
+              {
+                capability_id: 'plane.example.submit',
+                version: '1',
+                title: '提交示例',
+                rules: ['example.submit.confirmation.v1'],
+                available: true,
+                reason: '',
+                reason_code: ''
+              }
+            ]
+          }
+        },
+        catalog: {
+          available: true,
+          reason: '',
+          reason_code: '',
+          items: [
+            {
+              capability_id: 'plane.example.retired',
+              version: '1',
+              title: '已退出能力',
+              description: '保留不可用原因。',
+              action_key: 'example.retired',
+              target_kinds: [],
+              delivery_kinds: [],
+              required_confirmation_rules: [],
+              risk: 'medium',
+              reversible: true,
+              unattended_policy: 'approval_required',
+              lifecycle: 'retired',
+              available: false,
+              reason_code: 'capability_unavailable',
+              reason: '能力当前不可用。'
+            }
+          ]
+        },
+        default_target: {
+          available: false,
+          reason: '当前没有可持久化的默认目标与交付偏好。',
+          reason_code: 'default_target_not_persisted'
+        }
+      }
+    }
   }
   const { host, unmount } = await mountPanel({
     instanceValue: instance(),
-    governanceValue: superseded
+    governanceValue: effectiveGovernance,
+    section: 'capabilities',
+    projectionValue: projection
   })
-  await selectApprovalMode(host, 'always_trust')
-  await submitSave(host)
   const text = textContent(host)
-  assert.match(text, /可见范围尚未生效，请重新提交范围申请/)
-  assert.doesNotMatch(text, /仍在审批中/)
-  unmount()
-})
-
-test('待审批实例只改审批方式也能保存，payload 不带范围且提示不声称已生效', async () => {
-  const { host, calls, unmount } = await mountPanel({
-    instanceValue: instance(),
-    governanceValue: pendingGovernance
-  })
-  await selectApprovalMode(host, 'always_trust')
-  assert.match(textContent(host), /有未保存更改/)
-  await submitSave(host)
-  assert.deepEqual(calls.updates, [
-    { instanceId: 'bot-1', payload: { revision: 3, approval_mode: 'always_trust' } }
-  ])
-  const text = textContent(host)
-  assert.match(text, /批准前只有启用者可见/)
-  assert.doesNotMatch(text, /后续运行会使用新配置/)
-  unmount()
-})
-
-test('刷新范围保留未保存的审批方式改动，且不会把改动标记为已保存', async () => {
-  const { host, calls, unmount } = await mountPanel({
-    instanceValue: instance(),
-    governanceValue: effectiveGovernance
-  })
-  await selectApprovalMode(host, 'always_trust')
-  assert.match(textContent(host), /有未保存更改/)
-  buttonWith(host, '刷新范围').props.onClick()
-  await settle()
-  assert.equal(calls.refresh, 1)
-  assert.match(textContent(host), /可见范围已按当前组织成员刷新/)
-  assert.match(textContent(host), /有未保存更改/)
-  await submitSave(host)
-  assert.deepEqual(calls.updates, [
-    { instanceId: 'bot-1', payload: { revision: 3, approval_mode: 'always_trust' } }
-  ])
+  assert.match(text, /提交示例/)
+  assert.match(text, /example\.submit\.confirmation\.v1/)
+  assert.match(text, /已退出能力/)
+  assert.match(text, /能力当前不可用/)
+  assert.match(text, /capability_unavailable/)
+  assert.doesNotMatch(text, /目标要求/)
   unmount()
 })
 
@@ -618,7 +734,9 @@ test('范围候选项读取失败时不显示小组为空，重试成功后恢�
 test('保存后审批方式改动且有进行中运行时提示当前运行仍按启动时的审批模式', async () => {
   const { host, calls, unmount } = await mountPanel({
     instanceValue: instance({ counts: { in_progress: 2 } }),
-    governanceValue: effectiveGovernance
+    governanceValue: effectiveGovernance,
+    section: 'capabilities',
+    projectionValue: capabilityProjection
   })
   await selectApprovalMode(host, 'always_trust')
   await submitSave(host)

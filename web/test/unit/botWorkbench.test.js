@@ -1,0 +1,190 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import test, { after, before } from 'node:test'
+import { fileURLToPath } from 'node:url'
+
+import { createSSRApp, h } from 'vue'
+import { renderToString } from 'vue/server-renderer'
+import { createServer } from 'vite'
+
+const readSource = (path) => readFileSync(new URL(`../../src/${path}`, import.meta.url), 'utf8')
+
+let server
+let WorkbenchNav
+
+before(async () => {
+  server = await createServer({
+    root: fileURLToPath(new URL('../..', import.meta.url)),
+    server: { middlewareMode: true, hmr: false },
+    appType: 'custom'
+  })
+  ;({ default: WorkbenchNav } = await server.ssrLoadModule(
+    '/src/components/bots/BotWorkbenchNav.vue'
+  ))
+})
+
+after(async () => {
+  await server?.close()
+})
+
+test('共享导航只渲染服务端标记为可用的入口并保留文字', async () => {
+  const entries = [
+    { id: 'conversation', label: '对话', available: true, href: '/bots/bot-1' },
+    {
+      id: 'tasks',
+      label: '任务',
+      available: true,
+      href: { path: '/bots/bot-1', query: { panel: 'items' } }
+    },
+    {
+      id: 'automations',
+      label: '自动化',
+      available: false,
+      reason_code: 'automation_not_declared',
+      href: { path: '/bots/bot-1', query: { panel: 'automations' } }
+    },
+    { id: 'memory', label: '记忆与资料', available: true, href: '/bots/bot-1?panel=memory' },
+    { id: 'settings', label: '设置', available: true, href: '/bots/bot-1/settings/profile' }
+  ]
+  const app = createSSRApp({
+    render: () => h(WorkbenchNav, { entries, active: 'tasks' })
+  })
+  app.component('RouterLink', {
+    props: ['to'],
+    setup(props, { slots }) {
+      return () =>
+        h(
+          'a',
+          {
+            href: typeof props.to === 'string' ? props.to : props.to.path
+          },
+          slots.default?.()
+        )
+    }
+  })
+  const html = await renderToString(app)
+  assert.match(html, /对话/)
+  assert.match(html, /任务/)
+  assert.match(html, /记忆与资料/)
+  assert.match(html, /设置/)
+  assert.doesNotMatch(html, /自动化/)
+  assert.doesNotMatch(html, /更多/)
+  assert.match(html, /aria-current="page"[^>]*>任务/)
+})
+
+test('公共 Bot 组件不再复制角色前缀、工具档位映射或派发角色判断', () => {
+  const commonFiles = [
+    'views/BotsView.vue',
+    'components/BotSidebarSection.vue',
+    'components/bots/BotListPanel.vue',
+    'components/bots/BotCreateDialog.vue',
+    'components/bots/BotAutomationsPanel.vue',
+    'components/bots/BotChatPanel.vue',
+    'components/bots/BotMemoryPanel.vue',
+    'components/bots/BotSettingsPanel.vue',
+    'components/bots/BotWorkbenchNav.vue',
+    'components/bots/BotRunsPanel.vue',
+    'components/bots/BotWorkAgreement.vue',
+    'utils/botRuns.js',
+    'utils/botPresentation.js',
+    'utils/botNavigation.js'
+  ]
+  for (const path of commonFiles) {
+    const source = readSource(path)
+    for (const pattern of [
+      /research\.weekly_report/,
+      /research\.topic_patrol/,
+      /research\.experiment_watch/,
+      /research_alert\./,
+      /administrative\.gfz_patrol/,
+      /PLANE_ROLE_PREFIXES/,
+      /botUsesPlane/,
+      /isWeeklyReportBot/,
+      /ROLE_LABELS/,
+      /TOOL_TIER_LABELS/
+    ]) {
+      assert.doesNotMatch(source, pattern, `${path} 仍包含 ${pattern}`)
+    }
+    if (!path.endsWith('BotAutomationsPanel.vue')) {
+      assert.doesNotMatch(source, /reagent\./, `${path} 仍包含试剂角色/能力判断`)
+    }
+  }
+  const automations = readSource('components/bots/BotAutomationsPanel.vue')
+  assert.match(automations, /reagent\.alert_created/)
+  assert.doesNotMatch(automations, /botAutomationNeedsPlane\(props\.instance\)/)
+
+  const createDialog = readSource('components/bots/BotCreateDialog.vue')
+  assert.match(createDialog, /toolTierOptions/)
+  assert.match(createDialog, /templateResult\.value\?\.tool_tiers/)
+  assert.match(createDialog, /if \(!toolTierOptions\.value\.length\)/)
+  assert.match(createDialog, /工具档位目录尚未加载/)
+  assert.doesNotMatch(createDialog, /const toolTiers = \[|'科研只读'|'工作区提案'|'科研提案'/)
+})
+
+test('工作台由投影驱动，不从实例状态或角色推导入口和设置模块', () => {
+  const detail = readSource('views/BotsView.vue')
+  assert.match(detail, /botPanelFromQuery/)
+  assert.match(detail, /route\.query\.panel === 'runs'/)
+  assert.match(detail, /runsOpen/)
+  assert.match(detail, /runsReturnPanel/)
+  assert.match(detail, /if \(runsReturnPanel\.value === 'tasks'\) query\.panel = 'items'/)
+  assert.match(detail, /<BotRunsPanel/)
+  assert.match(detail, /<BotWorkbenchNav/)
+  assert.doesNotMatch(detail, /automation_state/)
+  assert.doesNotMatch(detail, /inspector-tabs/)
+
+  const settings = readSource('views/BotSettingsView.vue')
+  assert.match(settings, /projection\.value\?\.settings\?\.modules/)
+  assert.match(settings, /unavailableModules/)
+  assert.match(settings, /<BotWorkbenchNav/)
+
+  const automations = readSource('components/bots/BotAutomationsPanel.vue')
+  assert.match(automations, /props\.projection\?\.automation\?\.create/)
+  assert.doesNotMatch(automations, /instance\.automation_state/)
+})
+
+test('周报派发表单只按投影挂载，公共对话组件不识别领域角色', () => {
+  const chat = readSource('components/bots/BotChatPanel.vue')
+  assert.match(chat, /dispatchForm\.component/)
+  assert.match(chat, /props\.dispatchForm\?\.build/)
+  assert.doesNotMatch(chat, /WeeklyReportDispatchFields|isWeeklyReportBot|research\.weekly_report/)
+
+  const adapter = readSource('components/bots/weeklyReportDispatchAdapter.js')
+  assert.match(adapter, /projection\?\.chat\?\.dispatch_form\?\.kind/)
+  assert.doesNotMatch(adapter, /roles|research\.weekly_report/)
+})
+
+test('记忆整理设置只存在于记忆与资料入口', () => {
+  const settings = readSource('components/bots/BotSettingsPanel.vue')
+  assert.doesNotMatch(settings, /memory_upkeep_enabled|memoryUpkeepEnabled|夜间记忆整理/)
+
+  const memory = readSource('components/bots/BotMemoryPanel.vue')
+  assert.equal((memory.match(/@change="setUpkeep\(\$event\)"/g) || []).length, 1)
+  assert.match(memory, /instance\.memory_upkeep_enabled/)
+  assert.match(memory, /memory_upkeep_enabled:\s*requested/)
+  assert.match(memory, /<h3>整理设置<\/h3>/)
+  assert.match(memory, /if \(!props\.canManage \|\| !upkeep\.value\.can_change/)
+})
+
+test('设置面板按目录渲染字段并分别展示普通确认与强制确认', () => {
+  const settings = readSource('components/bots/BotSettingsPanel.vue')
+  for (const field of [
+    'capability.title',
+    'capability.description',
+    'capability.action_key',
+    'capability.target_kinds',
+    'capability.delivery_kinds',
+    'capability.required_confirmation_rules',
+    'capability.risk',
+    'capability.reversible',
+    'capability.unattended_policy',
+    'capability.lifecycle'
+  ]) {
+    assert.match(settings, new RegExp(field.replaceAll('.', '\\.')))
+  }
+  assert.match(settings, /v-if="capability\.target_kinds\?\.length"/)
+  assert.match(settings, /capability\.available \? '可用' : '不可用'/)
+  assert.match(settings, /普通工具确认/)
+  assert.match(settings, /必须确认的操作/)
+  assert.match(settings, /default_target_not_persisted/)
+})

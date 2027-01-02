@@ -6,10 +6,12 @@ import 'ant-design-vue/dist/reset.css'
 import '@/assets/css/main.css'
 import BotsView from '@/views/BotsView.vue'
 import { botApi } from '@/apis/bot_api'
+import { workbenchProjection } from './botWorkbenchProjection.js'
 
 const params = new URLSearchParams(window.location.search)
 const scenario = params.get('scenario') || 'normal'
 const emptyTab = params.get('empty') || ''
+const initialTab = params.get('tab') === 'active' ? 'active' : 'needs'
 const theme = params.get('theme') === 'dark' ? 'dark' : 'light'
 document.documentElement.dataset.theme = theme
 if (theme === 'dark') document.documentElement.classList.add('dark')
@@ -156,12 +158,18 @@ const pageOf = (all, cursor) => {
 
 botApi.listInstances = async () => ({
   instances: clone(state.bots),
+  projections: state.bots.map((bot) => workbenchProjection(bot)),
   plane_account_linked: true
 })
 botApi.getInstance = async (instanceId) => {
   const found = state.bots.find((bot) => bot.instance_id === instanceId)
   if (!found) throw { message: 'Bot 不存在' }
   return clone(found)
+}
+botApi.getWorkbenchProjection = async (instanceId) => {
+  const found = state.bots.find((bot) => bot.instance_id === instanceId)
+  if (!found) throw { message: 'Bot 不存在' }
+  return { projections: [workbenchProjection(found)] }
 }
 botApi.listOverviewItems = async ({ status, cursor } = {}) => {
   state.overviewCalls += 1
@@ -210,7 +218,7 @@ const router = createRouter({
   ]
 })
 state.router = router
-await router.push('/bots?tab=needs')
+await router.push(`/bots?tab=${initialTab}`)
 await router.isReady()
 
 window.__botFixture = state

@@ -4,8 +4,11 @@ import test from 'node:test'
 
 import {
   botManageQuery,
+  botPanelFromQuery,
   botSettingsHref,
+  botWorkbenchLinks,
   loadBotSettingsInstance,
+  loadBotSettingsProjection,
   shouldRetryBotSettingsReadOnly,
   workspaceBotCreateHref
 } from '../../src/utils/botNavigation.js'
@@ -63,14 +66,44 @@ test('Bot 总览和管理页共用新建流程，并保留单一恢复入口', (
   assert.match(createDialog, /查看常驻 Bot 市场/)
 })
 
-test('Bot 详情把跨区域跳转交给全局导航，并只保留一组对象操作', () => {
+test('Bot 详情使用共享主入口，并显式保留刷新与设置操作', () => {
   assert.doesNotMatch(detail, /返回智能体|回主对话|Bot 总览|overview-back/)
-  assert.equal((detail.match(/aria-controls="bot-inspector"/g) || []).length, 1)
-  assert.match(detail, /key="refresh"/)
-  assert.match(detail, /key="settings"/)
-  assert.match(detail, /:to="settingsHref"/)
-  assert.doesNotMatch(detail, /\/settings\/profile`/)
-  assert.doesNotMatch(detail, /inspector-foot|settings-link/)
+  assert.match(detail, /<BotWorkbenchNav/)
+  assert.match(detail, /刷新 Bot/)
+  assert.match(detail, /Bot 设置/)
+  assert.match(detail, /运行技术详情/)
+  assert.doesNotMatch(detail, /id="bot-inspector"|inspector-tabs|automation_state !== 'none'/)
+})
+
+test('旧 panel 深链归一到五个主入口，运行保留为技术详情', () => {
+  assert.equal(botPanelFromQuery('items'), 'tasks')
+  assert.equal(botPanelFromQuery('automations'), 'automations')
+  assert.equal(botPanelFromQuery('memory'), 'memory')
+  assert.equal(botPanelFromQuery('runs'), 'conversation')
+  assert.equal(botPanelFromQuery('unknown'), 'conversation')
+})
+
+test('共享入口链接保留总览页签与工作区管理上下文', () => {
+  const links = botWorkbenchLinks(
+    { instance_id: 'bot-1', visibility: 'workspace' },
+    {
+      navigation: [
+        { id: 'conversation', label: '对话', available: true },
+        { id: 'tasks', label: '任务', available: true },
+        { id: 'automations', label: '自动化', available: false },
+        { id: 'memory', label: '记忆与资料', available: true },
+        { id: 'settings', label: '设置', available: true }
+      ],
+      settings: { default_module: 'availability' }
+    },
+    { tab: 'active' }
+  )
+  assert.equal(links.find((entry) => entry.id === 'tasks').href.query.panel, 'items')
+  assert.equal(links.find((entry) => entry.id === 'tasks').href.query.tab, 'active')
+  assert.deepEqual(links.find((entry) => entry.id === 'settings').href, {
+    path: '/bots/bot-1/settings/availability',
+    query: { manage: '1', tab: 'active' }
+  })
 })
 
 test('工作区入口携带显式管理上下文，非工作区实例不携带', () => {
@@ -158,6 +191,29 @@ test('设置读取的非 403 失败与无管理上下文失败都不回退', asy
   )
   assert.equal(reads, 1)
   assert.equal(removals, 0)
+})
+
+test('设置投影读取只在显式管理 403 后回退只读', async () => {
+  const calls = []
+  let removals = 0
+  const result = await loadBotSettingsProjection({
+    instanceId: 'bot-1',
+    manageContext: true,
+    getProjection: async (instanceId, params) => {
+      calls.push([instanceId, params])
+      if (calls.length === 1) throw { response: { status: 403 } }
+      return { projections: [{ instance_id: 'bot-1', can_manage: false }] }
+    },
+    removeManageContext: async () => {
+      removals += 1
+    }
+  })
+  assert.equal(result.can_manage, false)
+  assert.deepEqual(calls, [
+    ['bot-1', { manage: true }],
+    ['bot-1', { manage: false }]
+  ])
+  assert.equal(removals, 1)
 })
 
 test('设置页使用共享读取流程，缓存实例不能遮蔽加载失败', () => {

@@ -80,63 +80,9 @@
           </label>
         </section>
 
-        <section class="settings-section">
-          <div class="section-head">
-            <h3>能力</h3>
-            <p>能力决定 Bot 在 Plane 中能读取或处理什么。</p>
-          </div>
-          <div class="field">
-            <span>工具档位</span>
-            <div class="chips">
-              <button
-                v-for="tier in toolTiers"
-                :key="tier"
-                type="button"
-                class="chip"
-                :class="{ 'is-on': form.requiresTools.includes(tier) }"
-                :aria-pressed="form.requiresTools.includes(tier)"
-                :disabled="!canManage || !definition.editable"
-                @click="toggleTier(tier)"
-              >
-                {{ tier }}
-              </button>
-            </div>
-            <small v-if="!definition.editable" class="muted">
-              当前能力由模板声明，实例不能单独增减。
-            </small>
-          </div>
-          <label class="field">
-            <span>结果类型</span>
-            <select v-model="form.resultKind" :disabled="!canManage || !definition.editable">
-              <option value="report">报告</option>
-              <option value="findings">发现</option>
-              <option value="json">JSON</option>
-            </select>
-          </label>
-        </section>
       </template>
 
-      <template v-else-if="section === 'access'">
-        <section class="settings-section">
-          <div class="section-head">
-            <h3>审批方式</h3>
-            <p>关键审批会在写入或删除等操作前确认；完全允许仍受账号和工具权限约束。</p>
-          </div>
-          <label class="field">
-            <span>普通工具确认</span>
-            <select
-              v-model="form.approvalMode"
-              :disabled="!canManage"
-            >
-              <option value="default">关键审批</option>
-              <option value="always_trust">完全允许</option>
-            </select>
-            <small>
-              完全允许只适用于普通可选工具；强制规则、账号与资源权限始终独立生效。
-            </small>
-          </label>
-        </section>
-
+      <template v-else-if="section === 'availability'">
         <section class="settings-section">
           <div class="section-head">
             <h3>谁能问</h3>
@@ -157,7 +103,7 @@
               </button>
             </div>
             <small v-if="workspaceLocked" class="muted">
-              工作区实例由本页「工作区」中的实时管理员操作管理，不能改回个人或团队实例。
+              工作区实例由本页「可见与可用」中的实时管理员操作管理，不能改回个人或团队实例。
             </small>
             <small v-else-if="instance.visibility !== 'workspace'" class="muted">
               工作区可见性由 Plane 工作区设置管理；这里只切换个人与团队。
@@ -292,60 +238,168 @@
         </section>
       </template>
 
-      <template v-else-if="section === 'automation'">
+      <template v-else-if="section === 'capabilities'">
         <section class="settings-section">
           <div class="section-head">
-            <h3>记忆</h3>
-            <p>记忆帮助 Bot 接续长期工作事实，不保存凭据和隐藏运行内容。</p>
+            <h3>普通工具确认</h3>
+            <p>普通工具确认与必须确认的操作分别生效；前者不授予业务权限，也不批准无人值守写入。</p>
           </div>
-          <label class="switch-row" :class="{ disabled: !canManage }">
-            <span>
-              <strong>实例记忆</strong>
-              <small>让这个实例在新运行中使用已确认的工作记忆。</small>
-            </span>
-            <input
-              v-model="form.memoryEnabled"
-              type="checkbox"
-              :disabled="!canManage"
-              @change="onMemoryToggle"
-            />
-            <i aria-hidden="true"></i>
+          <label class="field">
+            <span>普通工具确认</span>
+            <select v-model="form.approvalMode" :disabled="!canManage">
+              <option value="default">关键审批</option>
+              <option value="always_trust">完全允许</option>
+            </select>
+            <small>{{ confirmationOrdinary.reason }}</small>
+          </label>
+          <div class="readonly-box">
+            <p><strong>必须确认的操作</strong></p>
+            <p v-if="!confirmationRequired.available" class="muted small">
+              {{ confirmationRequired.reason }}
+            </p>
+            <ul v-else-if="confirmationRequired.items?.length" class="rule-list">
+              <li v-for="item in confirmationRequired.items" :key="`${item.capability_id}@${item.version}`">
+                <strong>{{ item.title }}</strong>
+                <code>{{ item.capability_id }}@{{ item.version }}</code>
+                <small>{{ item.rules.join('、') }}</small>
+              </li>
+            </ul>
+            <p v-else class="muted small">当前目录没有额外强制确认规则。</p>
+          </div>
+        </section>
+
+        <section class="settings-section">
+          <div class="section-head">
+            <h3>能力声明</h3>
+            <p>角色与工具档位的展示名由服务端词表提供；未知标识保持原样。</p>
+          </div>
+          <div v-if="roleLabels.length" class="field">
+            <span>声明角色</span>
+            <div class="chips">
+              <span v-for="role in roleLabels" :key="role.key" class="chip chip--static">
+                {{ role.label }}
+              </span>
+            </div>
+          </div>
+          <div class="field">
+            <span>工具档位</span>
+            <div class="chips">
+              <button
+                v-for="tool in availableTools"
+                :key="tool.key"
+                type="button"
+                class="chip"
+                :class="{ 'is-on': form.requiresTools.includes(tool.key) }"
+                :aria-pressed="form.requiresTools.includes(tool.key)"
+                :disabled="!canManage || !definition.editable"
+                @click="toggleTier(tool.key)"
+              >
+                {{ tool.label }}
+              </button>
+            </div>
+            <small v-if="!definition.editable" class="muted">
+              当前能力由模板声明，实例不能单独增减。
+            </small>
+          </div>
+          <label class="field">
+            <span>结果类型</span>
+            <select v-model="form.resultKind" :disabled="!canManage || !definition.editable">
+              <option value="report">报告</option>
+              <option value="findings">发现</option>
+              <option value="json">JSON</option>
+            </select>
           </label>
         </section>
 
         <section class="settings-section">
+          <div class="section-head">
+            <h3>Plane 能力目录</h3>
+            <p>当前 Plane 目录决定能力说明、目标与交付要求、强制规则和风险。</p>
+          </div>
+          <p v-if="!capabilityCatalog.available" class="inline-guide">
+            {{ capabilityCatalog.reason }}
+            <code v-if="capabilityCatalog.reason_code">{{ capabilityCatalog.reason_code }}</code>
+          </p>
+          <div v-else class="capability-list">
+            <article
+              v-for="capability in capabilityCatalog.items"
+              :key="`${capability.capability_id}@${capability.version}`"
+              class="capability-card"
+            >
+              <header class="capability-head">
+                <div>
+                  <h4>{{ capability.title }}</h4>
+                  <p>{{ capability.description }}</p>
+                </div>
+                <span class="chip" :class="{ 'chip--warn': !capability.available }">
+                  {{ capability.available ? '可用' : '不可用' }}
+                </span>
+              </header>
+              <p v-if="!capability.available" class="inline-warning" role="status">
+                {{ capability.reason }}
+                <code v-if="capability.reason_code">{{ capability.reason_code }}</code>
+              </p>
+              <dl class="capability-facts">
+                <template v-if="capability.target_kinds?.length">
+                  <dt>目标要求</dt>
+                  <dd>{{ capability.target_kinds.join('、') }}</dd>
+                </template>
+                <template v-if="capability.delivery_kinds?.length">
+                  <dt>交付方式</dt>
+                  <dd>{{ capability.delivery_kinds.join('、') }}</dd>
+                </template>
+                <template v-if="capability.required_confirmation_rules?.length">
+                  <dt>强制确认</dt>
+                  <dd>{{ capability.required_confirmation_rules.join('、') }}</dd>
+                </template>
+                <dt>风险</dt>
+                <dd>{{ riskLabel(capability.risk) }}</dd>
+                <dt>可撤销</dt>
+                <dd>{{ capability.reversible ? '可撤销' : '不可撤销' }}</dd>
+                <dt>无人值守</dt>
+                <dd>{{ unattendedLabel(capability.unattended_policy) }}</dd>
+                <dt>生命周期</dt>
+                <dd>{{ capability.lifecycle }}</dd>
+              </dl>
+              <details class="capability-technical">
+                <summary>技术标识</summary>
+                <p>
+                  {{ capability.capability_id }}@{{ capability.version }} ·
+                  {{ capability.action_key }}
+                </p>
+              </details>
+            </article>
+          </div>
+          <div class="readonly-box">
+            <p><strong>默认目标与交付偏好</strong></p>
+            <p class="muted small">
+              {{ defaultTarget.reason }}
+              <code v-if="defaultTarget.reason_code">{{ defaultTarget.reason_code }}</code>
+            </p>
+          </div>
+        </section>
+      </template>
+
+      <template v-else-if="section === 'automation'">
+        <section v-if="!automationPart.available" class="settings-section">
+          <div class="section-head">
+            <h3>自动化</h3>
+            <p>{{ automationPart.reason }}</p>
+          </div>
+          <p class="inline-guide">
+            <code v-if="automationPart.reason_code">{{ automationPart.reason_code }}</code>
+          </p>
+        </section>
+
+        <section v-else class="settings-section">
           <div class="section-head">
             <h3>无人值守</h3>
             <p>无人值守需要平台管理员批准，并在授权范围内运行。</p>
           </div>
-          <label
-            class="switch-row"
-            :class="{
-              disabled: !canManage || !automationApproved || !form.memoryEnabled
-            }"
-          >
-            <span>
-              <strong>夜间记忆整理</strong>
-              <small>整理待审修订，确认前不会覆盖现有记忆。</small>
-            </span>
-            <input
-              v-model="form.memoryUpkeepEnabled"
-              type="checkbox"
-              :disabled="!canManage || !automationApproved || !form.memoryEnabled"
-            />
-            <i aria-hidden="true"></i>
-          </label>
-          <p v-if="!automationApproved" class="inline-guide">
-            {{ automationGuide }}
-          </p>
-          <p class="inline-guide">
-            增量发现（原「四处看看」）改为事件自动化：在自动化中声明订阅，没有新增不运行。
-          </p>
+          <p class="inline-guide">{{ automationSummary }}</p>
           <BotUnattendedApprovalStatus v-if="canManage" :instance-id="instance.instance_id" />
         </section>
-      </template>
 
-      <template v-else-if="section === 'limits'">
         <section class="settings-section">
           <div class="section-head">
             <h3>运行上限</h3>
@@ -595,19 +649,12 @@ import { botIsArchived, botPurposePending } from '@/utils/botPresentation'
 
 const props = defineProps({
   instance: { type: Object, required: true },
+  projection: { type: Object, default: null },
   canManage: { type: Boolean, default: false },
   section: { type: String, default: 'profile' }
 })
 const emit = defineEmits(['updated'])
 
-const toolTiers = [
-  'research.read',
-  'research.experiment_read',
-  'administrative.read',
-  'workspace.read',
-  'workspace.propose',
-  'research.propose'
-]
 const visibilityOptions = [
   { value: 'personal', label: '个人' },
   { value: 'team', label: '团队' },
@@ -615,9 +662,9 @@ const visibilityOptions = [
 ]
 const sectionLabels = {
   profile: '基本资料',
-  access: '使用权限',
-  automation: '自动化与记忆',
-  limits: '运行限额',
+  availability: '可见与可用',
+  capabilities: '能力与默认目标',
+  automation: '自动化与限额',
   notifications: '通知与升级',
   advanced: '高级运行'
 }
@@ -633,8 +680,7 @@ const definition = ref({
   origin: 'preset',
   bot: {},
   editable_bot: null,
-  context: {},
-  automation_state: 'none'
+  context: {}
 })
 const loading = ref(false)
 const loadError = ref('')
@@ -660,8 +706,6 @@ const form = reactive({
   approvalMode: null,
   visibility: 'personal',
   scope: { orgUnitIds: [], allWorkspace: false, reason: '' },
-  memoryEnabled: false,
-  memoryUpkeepEnabled: false,
   concurrencyLimit: 2,
   dailyUnattendedLimit: 20,
   notification: {
@@ -680,9 +724,9 @@ const form = reactive({
 })
 const snapshots = reactive({
   profile: '',
-  access: '',
+  availability: '',
+  capabilities: '',
   automation: '',
-  limits: '',
   notifications: '',
   advanced: ''
 })
@@ -692,15 +736,54 @@ const hydratedScope = ref({ orgUnitIds: [], allWorkspace: false })
 
 const name = computed(() => props.instance.display?.name || props.instance.bot_slug || 'Bot')
 const workspaceLocked = computed(() => props.instance.visibility === 'workspace')
-const automationApproved = computed(
-  () => (definition.value.automation_state || props.instance.automation_state) === 'approved'
+const capabilitySettings = computed(() => props.projection?.settings?.capabilities || {})
+const roleLabels = computed(() => capabilitySettings.value.declaration?.roles || [])
+const availableTools = computed(() => capabilitySettings.value.declaration?.available_tools || [])
+const confirmationOrdinary = computed(
+  () =>
+    capabilitySettings.value.confirmation?.ordinary || {
+      mode: 'default',
+      label: '关键审批',
+      reason: ''
+    }
 )
-const automationGuide = computed(() => {
-  const state = definition.value.automation_state || props.instance.automation_state
-  if (state === 'none') return '该 Bot 仅支持人工派发，不提供自动化。'
-  if (state === 'blocked') return '这个 Bot 的自动化在当前配置下不可用。'
-  return '这个 Bot 的自动化尚未获得批准，可先保存记忆设置，两个周期任务会保持关闭。'
-})
+const confirmationRequired = computed(
+  () =>
+    capabilitySettings.value.confirmation?.required || {
+      available: false,
+      reason: '能力目录尚未加载。',
+      reason_code: '',
+      items: []
+    }
+)
+const capabilityCatalog = computed(
+  () =>
+    capabilitySettings.value.catalog || {
+      available: false,
+      reason: '能力目录尚未加载。',
+      reason_code: '',
+      items: []
+    }
+)
+const defaultTarget = computed(
+  () =>
+    capabilitySettings.value.default_target || {
+      available: false,
+      reason: '当前没有可持久化的默认目标与交付偏好。',
+      reason_code: 'default_target_not_persisted'
+    }
+)
+const automationPart = computed(
+  () =>
+    props.projection?.settings?.automation || {
+      available: false,
+      reason: '自动化适用性尚未加载。',
+      reason_code: ''
+    }
+)
+const automationSummary = computed(
+  () => props.projection?.automation?.summary?.description || ''
+)
 const approvalChanged = computed(() => form.approvalMode !== hydratedApprovalMode.value)
 const canEditContext = (key) =>
   Boolean(
@@ -733,6 +816,20 @@ const showEmptyScopeHint = computed(
     !scopeOptions.units.length &&
     !scopeOptions.requestableUnits.length
 )
+
+const riskLabel = (value) =>
+  ({
+    low: '低',
+    medium: '中',
+    high: '高'
+  })[value] || value
+
+const unattendedLabel = (value) =>
+  ({
+    allowed: '允许无人值守',
+    approval_required: '需要平台批准',
+    forbidden: '禁止无人值守'
+  })[value] || value
 
 /** 把范围候选项响应落到响应式状态；读不到时一律按空与非行政人员处理。 */
 const applyScopeOptions = (response) => {
@@ -828,10 +925,10 @@ const scopeWillBeSaved = computed(() =>
   })
 )
 
-/** 只替换访问快照里的范围基线，保留审批方式与可见性的原基线。 */
-const replaceAccessScopeBaseline = (scope) => {
-  const baseline = snapshots.access ? JSON.parse(snapshots.access) : {}
-  snapshots.access = JSON.stringify({ ...baseline, scope: normalizedScope(scope) })
+/** 只替换可用性快照里的范围基线，保留可见性的原基线。 */
+const replaceAvailabilityScopeBaseline = (scope) => {
+  const baseline = snapshots.availability ? JSON.parse(snapshots.availability) : {}
+  snapshots.availability = JSON.stringify({ ...baseline, scope: normalizedScope(scope) })
 }
 
 /** 按当前 Plane 组织成员显式刷新范围快照。 */
@@ -846,7 +943,7 @@ const refreshScope = async () => {
     const scopeDirty = scopeWillBeSaved.value
     hydratedScope.value = scope
     if (!scopeDirty) form.scope = { ...scope, reason: form.scope.reason }
-    replaceAccessScopeBaseline(scope)
+    replaceAvailabilityScopeBaseline(scope)
     notice.value = { kind: 'success', text: '可见范围已按当前组织成员刷新。' }
   } catch (failure) {
     notice.value = {
@@ -875,25 +972,23 @@ const currentSnapshotFor = (section) => {
     return JSON.stringify({
       name: form.name,
       avatar: form.avatar,
-      purpose: form.purpose,
-      requiresTools: form.requiresTools,
-      resultKind: form.resultKind
+      purpose: form.purpose
     })
   }
-  if (section === 'access') {
+  if (section === 'availability') {
     return JSON.stringify({
-      approvalMode: form.approvalMode,
       visibility: form.visibility,
       scope: normalizedScope(form.scope)
     })
   }
-  if (section === 'automation') {
+  if (section === 'capabilities') {
     return JSON.stringify({
-      memoryEnabled: form.memoryEnabled,
-      memoryUpkeepEnabled: form.memoryUpkeepEnabled
+      approvalMode: form.approvalMode,
+      requiresTools: form.requiresTools,
+      resultKind: form.resultKind
     })
   }
-  if (section === 'limits') {
+  if (section === 'automation') {
     return JSON.stringify({
       concurrencyLimit: form.concurrencyLimit,
       dailyUnattendedLimit: form.dailyUnattendedLimit
@@ -913,39 +1008,35 @@ const moduleState = computed(() => {
       ? {
           tone: 'neutral',
           label: '自建 Bot',
-          text: '名称、头像、职责与能力可随实例保存。'
+          text: '名称、头像与职责可随实例保存。'
         }
       : {
           tone: 'neutral',
           label: '预置模板',
-          text: '职责与能力由模板维护；名称和头像可按实例覆盖。'
+          text: '职责由模板维护；名称和头像可按实例覆盖。'
         }
   }
-  if (props.section === 'access') {
+  if (props.section === 'availability') {
     const label = workspaceLocked.value ? '工作区实例' : '可见范围'
     const text = workspaceLocked.value
-      ? '工作区访问由本页「工作区」中的实时管理员操作管理，不能改回个人或团队。'
+      ? '工作区访问由本页「可见与可用」中的实时管理员操作管理，不能改回个人或团队。'
       : `${visibilityLabel(form.visibility)}，只有启用者与管理员可以修改设置。`
     return { tone: 'neutral', label, text }
   }
-  if (props.section === 'automation') {
-    return automationApproved.value
-      ? {
-          tone: 'success',
-          label: '可开启无人值守',
-          text: '周期运行仍会受 Plane 授权、配额和范围约束。'
-        }
-      : {
-          tone: 'warning',
-          label: '无人值守未批准',
-          text: '可以保存记忆设置；夜间整理保持关闭。'
-        }
-  }
-  if (props.section === 'limits') {
+  if (props.section === 'capabilities') {
     return {
       tone: 'neutral',
+      label: '能力与确认',
+      text: '能力来自 Plane 目录；强制确认规则独立于普通工具确认。'
+    }
+  }
+  if (props.section === 'automation') {
+    return {
+      tone: automationPart.value.available ? 'neutral' : 'warning',
       label: `并发 ${form.concurrencyLimit} · 每日 ${form.dailyUnattendedLimit}`,
-      text: '修改后只影响后续运行，不中断已经开始的运行。'
+      text: automationPart.value.available
+        ? '自动化与运行上限只影响后续运行，不中断已经开始的运行。'
+        : automationPart.value.reason
     }
   }
   if (props.section === 'notifications') {
@@ -970,10 +1061,6 @@ const moduleState = computed(() => {
 
 const visibilityLabel = (value) =>
   visibilityOptions.find((option) => option.value === value)?.label || value
-
-const onMemoryToggle = () => {
-  if (!form.memoryEnabled) form.memoryUpkeepEnabled = false
-}
 
 const splitList = (value) =>
   String(value || '')
@@ -1000,21 +1087,19 @@ const hydrateSection = (section) => {
       ...(instance.display?.avatar || bot.avatar || { kind: 'builtin', key: 'general-bot' })
     }
     form.purpose = bot.purpose || definition.value.description || ''
-    form.requiresTools = Array.isArray(capabilities.requires_tools)
-      ? [...capabilities.requires_tools]
-      : []
-    form.resultKind = capabilities.result_kind || 'report'
-  } else if (section === 'access') {
-    form.approvalMode = instance.approval_mode || bot.approval || 'default'
+  } else if (section === 'availability') {
     form.visibility = instance.visibility || 'personal'
     const scope = scopeFormValue()
     form.scope = { ...scope, reason: '' }
     hydratedScope.value = scope
+  } else if (section === 'capabilities') {
+    form.requiresTools = Array.isArray(capabilities.requires_tools)
+      ? [...capabilities.requires_tools]
+      : []
+    form.resultKind = capabilities.result_kind || 'report'
+    form.approvalMode = instance.approval_mode || bot.approval || 'default'
     hydratedApprovalMode.value = form.approvalMode
   } else if (section === 'automation') {
-    form.memoryEnabled = Boolean(instance.memory_enabled)
-    form.memoryUpkeepEnabled = form.memoryEnabled && Boolean(instance.memory_upkeep_enabled)
-  } else if (section === 'limits') {
     form.concurrencyLimit = Number(instance.concurrency_limit ?? 2)
     form.dailyUnattendedLimit = Number(instance.daily_unattended_limit ?? 20)
   } else if (section === 'notifications') {
@@ -1043,8 +1128,12 @@ const load = async () => {
   loadError.value = ''
   scopeOptionsError.value = ''
   try {
+    const definitionRequest =
+      props.section === 'availability'
+        ? Promise.resolve(definition.value)
+        : botApi.getDefinition(props.instance.instance_id)
     const [definitionResponse, scopeResponse, governanceResponse] = await Promise.all([
-      botApi.getDefinition(props.instance.instance_id),
+      definitionRequest,
       botApi
         .listScopeOptions(props.instance.plane_workspace?.workspace_id || '')
         .catch((error) => {
@@ -1080,14 +1169,6 @@ const reset = () => {
 
 const saveProfile = async () => {
   const bot = sourceBot()
-  const baseCapabilities = bot.capabilities || {}
-  const nextCapabilities = form.requiresTools.length
-    ? {
-        ...baseCapabilities,
-        requires_tools: [...form.requiresTools],
-        result_kind: form.resultKind
-      }
-    : null
   if (definition.value.editable) {
     const response = await botApi.updateDefinition(props.instance.instance_id, {
       revision: props.instance.revision,
@@ -1096,8 +1177,7 @@ const saveProfile = async () => {
       bot: {
         ...bot,
         purpose: form.purpose,
-        avatar: form.avatar,
-        capabilities: nextCapabilities
+        avatar: form.avatar
       }
     })
     if (response?.definition) definition.value = response.definition
@@ -1109,11 +1189,11 @@ const saveProfile = async () => {
   })
 }
 
-const saveAccess = () => {
+const saveAvailability = () => {
   return botApi.updateInstance(
     props.instance.instance_id,
     buildBotSettingsInstancePayload({
-      section: 'access',
+      section: 'availability',
       instance: props.instance,
       form,
       approvalBaseline: hydratedApprovalMode.value,
@@ -1125,19 +1205,54 @@ const saveAccess = () => {
   )
 }
 
-const saveAutomation = () =>
-  botApi.updateInstance(
-    props.instance.instance_id,
-    buildBotSettingsInstancePayload({
-      section: 'automation',
-      instance: props.instance,
-      form,
-      approvalBaseline: hydratedApprovalMode.value,
-      notificationBaseline: hydratedNotification.value
-    })
-  )
+const saveCapabilities = async () => {
+  const bot = sourceBot()
+  const baseCapabilities = bot.capabilities || {}
+  const capabilitiesChanged =
+    definition.value.editable &&
+    (JSON.stringify(form.requiresTools) !==
+      JSON.stringify(baseCapabilities.requires_tools || []) ||
+      form.resultKind !== (baseCapabilities.result_kind || 'report'))
+  let latest = props.instance
+  let capabilitiesSaved = false
+  try {
+    if (capabilitiesChanged) {
+      const nextCapabilities = form.requiresTools.length
+        ? {
+            ...baseCapabilities,
+            requires_tools: [...form.requiresTools],
+            result_kind: form.resultKind
+          }
+        : null
+      const response = await botApi.updateDefinition(props.instance.instance_id, {
+        revision: latest.revision,
+        bot: {
+          ...bot,
+          capabilities: nextCapabilities
+        }
+      })
+      if (response?.definition) definition.value = response.definition
+      latest = response?.instance || latest
+      capabilitiesSaved = true
+    }
+    if (approvalChanged.value) {
+      latest = await botApi.updateInstance(props.instance.instance_id, {
+        revision: latest.revision,
+        approval_mode: form.approvalMode
+      })
+    }
+    return latest
+  } catch (failure) {
+    if (capabilitiesSaved) {
+      const error = new Error('能力声明已保存，但普通工具确认尚未保存；请刷新后重试。')
+      error.cause = failure
+      throw error
+    }
+    throw failure
+  }
+}
 
-const saveLimits = () =>
+const saveAutomation = () =>
   botApi.updateInstance(
     props.instance.instance_id,
     buildBotSettingsInstancePayload({
@@ -1175,7 +1290,7 @@ const saveAdvanced = async () => {
 const save = async () => {
   if (!props.canManage || saving.value || !hasChanges.value) return
   // 只有真的要提交范围时才校验小组与申请理由，范围无关的改动不被拦下。
-  const submittedScope = props.section === 'access' && scopeWillBeSaved.value
+  const submittedScope = props.section === 'availability' && scopeWillBeSaved.value
   if (submittedScope) {
     if (!form.scope.orgUnitIds.length && !form.scope.allWorkspace) {
       notice.value = {
@@ -1193,7 +1308,7 @@ const save = async () => {
     }
   }
   if (
-    props.section === 'profile' &&
+    props.section === 'capabilities' &&
     !form.requiresTools.length &&
     (sourceBot().surfaces || []).includes('automation')
   ) {
@@ -1208,13 +1323,13 @@ const save = async () => {
   notice.value = null
   const activeSection = props.section
   // 审批方式是否改动必须在重设基线之前判定，否则保存后恒为未改动。
-  const approvalModeChanged = activeSection === 'access' && approvalChanged.value
+  const approvalModeChanged = activeSection === 'capabilities' && approvalChanged.value
   try {
     const saveBySection = {
       profile: saveProfile,
-      access: saveAccess,
+      availability: saveAvailability,
+      capabilities: saveCapabilities,
       automation: saveAutomation,
-      limits: saveLimits,
       notifications: saveNotifications,
       advanced: saveAdvanced
     }
@@ -1224,7 +1339,7 @@ const save = async () => {
       Object.assign(form.notification, sanitizeBotNotification(form.notification))
     }
     let scopeFactsKnown = true
-    if (activeSection === 'access') {
+    if (activeSection === 'availability') {
       if (form.visibility !== 'team') {
         form.scope = { orgUnitIds: [], allWorkspace: false, reason: '' }
         hydratedScope.value = { orgUnitIds: [], allWorkspace: false }
@@ -1249,12 +1364,12 @@ const save = async () => {
     if (activeSection === 'notifications') {
       hydratedNotification.value = cloneBotNotification(form.notification)
     }
-    if (activeSection === 'access') {
+    if (activeSection === 'capabilities') {
       hydratedApprovalMode.value = form.approvalMode
     }
-    const pendingScope = activeSection === 'access' && Boolean(pendingApproval.value)
+    const pendingScope = activeSection === 'availability' && Boolean(pendingApproval.value)
     const scopeNeedsResubmit =
-      activeSection === 'access' &&
+      activeSection === 'availability' &&
       Boolean(governance.value?.scope?.pending) &&
       !pendingApproval.value
     notice.value = {
@@ -1267,7 +1382,7 @@ const save = async () => {
           : '设置已保存；可见范围仍在审批中，批准前只有启用者可见。'
         : scopeNeedsResubmit
           ? '设置已保存；可见范围尚未生效，请重新提交范围申请。'
-        : activeSection === 'access' &&
+        : activeSection === 'capabilities' &&
             approvalModeChanged &&
             Number(props.instance.counts?.in_progress || 0) > 0
           ? '设置已保存。当前运行仍按启动时的审批模式，新事项生效。'
@@ -1633,6 +1748,112 @@ onMounted(load)
   line-height: 1.55;
 }
 
+.inline-warning {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: var(--color-warning-50);
+  color: var(--color-warning-700);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.chip--static {
+  cursor: default;
+}
+
+.rule-list {
+  display: grid;
+  gap: 8px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.rule-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.rule-list code,
+.capability-technical code,
+.inline-guide code,
+.inline-warning code {
+  font-size: 10px;
+}
+
+.capability-list {
+  display: grid;
+  gap: 10px;
+}
+
+.capability-card {
+  display: grid;
+  gap: 9px;
+  padding: 12px;
+  border: 1px solid var(--gray-200);
+  border-radius: 9px;
+  background: var(--gray-0);
+}
+
+.capability-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.capability-head h4 {
+  margin: 0;
+  color: var(--color-text);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.capability-head p {
+  margin: 4px 0 0;
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.capability-facts {
+  display: grid;
+  grid-template-columns: 76px minmax(0, 1fr);
+  gap: 4px 10px;
+  margin: 0;
+  font-size: 11px;
+}
+
+.capability-facts dt {
+  color: var(--color-text-tertiary);
+}
+
+.capability-facts dd {
+  min-width: 0;
+  margin: 0;
+  color: var(--color-text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.capability-technical {
+  border-top: 1px solid var(--gray-150);
+  padding-top: 8px;
+  color: var(--color-text-tertiary);
+  font-size: 10px;
+}
+
+.capability-technical summary {
+  cursor: pointer;
+}
+
+.capability-technical p {
+  margin: 6px 0 0;
+  overflow-wrap: anywhere;
+}
+
 .module-actions {
   position: sticky;
   z-index: 2;
@@ -1688,6 +1909,15 @@ onMounted(load)
 .primary-btn:disabled {
   cursor: not-allowed;
   opacity: 0.48;
+}
+
+.btn:focus-visible,
+.primary-btn:focus-visible,
+.text-btn:focus-visible,
+.chip:focus-visible,
+.capability-technical summary:focus-visible {
+  outline: 2px solid var(--main-color);
+  outline-offset: 2px;
 }
 
 .text-btn {

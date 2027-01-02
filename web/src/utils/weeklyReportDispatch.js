@@ -9,10 +9,6 @@ export const WEEKLY_REPORT_ACTIONS = [
 const PERIOD_RE = /^\d{4}-W\d{2}$/
 const CHANGE_ACTIONS = new Set(['change_period', 'void'])
 
-/** 周报实例在 Dock 对话中才显示动作与周期参数。 */
-export const isWeeklyReportBot = (instance) =>
-  (instance?.bot?.capabilities?.roles || []).includes('research.weekly_report')
-
 /** 新建一次派发的默认周报参数；默认保持保存草稿。 */
 export const weeklyReportDispatchDefaults = () => ({
   action: 'save_draft',

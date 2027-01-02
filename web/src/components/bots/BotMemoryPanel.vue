@@ -17,6 +17,45 @@
       <button type="button" class="text-btn" @click="load">重试</button>
     </div>
     <template v-else>
+      <section class="memory-settings">
+        <div class="section-head">
+          <div>
+            <h3>整理设置</h3>
+            <p>夜间整理只读取新增且已确认的内容，产出修订后仍需你审阅。</p>
+          </div>
+        </div>
+        <label class="switch-row" :class="{ disabled: !canManage || Boolean(upkeepBusy) }">
+          <span>
+            <strong>实例记忆</strong>
+            <small>让这个实例在新运行中使用已确认的工作记忆。</small>
+          </span>
+          <input
+            :checked="Boolean(instance.memory_enabled)"
+            type="checkbox"
+            :disabled="!canManage || Boolean(upkeepBusy)"
+            @change="setMemoryEnabled($event)"
+          />
+          <i aria-hidden="true"></i>
+        </label>
+        <label
+          class="switch-row"
+          :class="{ disabled: !canManage || !upkeep.can_change || Boolean(upkeepBusy) }"
+        >
+          <span>
+            <strong>夜间记忆整理</strong>
+            <small>没有新候选时不创建运行或空修订。</small>
+          </span>
+          <input
+            :checked="Boolean(instance.memory_upkeep_enabled)"
+            type="checkbox"
+            :disabled="!canManage || !upkeep.can_change || Boolean(upkeepBusy)"
+            @change="setUpkeep($event)"
+          />
+          <i aria-hidden="true"></i>
+        </label>
+        <p v-if="!upkeep.available" class="inline-guide">{{ upkeep.reason }}</p>
+      </section>
+
       <section
         v-if="pendingReviewRevision"
         class="revision-card revision-card--pending"
@@ -233,9 +272,10 @@ import { botApi } from '@/apis/bot_api'
 
 const props = defineProps({
   instance: { type: Object, required: true },
+  projection: { type: Object, default: null },
   canManage: { type: Boolean, default: false }
 })
-const emit = defineEmits(['changed'])
+const emit = defineEmits(['changed', 'updated'])
 
 const memory = ref({
   content: '',
@@ -251,11 +291,21 @@ const forbidden = ref(false)
 const loadError = ref('')
 const notice = ref(null)
 const busy = ref('')
+const upkeepBusy = ref(false)
 const revisionDetail = ref(null)
 const pendingDetail = ref(null)
 const pendingDetailError = ref('')
 
 const dirty = computed(() => draft.value !== (memory.value.content || ''))
+const upkeep = computed(
+  () =>
+    props.projection?.memory?.upkeep || {
+      enabled: Boolean(props.instance.memory_upkeep_enabled),
+      available: false,
+      can_change: false,
+      reason: '整理设置尚未加载。'
+    }
+)
 const pendingReviewRevision = computed(() => Number(memory.value.pending_review_revision || 0))
 const pendingViewRevision = computed(
   () => Number(pendingDetail.value?.revision || pendingReviewRevision.value || 0)
@@ -418,6 +468,69 @@ const load = async () => {
     }
   } finally {
     if (requestedId === props.instance.instance_id) loading.value = false
+  }
+}
+
+const setMemoryEnabled = async (event) => {
+  const target = event.target
+  const requested = Boolean(target.checked)
+  const previous = Boolean(props.instance.memory_enabled)
+  if (!props.canManage || upkeepBusy.value) {
+    target.checked = previous
+    return
+  }
+  upkeepBusy.value = true
+  notice.value = null
+  try {
+    const updated = await botApi.updateInstance(props.instance.instance_id, {
+      memory_enabled: requested,
+      ...(requested ? {} : { memory_upkeep_enabled: false })
+    })
+    notice.value = {
+      kind: 'success',
+      text: requested ? '已启用实例记忆。' : '已关闭实例记忆，历史与记忆正文继续保留。'
+    }
+    emit('updated', updated)
+    emit('changed')
+  } catch (failure) {
+    target.checked = previous
+    notice.value = {
+      kind: 'error',
+      text: errorDetail(failure).message || '实例记忆设置保存失败'
+    }
+  } finally {
+    upkeepBusy.value = false
+  }
+}
+
+const setUpkeep = async (event) => {
+  const target = event.target
+  const requested = Boolean(target.checked)
+  const previous = Boolean(props.instance.memory_upkeep_enabled)
+  if (!props.canManage || !upkeep.value.can_change || upkeepBusy.value) {
+    target.checked = previous
+    return
+  }
+  upkeepBusy.value = true
+  notice.value = null
+  try {
+    const updated = await botApi.updateInstance(props.instance.instance_id, {
+      memory_upkeep_enabled: requested
+    })
+    notice.value = {
+      kind: 'success',
+      text: requested ? '已开启夜间记忆整理。' : '已关闭夜间记忆整理，历史与待审修订继续保留。'
+    }
+    emit('updated', updated)
+    emit('changed')
+  } catch (failure) {
+    target.checked = previous
+    notice.value = {
+      kind: 'error',
+      text: errorDetail(failure).message || '夜间整理设置保存失败'
+    }
+  } finally {
+    upkeepBusy.value = false
   }
 }
 
@@ -603,6 +716,115 @@ defineExpose({ reload: load })
 .notice--error {
   background: var(--color-error-50);
   color: var(--color-error-700);
+}
+
+.memory-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--gray-150);
+}
+
+.section-head h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.section-head p {
+  margin: 3px 0 0;
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 48px;
+  padding: 6px 0;
+}
+
+.switch-row > span {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+}
+
+.switch-row strong {
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.switch-row small {
+  margin-top: 2px;
+  color: var(--color-text-tertiary);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.switch-row input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+}
+
+.switch-row i {
+  position: relative;
+  width: 32px;
+  height: 18px;
+  flex: 0 0 auto;
+  border-radius: 999px;
+  background: var(--gray-200);
+  transition: background 0.15s ease;
+}
+
+.switch-row i::after {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--gray-0);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14);
+  content: '';
+  transition: transform 0.15s ease;
+}
+
+.switch-row input:checked + i {
+  background: var(--main-color);
+}
+
+.switch-row input:checked + i::after {
+  transform: translateX(14px);
+}
+
+.switch-row input:focus-visible + i {
+  outline: 2px solid var(--main-300);
+  outline-offset: 2px;
+}
+
+.switch-row.disabled {
+  opacity: 0.55;
+}
+
+.switch-row.disabled i {
+  cursor: not-allowed;
+}
+
+.inline-guide {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: var(--gray-50);
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  line-height: 1.55;
 }
 
 .editor,

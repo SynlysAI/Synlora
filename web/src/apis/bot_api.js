@@ -16,15 +16,40 @@ const queryString = (params = {}) => {
   return text ? `?${text}` : ''
 }
 
+const workbenchProjectionQuery = (instanceIds = []) =>
+  queryString({ instance_ids: instanceIds.length ? instanceIds.join(',') : undefined })
+
 export const botApi = {
   /** 列出当前用户可问的常驻 Bot 实例。 */
-  listInstances: (params = {}) =>
-    apiGet(
+  listInstances: async (params = {}) => {
+    const response = await apiGet(
       `/api/bots${queryString({
         limit: 100,
         archived: params.archived,
         plane_workspace_id: params.plane_workspace_id,
         cursor: params.cursor
+      })}`
+    )
+    const ids = (Array.isArray(response?.instances) ? response.instances : [])
+      .map((instance) => String(instance?.instance_id || ''))
+      .filter(Boolean)
+    const projectionResponse = ids.length
+      ? await apiGet(`/api/bots/workbench-projection${workbenchProjectionQuery(ids)}`)
+      : { projections: [] }
+    return {
+      ...response,
+      projections: Array.isArray(projectionResponse?.projections)
+        ? projectionResponse.projections
+        : []
+    }
+  },
+
+  /** 读取单个实例的工作台投影；管理上下文由调用方显式声明。 */
+  getWorkbenchProjection: (instanceId, params = {}) =>
+    apiGet(
+      `/api/bots/workbench-projection${queryString({
+        instance_id: instanceId,
+        manage: params.manage ? 'true' : ''
       })}`
     ),
 

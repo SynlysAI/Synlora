@@ -7,6 +7,7 @@ import '@/assets/css/main.css'
 import BotSettingsView from '@/views/BotSettingsView.vue'
 import BotArchiveView from '@/views/BotArchiveView.vue'
 import { botApi } from '@/apis/bot_api'
+import { workbenchProjection, workbenchToolTiers } from './botWorkbenchProjection.js'
 
 const params = new URLSearchParams(window.location.search)
 const scenario = params.get('scenario') || 'active'
@@ -113,14 +114,24 @@ const archivedInstance = {
 botApi.listInstances = async (query = {}) => {
   state.calls.push(['listInstances', query.archived || 'exclude'])
   if (query.archived === 'only') {
-    return { instances: state.archived ? [clone(archivedInstance)] : [], plane_account_linked: false }
+    const instances = state.archived ? [clone(archivedInstance)] : []
+    return {
+      instances,
+      projections: instances.map((instance) => workbenchProjection(instance)),
+      plane_account_linked: false
+    }
   }
+  const instances = state.archived ? [] : [clone(state.instance)]
   return {
-    instances: state.archived ? [] : [clone(state.instance)],
+    instances,
+    projections: instances.map((instance) => workbenchProjection(instance)),
     plane_account_linked: false
   }
 }
 botApi.getInstance = async () => clone(state.instance)
+botApi.getWorkbenchProjection = async () => ({
+  projections: [workbenchProjection(state.instance)]
+})
 botApi.getDefinition = async () => ({
   bot_slug: state.instance.bot_slug,
   name: state.instance.display?.name || state.instance.bot_slug,
@@ -133,7 +144,10 @@ botApi.getDefinition = async () => ({
   context: {}
 })
 botApi.listTeamOptions = async () => ({ departments: [], users: [] })
-botApi.listTemplates = async () => ({ templates: clone(state.templates) })
+botApi.listTemplates = async () => ({
+  templates: clone(state.templates),
+  tool_tiers: clone(workbenchToolTiers)
+})
 botApi.updateInstance = async (_instanceId, payload) => {
   state.calls.push(['updateInstance', payload.status || ''])
   state.instance = {

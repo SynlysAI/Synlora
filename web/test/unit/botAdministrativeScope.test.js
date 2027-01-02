@@ -139,6 +139,15 @@ const template = {
   }
 }
 
+const toolTiers = [
+  { key: 'research.read', label: '科研只读' },
+  { key: 'research.experiment_read', label: '实验只读' },
+  { key: 'administrative.read', label: '行政只读' },
+  { key: 'workspace.read', label: '工作区只读' },
+  { key: 'workspace.propose', label: '工作区写提案' },
+  { key: 'research.propose', label: '科研写提案' }
+]
+
 let server
 
 before(async () => {
@@ -217,7 +226,13 @@ after(async () => {
 /** 队列按调用顺序吐出，最后一个值重复使用；Error 表示这次调用失败。 */
 const nextFrom = (queue) => (queue.length > 1 ? queue.shift() : queue[0])
 
-const mount = async ({ componentPath, props, scopeOptionsValue, startPath = '/' }) => {
+const mount = async ({
+  componentPath,
+  props,
+  scopeOptionsValue,
+  startPath = '/',
+  templateError = null
+}) => {
   const { default: Component } = await server.ssrLoadModule(componentPath)
   const { botApi } = await server.ssrLoadModule('virtual:bot-api-mock')
   const { agentApi } = await server.ssrLoadModule('virtual:agent-api-mock')
@@ -230,7 +245,10 @@ const mount = async ({ componentPath, props, scopeOptionsValue, startPath = '/' 
     if (next instanceof Error) throw next
     return next
   }
-  botApi.listTemplates = async () => ({ templates: [template] })
+  botApi.listTemplates = async () => {
+    if (templateError) throw templateError
+    return { templates: [template], tool_tiers: toolTiers }
+  }
   botApi.listManageableWorkspaces = async () => ({ workspaces: [] })
   botApi.listInstances = async () => ({ instances: [] })
   botApi.getDraft = async () => ({ draft_id: 'draft-1' })
@@ -276,11 +294,12 @@ const mountDraftTool = (scopeOptionsValue) =>
   })
 
 /** 创建对话框的候选项在 open 变为 true 时才读取。 */
-const mountCreateDialog = async (scopeOptionsValue) => {
+const mountCreateDialog = async (scopeOptionsValue, { templateError = null } = {}) => {
   const mounted = await mount({
     componentPath: '/src/components/bots/BotCreateDialog.vue',
     props: { open: false, initialDraftId: '' },
-    scopeOptionsValue
+    scopeOptionsValue,
+    templateError
   })
   mounted.state.open = true
   await flush()
@@ -395,5 +414,43 @@ test('创建对话框：读取失败不伪装成小组为空，重试后恢复�
     assert.match(recovered, /基因组学组/)
   } finally {
     app.unmount()
+  }
+})
+
+test('创建对话框：工具档位目录失败时阻止进入配置', async () => {
+  const { app, host, clickButton } = await mountCreateDialog(researchScopeOptions, {
+    templateError: backendError(503, 'plane_unavailable', '模板目录暂时不可用')
+  })
+  try {
+    clickButton('配置创建')
+    await flush()
+    clickButton('专用智能体')
+    await flush()
+    clickButton('通用助手')
+    await flush()
+    const text = textContent(host)
+    assert.match(text, /工具档位目录尚未加载/)
+    assert.doesNotMatch(text, /完整配置/)
+  } finally {
+    app.unmount()
+  }
+})
+
+test('创建对话框：首次带草稿或模板打开时先加载档位再进入配置', async () => {
+  for (const initialProps of [{ initialDraftId: 'draft-1' }, { initialTemplate: template }]) {
+    const mounted = await mount({
+      componentPath: '/src/components/bots/BotCreateDialog.vue',
+      props: { open: false, ...initialProps },
+      scopeOptionsValue: researchScopeOptions
+    })
+    mounted.state.open = true
+    await flush()
+    try {
+      const text = textContent(mounted.host)
+      assert.match(text, /完整配置/)
+      assert.doesNotMatch(text, /工具档位目录尚未加载/)
+    } finally {
+      mounted.app.unmount()
+    }
   }
 })

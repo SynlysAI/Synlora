@@ -76,6 +76,15 @@ BOT_TOOL_TIERS = (
     "workspace.propose",
     "research.propose",
 )
+# 展示名随声明词表维护；未知标识保持原样，不能回退成内置领域名称。
+BOT_TOOL_TIER_LABELS = {
+    "research.read": "科研只读",
+    "research.experiment_read": "实验只读",
+    "administrative.read": "行政只读",
+    "workspace.read": "工作区只读",
+    "workspace.propose": "工作区写提案",
+    "research.propose": "科研写提案",
+}
 # v1 事件键词表由 Plane 拥有。
 BOT_EVENT_KEYS = (
     "research_chain.stage_submitted",
@@ -96,6 +105,15 @@ BUILTIN_ROLE_PREFIXES = (
     "administrative.gfz_patrol",
     DISPATCH_QUERY_ROLE,
 )
+BOT_ROLE_LABELS = {
+    "research.topic_patrol": "课题巡检",
+    "research.experiment_watch": "实验记录巡检",
+    "research.weekly_report": "周报",
+    "research_alert.action_match": "预警判定",
+    "research.alert_judge": "预警判定",
+    "administrative.gfz_patrol": "管理巡检",
+    "administrative.query": "只读查询",
+}
 
 AUTOMATION_STATE_NONE = "none"
 AUTOMATION_STATE_PENDING = "pending_approval"

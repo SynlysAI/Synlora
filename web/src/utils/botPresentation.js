@@ -10,21 +10,6 @@ export const BOT_ITEM_GROUPS = [
   { status: 'CLOSED', label: '已关闭' }
 ]
 
-const TOOL_TIER_LABELS = {
-  'research.read': '科研只读',
-  'research.experiment_read': '实验只读',
-  'workspace.read': '工作区只读',
-  'workspace.propose': '工作区写提案',
-  'research.propose': '科研写提案'
-}
-
-const ROLE_LABELS = {
-  'research.topic_patrol': '课题巡检',
-  'research.experiment_watch': '实验记录巡检',
-  'research.alert_judge': '预警判定',
-  'research.weekly_report': '周报'
-}
-
 const SOURCE_LABELS = {
   DISPATCH: '派发',
   SCHEDULE: '定时',
@@ -77,13 +62,9 @@ export const botVisibilityLabel = (instance) => {
   return '个人'
 }
 
-/** 将自动化批准状态转为可核对的界面用语。 */
-export const botAutomationLabel = (state) => {
-  if (state === 'approved') return '可自动化'
-  if (state === 'pending_approval') return '自动化待批准'
-  if (state === 'blocked') return '自动化不可用'
-  return '仅人工派发'
-}
+/** 读取服务端投影给出的自动化展示名。 */
+export const botAutomationLabel = (projection) =>
+  String(projection?.automation?.badge?.label || '')
 
 /** 读取模板声明的语义化版本；没有显式版本时返回空串。 */
 export const botTemplateVersion = (template) => {
@@ -163,24 +144,21 @@ export const buildBotEvidence = (refs = [], { limit = 6 } = {}) => {
   }
 }
 
-/** 把目录角色与工具档位转成不泄露内部配置的能力说明。 */
-export const botCapabilityLabel = (instance) => {
-  const declaration = instance?.bot || {}
-  const rawTools = declaration.capabilities?.requires_tools
-  const rawRoles = declaration.capabilities?.roles
-  const tools = Array.isArray(rawTools)
-    ? rawTools.filter((item) => typeof item === 'string' && item.trim())
+/** 把服务端投影的能力展示名拼成不泄露内部配置的摘要。 */
+export const botCapabilityLabel = (projection) => {
+  const labels = (Array.isArray(projection?.identity?.capability_items)
+    ? projection.identity.capability_items
     : []
-  const roles = Array.isArray(rawRoles)
-    ? rawRoles.filter((item) => typeof item === 'string' && item.trim())
-    : []
-  const parts = tools.map((item) => TOOL_TIER_LABELS[item] || item)
-  if (!parts.length) parts.push(...roles.map((item) => ROLE_LABELS[item] || item))
-  return [...new Set(parts)].join(' · ') || '无额外工具档位'
+  )
+    .map((item) => String(item?.label || '').trim())
+    .filter(Boolean)
+  return [...new Set(labels)].join(' · ') || '无额外工具档位'
 }
 
 /** 当前生效的普通工具确认方式；强制规则独立于该开关。 */
-export const botApprovalLabel = (instance) => {
+export const botApprovalLabel = (instance, projection = null) => {
+  const projected = projection?.settings?.capabilities?.confirmation?.ordinary?.label
+  if (projected) return projected
   const mode = instance?.approval_mode || instance?.bot?.approval || 'default'
   return mode === 'always_trust' ? '完全允许' : '关键审批'
 }
@@ -198,7 +176,7 @@ export const botScopeLabel = (instance) => {
 }
 
 /** 汇总页头展示的工作约定，每项都直接来自真实实例字段。 */
-export const botWorkAgreement = (instance) => [
+export const botWorkAgreement = (instance, projection = null) => [
   {
     label: '谁能问',
     value: botScopeLabel(instance),
@@ -209,24 +187,22 @@ export const botWorkAgreement = (instance) => [
   },
   {
     label: '审批',
-    value: botApprovalLabel(instance),
+    value: botApprovalLabel(instance, projection),
     description:
-      (instance?.approval_mode || instance?.bot?.approval) === 'always_trust'
+      projection?.settings?.capabilities?.confirmation?.ordinary?.reason ||
+      ((instance?.approval_mode || instance?.bot?.approval) === 'always_trust'
         ? '普通可选工具默认不逐次确认；强制规则与资源权限仍独立生效。'
-        : '产生影响的普通工具会先确认；强制规则与资源权限仍独立生效。'
+        : '产生影响的普通工具会先确认；强制规则与资源权限仍独立生效。')
   },
   {
     label: '能力',
-    value: botCapabilityLabel(instance),
+    value: botCapabilityLabel(projection),
     description: '实际可用范围会在执行时按当前权限收窄。'
   },
   {
     label: '自动化',
-    value: botAutomationLabel(instance?.automation_state),
-    description:
-      instance?.automation_state === 'approved'
-        ? '可按已配置的周期运行。'
-        : '当前只接收人工派发。'
+    value: botAutomationLabel(projection),
+    description: projection?.automation?.summary?.description || ''
   },
   {
     label: '记忆',

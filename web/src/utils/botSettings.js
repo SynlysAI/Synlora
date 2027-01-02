@@ -91,10 +91,7 @@ export const buildBotSettingsInstancePayload = ({
   approvalLocked = false
 }) => {
   const payload = { revision: instance.revision }
-  if (section === 'access') {
-    if (!approvalLocked && form.approvalMode !== approvalBaseline) {
-      payload.approval_mode = form.approvalMode
-    }
+  if (section === 'availability') {
     if (!workspaceLocked && form.visibility !== instance.visibility) {
       payload.visibility = form.visibility
     }
@@ -106,9 +103,10 @@ export const buildBotSettingsInstancePayload = ({
       }
       if (form.scope?.reason) payload.scope_reason = form.scope.reason
     }
-  } else if (section === 'automation') {
-    payload.memory_enabled = form.memoryEnabled
-    payload.memory_upkeep_enabled = form.memoryUpkeepEnabled
+  } else if (section === 'capabilities') {
+    if (!approvalLocked && form.approvalMode !== approvalBaseline) {
+      payload.approval_mode = form.approvalMode
+    }
   } else if (section === 'limits') {
     payload.concurrency_limit = form.concurrencyLimit
     payload.daily_unattended_limit = form.dailyUnattendedLimit

@@ -55,9 +55,23 @@ test('非发起人的待决策事项不显示为待我处理', () => {
 })
 
 test('工作约定只呈现真实字段，普通确认与强制规则分开', () => {
-  assert.equal(botApprovalLabel(instance), '完全允许')
+  const projection = {
+    identity: { capability_items: [{ key: 'research.read', label: '科研只读' }] },
+    automation: {
+      badge: { label: '自动化待批准' },
+      summary: { description: '自动化尚未获得批准。' }
+    },
+    settings: {
+      capabilities: {
+        confirmation: {
+          ordinary: { label: '完全允许' }
+        }
+      }
+    }
+  }
+  assert.equal(botApprovalLabel(instance, projection), '完全允许')
   const agreement = Object.fromEntries(
-    botWorkAgreement(instance).map((item) => [item.label, item.value])
+    botWorkAgreement(instance, projection).map((item) => [item.label, item.value])
   )
   assert.equal(agreement['谁能问'], '指定 2 位成员')
   assert.equal(agreement['审批'], '完全允许')

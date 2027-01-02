@@ -7,44 +7,19 @@ export const canRerunBotRun = (run) =>
   !(run.kind === 'look_around' && run.status === 'completed') &&
   run.kind !== 'memory_upkeep'
 
-const PLANE_ROLE_PREFIXES = [
-  'research_alert.',
-  'reagent.',
-  'research.topic_patrol',
-  'research.experiment_watch',
-  'research.weekly_report'
-]
-
-const hasPlaneRole = (instance) => {
-  const roles = instance?.bot?.capabilities?.roles || []
-  return roles.some((role) => PLANE_ROLE_PREFIXES.some((prefix) => String(role).startsWith(prefix)))
-}
-
-/** 声明依赖 Plane 角色或工具档位的 Bot 才需要接入工作区。 */
-export const botUsesPlane = (instance) => {
-  if (hasPlaneRole(instance)) return true
-  const tools = instance?.bot?.capabilities?.requires_tools
-  return Array.isArray(tools) && tools.length > 0
-}
-
 /** 内置 Plane 角色没有工作区时，相关自动化只能等待绑定。 */
-export const botAutomationNeedsPlane = (instance) => {
+export const botAutomationNeedsPlane = (instance, projection = null) => {
   if (instance?.plane_workspace?.workspace_id || instance?.plane_workspace_id) {
     return false
   }
-  return hasPlaneRole(instance)
+  return projection?.identity?.requires_plane_workspace === true
 }
 
 /** 解释自动化当前为何不能生效；无阻塞时返回空串。 */
-export const botAutomationBoundary = (instance, automation) => {
+export const botAutomationBoundary = (instance, automation, projection = null) => {
   if (!instance || !automation) return ''
-  if (instance.status !== 'ACTIVE') {
-    return instance.status === 'PENDING_BINDING' ? '等待接入 Plane' : '实例当前不可运行'
-  }
-  if (instance.automation_state !== 'approved') return '无值守尚未获批准'
-  if (botAutomationNeedsPlane(instance)) {
-    return '等待接入 Plane'
-  }
+  const blocked = projection?.automation?.run_block
+  if (blocked?.available === false) return blocked.reason || '当前不可运行'
   if (automation.kind === 'LOOK_AROUND' && !instance.look_around_enabled) {
     return '未开启四处看看'
   }
@@ -64,22 +39,22 @@ export const botAutomationBoundaryNote = (kind) => {
 
 const runSchema = (run) => String(run?.result?.schema || run?.result?.envelope?.schema || '')
 
-const isPlaneRun = (run, instance) =>
+const isPlaneRun = (run, instance, projection = null) =>
   Boolean(run?.plane_workspace_id) ||
   runSchema(run).startsWith('plane-agent-') ||
-  Boolean(instance && botUsesPlane(instance))
+  projection?.identity?.has_plane_capabilities === true
 
 /** 已完成但没有 Plane 范围的内置巡检是无效记录，不是“无变化”。 */
-export const isInvalidBotLookAround = (run, instance = null) =>
+export const isInvalidBotLookAround = (run, instance = null, projection = null) =>
   run?.kind === 'look_around' &&
   run?.status === 'completed' &&
   !run?.plane_workspace_id &&
-  isPlaneRun(run, instance)
+  isPlaneRun(run, instance, projection)
 
 /** 把无变化的四处看看归为简短运行结论，避免把空 findings 当成完整回复。 */
-export const botRunResultView = (run, instance = null) => {
+export const botRunResultView = (run, instance = null, projection = null) => {
   if (!run) return null
-  if (isInvalidBotLookAround(run, instance)) {
+  if (isInvalidBotLookAround(run, instance, projection)) {
     return {
       label: '巡检无效',
       text: '未接入 Plane 工作区，本次没有有效检查范围。',
@@ -95,7 +70,7 @@ export const botRunResultView = (run, instance = null) => {
   ) {
     return {
       label: '无变化',
-      text: isPlaneRun(run, instance)
+      text: isPlaneRun(run, instance, projection)
         ? '本次回看窗口内没有发生变化的科研链。'
         : '本次巡检没有发现需要处理的内容。',
       tone: 'neutral'

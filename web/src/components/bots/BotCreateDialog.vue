@@ -254,7 +254,7 @@
                   <span>常用能力</span>
                   <div class="choice-chips">
                     <button
-                      v-for="tier in toolTiers"
+                      v-for="tier in toolTierOptions"
                       :key="tier.value"
                       type="button"
                       :class="{ active: form.tools.includes(tier.value) }"
@@ -730,14 +730,7 @@ const route = useRoute()
 const botsStore = useBotsStore()
 const userStore = useUserStore()
 
-const toolTiers = [
-  { value: 'research.read', label: '科研只读' },
-  { value: 'research.experiment_read', label: '实验只读' },
-  { value: 'administrative.read', label: '行政只读' },
-  { value: 'workspace.read', label: '工作区只读' },
-  { value: 'workspace.propose', label: '工作区提案' },
-  { value: 'research.propose', label: '科研提案' }
-]
+const toolTierOptions = ref([])
 
 const visibilityOptions = [
   { value: 'personal', label: '个人' },
@@ -940,7 +933,7 @@ const sourceLabel = computed(() => {
 
 const templateCapabilities = (template) =>
   (template?.bot?.capabilities?.requires_tools || [])
-    .map((tier) => toolTiers.find((item) => item.value === tier)?.label || tier)
+    .map((tier) => toolTierOptions.value.find((item) => item.value === tier)?.label || tier)
     .slice(0, 3)
 
 const reset = () => {
@@ -1008,8 +1001,15 @@ const loadOptions = async (force = false) => {
       templates.value = Array.isArray(templateResult.value?.templates)
         ? templateResult.value.templates
         : []
+      toolTierOptions.value = (
+        Array.isArray(templateResult.value?.tool_tiers) ? templateResult.value.tool_tiers : []
+      ).map((item) => ({
+        value: String(item?.key || ''),
+        label: String(item?.label || item?.key || '')
+      }))
     } else {
       templates.value = []
+      toolTierOptions.value = []
       sourceError =
         templateResult.reason?.response?.data?.detail?.message ||
         templateResult.reason?.message ||
@@ -1073,6 +1073,11 @@ const applyBase = ({ name, purpose, avatar, category, tools, resultKind = 'repor
 }
 
 const openConfigure = () => {
+  if (!toolTierOptions.value.length) {
+    optionsError.value = '工具档位目录尚未加载，请重试后再继续。'
+    stage.value = 'source'
+    return
+  }
   Object.keys(expandedSections).forEach((key) => {
     expandedSections[key] = key === 'profile'
   })
@@ -1360,7 +1365,7 @@ const reviewGroups = computed(() => [
         label: '能力',
         value:
           form.tools
-            .map((tier) => toolTiers.find((item) => item.value === tier)?.label || tier)
+            .map((tier) => toolTierOptions.value.find((item) => item.value === tier)?.label || tier)
             .join('、') || '无额外工具档位'
       },
       {
@@ -1600,6 +1605,7 @@ watch(
   async (isOpen) => {
     if (!isOpen) return
     reset()
+    if (!optionsLoaded.value) await loadOptions()
     if (props.initialDraftId) {
       try {
         const redirected = await loadInitialDraft(props.initialDraftId)
@@ -1616,7 +1622,6 @@ watch(
       sourceMode.value = props.initialSourceMode
       stage.value = 'source'
     }
-    if (!optionsLoaded.value) loadOptions()
   },
   { immediate: true }
 )

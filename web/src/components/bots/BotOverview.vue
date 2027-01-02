@@ -225,7 +225,7 @@
                 </div>
                 <p v-if="botPurposePending(bot)" class="team-pending">职责待补充，不影响派发。</p>
                 <footer class="team-card-footer">
-                  <span class="team-capability">{{ botCapabilityLabel(bot) }}</span>
+                  <span class="team-capability">{{ botCapabilityLabel(projectionFor(bot)) }}</span>
                   <RouterLink :to="botLink(bot)" class="team-action">
                     {{ bot.status === 'ACTIVE' ? '交给它' : '查看配置' }}
                   </RouterLink>
@@ -302,6 +302,7 @@ let pendingRestore = null
 let loadingInstancesHere = false
 
 const sortedInstances = computed(() => sortBotInstances(instances.value))
+const projectionFor = (instance) => botsStore.getProjection(instance?.instance_id)
 const activeBots = computed(() => sortedInstances.value.filter((bot) => bot.status === 'ACTIVE'))
 const instanceMap = computed(
   () => new Map(instances.value.map((instance) => [instance.instance_id, instance]))

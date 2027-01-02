@@ -10,6 +10,7 @@ from typing import Any
 
 from fastapi import APIRouter, Body, Depends, File, Query, Request, UploadFile
 from sqlalchemy.ext.asyncio import AsyncSession
+from yuxi.agents.bot_manifest import BOT_TOOL_TIERS, BOT_TOOL_TIER_LABELS
 from yuxi.repositories.agent_repository import AgentRepository, is_published_template, published_bot
 from yuxi.repositories.bot_repository import BotRepository
 from yuxi.services import (
@@ -92,6 +93,27 @@ async def list_bots(
     }
 
 
+@bot_router.get("/workbench-projection")
+async def get_bot_workbench_projection(
+    instance_id: str | None = None,
+    instance_ids: str | None = None,
+    manage: bool = Query(False),
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """按调用者可见性读取单个或批量工作台只读投影。"""
+    _require_enabled()
+    ids = instance_ids.split(",") if instance_ids is not None else None
+    projections = await bot_service.get_workbench_projections(
+        db,
+        user=user,
+        instance_id=instance_id,
+        instance_ids=ids,
+        manage=manage,
+    )
+    return {"projections": projections}
+
+
 @bot_router.post("", status_code=201)
 async def create_bot(
     payload: dict = Body(...),
@@ -134,7 +156,10 @@ async def list_templates(
                 "capability_summary": await build_capability_summary(db, agent, user=user),
             }
         )
-    return {"templates": rows}
+    return {
+        "templates": rows,
+        "tool_tiers": [{"key": tier, "label": BOT_TOOL_TIER_LABELS.get(tier, tier)} for tier in BOT_TOOL_TIERS],
+    }
 
 
 @bot_router.get("/avatars")

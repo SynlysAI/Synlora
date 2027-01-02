@@ -23,8 +23,6 @@ const form = {
   approvalMode: 'default',
   visibility: 'personal',
   team: { department_ids: [3], user_uids: ['u1'] },
-  memoryEnabled: true,
-  memoryUpkeepEnabled: false,
   concurrencyLimit: 4,
   dailyUnattendedLimit: 30,
   notification: cloneBotNotification(instance.notification)
@@ -45,21 +43,30 @@ test('运行限额保存不会带上其他设置模块的草稿', () => {
   })
 })
 
-test('工作区锁定实例只提交审批模式，不尝试改可见范围', () => {
+test('工作区锁定实例的可见性不进入 payload，审批模式由能力模块保存', () => {
   const payload = buildBotSettingsInstancePayload({
-    section: 'access',
+    section: 'availability',
     instance: { ...instance, visibility: 'workspace' },
     form: { ...form, visibility: 'team', approvalMode: 'always_trust' },
     approvalBaseline: 'default',
     notificationBaseline: instance.notification,
     workspaceLocked: true
   })
-  assert.deepEqual(payload, { revision: 7, approval_mode: 'always_trust' })
+  assert.deepEqual(payload, { revision: 7 })
+
+  const approvalPayload = buildBotSettingsInstancePayload({
+    section: 'capabilities',
+    instance: { ...instance, visibility: 'workspace' },
+    form: { ...form, approvalMode: 'always_trust' },
+    approvalBaseline: 'default',
+    notificationBaseline: instance.notification
+  })
+  assert.deepEqual(approvalPayload, { revision: 7, approval_mode: 'always_trust' })
 })
 
 test('锁定审批模式的周报 Bot 不会提交 approval_mode', () => {
   const payload = buildBotSettingsInstancePayload({
-    section: 'access',
+    section: 'capabilities',
     instance,
     form: { ...form, approvalMode: 'always_trust' },
     approvalBaseline: 'default',

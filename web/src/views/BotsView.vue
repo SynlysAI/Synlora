@@ -25,8 +25,8 @@
               <div class="identity-title">
                 <h1>{{ botDisplayName(instance) }}</h1>
                 <span class="meta-badge">{{ botVisibilityLabel(instance) }}</span>
-                <span class="meta-badge" :class="`meta-badge--${automationTone(instance)}`">
-                  {{ automationLabel(instance) }}
+                <span class="meta-badge" :class="`meta-badge--${automationBadge.tone}`">
+                  {{ automationBadge.label }}
                 </span>
               </div>
               <p v-show="!isPhone || mobileDetailsOpen" class="purpose-text">
@@ -59,18 +59,14 @@
             </div>
           </div>
           <div class="header-actions">
-            <button
-              ref="workspaceToggleRef"
-              type="button"
-              class="btn workspace-toggle"
-              :aria-expanded="inspectorOpen"
-              aria-controls="bot-inspector"
-              @click="toggleInspector"
-            >
-              <PanelRight :size="15" aria-hidden="true" />
-              工作区
-              <span v-if="needsYouCount" class="header-count">{{ needsYouCount }}</span>
+            <button type="button" class="btn" :disabled="refreshing" @click="refresh()">
+              <RefreshCw :size="14" :class="{ spinning: refreshing }" aria-hidden="true" />
+              刷新 Bot
             </button>
+            <RouterLink :to="settingsHref" class="btn">
+              <Settings :size="14" aria-hidden="true" />
+              Bot 设置
+            </RouterLink>
             <button
               type="button"
               class="btn mobile-details-toggle"
@@ -80,26 +76,14 @@
               <ChevronDown :size="14" aria-hidden="true" :class="{ rotated: mobileDetailsOpen }" />
               职责与约定
             </button>
-            <a-dropdown placement="bottomRight">
-              <button type="button" class="icon-btn more-actions" aria-label="更多 Bot 操作">
-                <MoreHorizontal :size="18" aria-hidden="true" />
-              </button>
-              <template #overlay>
-                <a-menu>
-                  <a-menu-item key="refresh" :disabled="refreshing" @click="refresh()">
-                    <RefreshCw :size="14" :class="{ spinning: refreshing }" aria-hidden="true" />
-                    刷新 Bot
-                  </a-menu-item>
-                  <a-menu-item key="settings" @click="router.push(settingsHref)">
-                    <Settings :size="14" aria-hidden="true" />
-                    Bot 设置
-                  </a-menu-item>
-                </a-menu>
-              </template>
-            </a-dropdown>
           </div>
         </div>
-        <BotWorkAgreement v-show="!isPhone || mobileDetailsOpen" :instance="instance" />
+        <BotWorkbenchNav :entries="workbenchLinks" :active="activePanel" />
+        <BotWorkAgreement
+          v-show="!isPhone || mobileDetailsOpen"
+          :instance="instance"
+          :projection="projection"
+        />
       </header>
 
       <p v-if="notice" class="notice" role="status" :class="`notice--${notice.kind}`">
@@ -115,7 +99,7 @@
         v-if="
           instance &&
           !botIsArchived(instance) &&
-          botUsesPlane(instance) &&
+          projection?.identity?.has_plane_capabilities === true &&
           !instance.plane_workspace &&
           planeAccountLinked
         "
@@ -128,104 +112,136 @@
         </button>
       </div>
 
-      <div class="bot-body">
-        <BotChatPanel
-          ref="chatRef"
-          :instance="instance"
-          @changed="onChatChanged"
-          @open-item="openItem"
-        />
-
-        <aside
-          id="bot-inspector"
-          ref="inspectorRef"
-          class="bot-inspector"
-          :class="{ 'is-open': inspectorOpen }"
-          aria-label="Bot 工作区"
-          :role="!isDesktop && inspectorOpen ? 'dialog' : 'complementary'"
-          :aria-modal="!isDesktop && inspectorOpen ? 'true' : undefined"
-          @keydown="handleInspectorKeydown"
-        >
-          <header class="inspector-head">
+      <div v-if="projectionError && !projection" class="page-state page-state--error" role="alert">
+        <span>{{ projectionError }}</span>
+        <button type="button" class="btn" @click="refresh()">重试</button>
+      </div>
+      <div v-else-if="!projection" class="page-state" role="status">
+        <Loader2 :size="16" class="spinning" />
+        正在读取 Bot 工作台…
+      </div>
+      <div v-else class="bot-body">
+        <section v-if="activePanel === 'conversation'" class="bot-main-panel" aria-label="对话">
+          <header class="panel-toolbar">
             <div>
-              <h2>工作区</h2>
-              <p>处理待办、自动任务和运行记录</p>
+              <h2>对话</h2>
+              <p>交代任务、查看结果，并在需要时展开过程。</p>
             </div>
-            <button
-              v-if="!isDesktop"
-              type="button"
-              class="icon-btn inspector-close"
-              aria-label="收起工作区"
-              @click="closeInspector({ restoreFocus: true })"
-            >
-              <X :size="16" />
+            <button ref="runsButtonRef" type="button" class="btn" @click="openRuns">
+              运行技术详情
             </button>
           </header>
+          <BotChatPanel
+            ref="chatRef"
+            :instance="instance"
+            :dispatch-form="dispatchForm"
+            @changed="onChatChanged"
+            @open-item="openItem"
+          />
+        </section>
 
-          <nav class="inspector-tabs" aria-label="Bot 功能区">
-            <button
-              v-for="panel in panels"
-              :key="panel.id"
-              type="button"
-              class="inspector-tab"
-              :class="{ active: activePanel === panel.id }"
-              :aria-current="activePanel === panel.id ? 'page' : undefined"
-              @click="selectPanel(panel.id)"
-            >
-              <component :is="panel.icon" :size="14" aria-hidden="true" />
-              {{ panel.label }}
-              <span v-if="panel.id === 'items' && activeItemsCount" class="tab-count">
-                {{ activeItemsCount }}
-              </span>
+        <section v-else-if="activePanel === 'tasks'" class="bot-main-panel" aria-label="任务">
+          <header class="panel-toolbar">
+            <div>
+              <h2>任务</h2>
+              <p>持续跟踪需要完成或等待处理的工作。</p>
+            </div>
+            <button ref="runsButtonRef" type="button" class="btn" @click="openRuns">
+              运行技术详情
             </button>
-          </nav>
+          </header>
+          <div class="panel-scroll">
+            <BotItemsPanel
+              ref="itemsRef"
+              :instance="instance"
+              :can-manage="instance.can_manage === true"
+              :focus-item-id="focusedItemId"
+              @changed="onPanelChanged"
+            />
+          </div>
+        </section>
 
-          <div class="inspector-content">
-            <div v-if="activePanel === 'items'" class="panel-scroll">
-              <BotItemsPanel
-                ref="itemsRef"
-                :instance="instance"
-                :can-manage="instance.can_manage === true"
-                :focus-item-id="focusedItemId"
-                @changed="onPanelChanged"
-              />
+        <section v-else-if="activePanel === 'automations'" class="bot-main-panel" aria-label="自动化">
+          <header class="panel-toolbar">
+            <div>
+              <h2>自动化</h2>
+              <p>设置周期、事件和无人值守写入边界。</p>
             </div>
-            <div v-else-if="activePanel === 'automations'" class="panel-scroll">
-              <BotAutomationsPanel
-                ref="automationsRef"
-                :instance="instance"
-                :can-manage="instance.can_manage === true"
-                @changed="onPanelChanged"
-                @open-items="selectPanel('items')"
-              />
+          </header>
+          <div class="panel-scroll">
+            <BotAutomationsPanel
+              ref="automationsRef"
+              :instance="instance"
+              :projection="projection"
+              :can-manage="instance.can_manage === true"
+              @changed="onPanelChanged"
+              @open-items="goToTasks"
+            />
+          </div>
+        </section>
+
+        <section v-else class="bot-main-panel" aria-label="记忆与资料">
+          <header class="panel-toolbar">
+            <div>
+              <h2>记忆与资料</h2>
+              <p>查看当前记忆、待审修订与夜间整理设置。</p>
             </div>
-            <div v-else-if="activePanel === 'memory'" class="panel-scroll">
-              <BotMemoryPanel
-                ref="memoryRef"
-                :instance="instance"
-                :can-manage="instance.can_manage === true"
-                @changed="onPanelChanged"
-              />
+          </header>
+          <div class="panel-scroll">
+            <BotMemoryPanel
+              ref="memoryRef"
+              :instance="instance"
+              :projection="projection"
+              :can-manage="instance.can_manage === true && !botIsArchived(instance)"
+              @updated="onMemoryUpdated"
+              @changed="onPanelChanged"
+            />
+          </div>
+        </section>
+      </div>
+
+      <template v-if="runsOpen">
+        <button
+          type="button"
+          class="run-drawer-backdrop"
+          aria-label="关闭运行技术详情"
+          @click="closeRuns"
+        ></button>
+        <aside
+          ref="runsDrawerRef"
+          class="run-detail-drawer"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="run-detail-title"
+          tabindex="-1"
+          @keydown="handleRunDrawerKeydown"
+        >
+          <header class="run-drawer-head">
+            <div>
+              <h2 id="run-detail-title">运行技术详情</h2>
+              <p>运行列表、单次运行与脱敏事件。</p>
             </div>
-            <div v-else class="panel-scroll">
-              <BotRunsPanel
-                ref="runsRef"
-                :instance="instance"
-                :can-manage="instance.can_manage === true"
-                @changed="onPanelChanged"
-                @open-item="openItem"
-              />
-            </div>
+            <button
+              ref="runsCloseRef"
+              type="button"
+              class="icon-btn"
+              aria-label="关闭运行技术详情"
+              @click="closeRuns"
+            >
+              <X :size="16" aria-hidden="true" />
+            </button>
+          </header>
+          <div class="run-drawer-content">
+            <BotRunsPanel
+              :instance="instance"
+              :projection="projection"
+              :can-manage="instance.can_manage === true"
+              @changed="onPanelChanged"
+              @open-item="openItemFromRun"
+            />
           </div>
         </aside>
-        <button
-          v-if="inspectorOpen"
-          type="button"
-          class="inspector-backdrop"
-          aria-label="关闭工作区"
-          @click="closeInspector({ restoreFocus: true })"
-        ></button>
-      </div>
+      </template>
 
       <a-modal
         v-if="attachState"
@@ -278,22 +294,10 @@
 </template>
 
 <script setup>
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useRoute, useRouter } from 'vue-router'
-import {
-  BookOpen,
-  CalendarClock,
-  ChevronDown,
-  ListChecks,
-  Loader2,
-  MoreHorizontal,
-  PanelRight,
-  RefreshCw,
-  Settings,
-  Workflow,
-  X
-} from '@lucide/vue'
+import { ChevronDown, Loader2, RefreshCw, Settings, X } from '@lucide/vue'
 import BotAvatar from '@/components/BotAvatar.vue'
 import BotAutomationsPanel from '@/components/bots/BotAutomationsPanel.vue'
 import BotChatPanel from '@/components/bots/BotChatPanel.vue'
@@ -303,14 +307,19 @@ import BotOverview from '@/components/bots/BotOverview.vue'
 import WorkspaceBotManagementList from '@/components/bots/WorkspaceBotManagementList.vue'
 import BotRunsPanel from '@/components/bots/BotRunsPanel.vue'
 import BotWorkAgreement from '@/components/bots/BotWorkAgreement.vue'
+import BotWorkbenchNav from '@/components/bots/BotWorkbenchNav.vue'
+import { dispatchFormForProjection } from '@/components/bots/weeklyReportDispatchAdapter'
 import { useResponsiveLayout } from '@/composables/useResponsiveLayout'
 import { useVisiblePolling } from '@/composables/useVisiblePolling'
 import { botApi } from '@/apis/bot_api'
 import { useBotsStore } from '@/stores/bots'
 import { useUserStore } from '@/stores/user'
-import { botUsesPlane } from '@/utils/botRuns'
 import { clearOverviewReturn } from '@/utils/botOverview'
-import { botSettingsHref } from '@/utils/botNavigation'
+import {
+  botPanelFromQuery,
+  botSettingsHref,
+  botWorkbenchLinks
+} from '@/utils/botNavigation'
 import { botDisplayName } from '@/utils/bot_mentions'
 import {
   botIsArchived,
@@ -333,23 +342,21 @@ const {
   planeAccountLinked
 } = storeToRefs(botsStore)
 
-const allPanels = [
-  { id: 'items', label: '事项', icon: ListChecks },
-  { id: 'automations', label: '自动化', icon: CalendarClock },
-  { id: 'memory', label: '记忆', icon: BookOpen },
-  { id: 'runs', label: '运行', icon: Workflow }
-]
-
 const instanceId = computed(() => String(route.params.instance_id || ''))
 const storeInstance = computed(() =>
   instanceId.value ? botsStore.getInstance(instanceId.value) : null
 )
+const storeProjection = computed(() =>
+  instanceId.value ? botsStore.getProjection(instanceId.value) : null
+)
 const instance = ref(null)
+const projection = ref(null)
+const projectionError = ref('')
 const canAttachWorkspace = computed(() => {
   const current = instance.value
   return Boolean(
     current &&
-    botUsesPlane(current) &&
+    projection.value?.identity?.has_plane_capabilities === true &&
     !current.plane_workspace &&
     current.visibility !== 'workspace' &&
     !botIsArchived(current) &&
@@ -360,56 +367,51 @@ const canAttachWorkspace = computed(() => {
 const refreshing = ref(false)
 const notice = ref(null)
 const profileSyncWarning = ref('')
-const activePanel = ref('items')
+const activePanel = ref('conversation')
 const attachState = ref(null)
 const focusedItemId = ref('')
 const mobileDetailsOpen = ref(false)
 const chatRef = ref(null)
 const itemsRef = ref(null)
-const desktopQuery = typeof window !== 'undefined' ? window.matchMedia('(min-width: 1120px)') : null
-const isDesktop = ref(desktopQuery?.matches ?? true)
-const inspectorOpen = ref(desktopQuery?.matches ?? false)
-const inspectorRef = ref(null)
-const workspaceToggleRef = ref(null)
+const runsOpen = ref(false)
+const runsReturnPanel = ref('conversation')
+const runsDrawerRef = ref(null)
+const runsCloseRef = ref(null)
+const runsButtonRef = ref(null)
 let loadVersion = 0
 
-const panels = computed(() =>
-  allPanels.filter(
-    (panel) => panel.id !== 'automations' || instance.value?.automation_state !== 'none'
-  )
+const returnTab = computed(() =>
+  typeof route.query.tab === 'string' && route.query.tab ? route.query.tab : ''
 )
-
+const workbenchLinks = computed(() =>
+  botWorkbenchLinks(instance.value || {}, projection.value, { tab: returnTab.value })
+)
+const dispatchForm = computed(() => dispatchFormForProjection(projection.value))
 const purposeText = computed(() => botPurpose(instance.value || {}))
 const purposePending = computed(() => botPurposePending(instance.value || {}))
+const automationBadge = computed(
+  () => projection.value?.automation?.badge || { label: '', tone: 'muted' }
+)
 const statusTone = (bot) => {
   if (botIsArchived(bot)) return 'muted'
   if (bot.status === 'ACTIVE') return 'active'
   if (bot.status === 'INVALID') return 'danger'
   return 'warning'
 }
-const automationLabel = (bot) => {
-  if (bot.automation_state === 'approved') return '可自动化'
-  if (bot.automation_state === 'pending_approval') return '自动化未批准'
-  if (bot.automation_state === 'blocked') return '自动化不可用'
-  return '仅派发'
-}
-const automationTone = (bot) => {
-  if (bot.automation_state === 'approved') return 'accent'
-  if (bot.automation_state === 'pending_approval' || bot.automation_state === 'blocked') {
-    return 'warning'
-  }
-  return 'muted'
-}
-const needsYouCount = computed(() => Number(instance.value?.counts?.needs_you || 0))
-const activeItemsCount = computed(() => {
-  const counts = instance.value?.counts || {}
-  return (
-    Number(counts.needs_you || 0) +
-    Number(counts.in_progress || 0) +
-    Number(counts.planned || 0)
+const settingsHref = computed(() => {
+  const target = botSettingsHref(
+    instanceId.value,
+    instance.value,
+    projection.value?.settings?.default_module || 'profile'
   )
+  return {
+    ...target,
+    query: {
+      ...target.query,
+      ...(returnTab.value ? { tab: returnTab.value } : {})
+    }
+  }
 })
-const settingsHref = computed(() => botSettingsHref(instanceId.value, instance.value, 'profile'))
 
 const reloadInstances = () =>
   botsStore
@@ -454,6 +456,8 @@ const confirmAttach = async () => {
 const refresh = async ({ quiet = false } = {}) => {
   if (!instanceId.value) {
     instance.value = null
+    projection.value = null
+    projectionError.value = ''
     return
   }
   const version = ++loadVersion
@@ -462,24 +466,37 @@ const refresh = async ({ quiet = false } = {}) => {
     notice.value = null
   }
   try {
-    const fresh = await botApi.getInstance(instanceId.value)
+    const [fresh, projectionResponse] = await Promise.all([
+      botApi.getInstance(instanceId.value),
+      botApi.getWorkbenchProjection(instanceId.value)
+    ])
+    const freshProjection = Array.isArray(projectionResponse?.projections)
+      ? projectionResponse.projections[0]
+      : null
+    if (!freshProjection?.instance_id) throw new Error('Bot 工作台投影为空')
     if (version !== loadVersion) return
     instance.value = fresh
+    projection.value = freshProjection
+    projectionError.value = ''
     profileSyncWarning.value = ''
-    const index = botsStore.instances.findIndex((item) => item.instance_id === fresh.instance_id)
-    if (index >= 0) botsStore.instances.splice(index, 1, fresh)
+    botsStore.setInstance(fresh, freshProjection)
+    syncPanelFromRoute()
   } catch (failure) {
     if (version !== loadVersion) return
     const status = failure?.status ?? failure?.response?.status
     if (status === 404) {
       instance.value = null
+      projection.value = null
+      projectionError.value = ''
     } else if (quiet) {
       profileSyncWarning.value = 'Bot 信息更新暂时中断'
     } else {
-      notice.value = {
-        kind: 'error',
-        text:
-          failure?.response?.data?.detail?.message || failure?.message || '刷新 Bot 失败，请重试'
+      const message =
+        failure?.response?.data?.detail?.message || failure?.message || '刷新 Bot 失败，请重试'
+      if (projection.value) {
+        notice.value = { kind: 'error', text: message }
+      } else {
+        projectionError.value = message
       }
     }
   } finally {
@@ -492,47 +509,37 @@ useVisiblePolling(() => refresh({ quiet: true }), {
   enabled: () => Boolean(instanceId.value)
 })
 
-const selectPanel = (panelId) => {
-  activePanel.value = panelId
-  if (panelId !== 'items') focusedItemId.value = ''
-}
-
-const focusInspector = () => {
-  void nextTick(() => {
-    const root = inspectorRef.value
-    const target =
-      root?.querySelector('.inspector-tab.active') || root?.querySelector('.inspector-close')
-    target?.focus()
-  })
-}
-
-const openInspector = () => {
-  inspectorOpen.value = true
-  if (!isDesktop.value) focusInspector()
-}
-
-const closeInspector = ({ restoreFocus = false } = {}) => {
-  inspectorOpen.value = false
-  if (restoreFocus && !isDesktop.value) {
-    void nextTick(() => workspaceToggleRef.value?.focus())
+const openRuns = () => {
+  runsReturnPanel.value = activePanel.value === 'tasks' ? 'tasks' : 'conversation'
+  runsOpen.value = true
+  if (route.query.panel !== 'runs') {
+    const query = { ...route.query, panel: 'runs' }
+    delete query.item
+    void router.replace({ query })
   }
+  void nextTick(() => runsCloseRef.value?.focus())
 }
 
-const toggleInspector = () => {
-  if (inspectorOpen.value) closeInspector()
-  else openInspector()
+const closeRuns = () => {
+  runsOpen.value = false
+  if (route.query.panel === 'runs') {
+    const query = { ...route.query }
+    if (runsReturnPanel.value === 'tasks') query.panel = 'items'
+    else delete query.panel
+    void router.replace({ query })
+  }
+  void nextTick(() => runsButtonRef.value?.focus())
 }
 
-const handleInspectorKeydown = (event) => {
-  if (isDesktop.value) return
+const handleRunDrawerKeydown = (event) => {
   if (event.key === 'Escape') {
     event.preventDefault()
-    closeInspector({ restoreFocus: true })
+    closeRuns()
     return
   }
   if (event.key !== 'Tab') return
   const focusable = Array.from(
-    inspectorRef.value?.querySelectorAll(
+    runsDrawerRef.value?.querySelectorAll(
       'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
     ) || []
   ).filter((element) => element.offsetParent !== null)
@@ -550,52 +557,79 @@ const handleInspectorKeydown = (event) => {
 
 const openItem = (itemId) => {
   focusedItemId.value = String(itemId || '')
-  activePanel.value = 'items'
-  openInspector()
+  activePanel.value = 'tasks'
+  runsOpen.value = false
+  const query = { ...route.query, panel: 'items' }
+  if (itemId) query.item = String(itemId)
+  else delete query.item
+  void router.push({ query })
   itemsRef.value?.reload?.()
 }
 
+const openItemFromRun = (itemId) => {
+  runsOpen.value = false
+  openItem(itemId)
+}
+
+const goToTasks = () => {
+  const query = { ...route.query, panel: 'items' }
+  delete query.item
+  void router.push({ query })
+}
+
+const onMemoryUpdated = (updated) => {
+  if (!updated?.instance_id) return
+  instance.value = updated
+  botsStore.setInstance(updated)
+  void refresh({ quiet: true })
+}
+
 const onChatChanged = () => {
-  void refresh()
+  void refresh({ quiet: true })
   itemsRef.value?.reload?.()
 }
 
 const onPanelChanged = () => {
-  void refresh()
+  void refresh({ quiet: true })
   void chatRef.value?.reload?.()
 }
 
 const syncPanelFromRoute = () => {
-  const panel = String(route.query.panel || '')
-  if (panels.value.some((entry) => entry.id === panel)) {
-    activePanel.value = panel
-    inspectorOpen.value = true
-  }
+  const rawPanel = String(route.query.panel || '')
   const itemId = String(route.query.item || '')
+  const isRunDetail = rawPanel === 'runs'
+  runsOpen.value = isRunDetail
+  if (isRunDetail) {
+    activePanel.value = 'conversation'
+    focusedItemId.value = ''
+    void nextTick(() => runsCloseRef.value?.focus())
+    return
+  }
   if (itemId) {
     focusedItemId.value = itemId
-    activePanel.value = 'items'
-    inspectorOpen.value = true
-  } else {
-    focusedItemId.value = ''
+    activePanel.value = 'tasks'
+    return
   }
-}
-
-const handleDesktopChange = (event) => {
-  isDesktop.value = event.matches
-  inspectorOpen.value = event.matches
+  focusedItemId.value = ''
+  const next = botPanelFromQuery(rawPanel)
+  const automationEntry = projection.value?.navigation?.find((entry) => entry.id === 'automations')
+  activePanel.value =
+    next === 'automations' && automationEntry?.available === false ? 'conversation' : next
 }
 
 watch(
   () => route.params.instance_id,
   async () => {
-    inspectorOpen.value = desktopQuery?.matches ?? false
-    activePanel.value = 'items'
+    runsOpen.value = false
+    runsReturnPanel.value = 'conversation'
+    activePanel.value = 'conversation'
     focusedItemId.value = ''
     mobileDetailsOpen.value = false
     profileSyncWarning.value = ''
+    projectionError.value = ''
     if (!instanceId.value) {
       instance.value = null
+      projection.value = null
       return
     }
     if (!botsStore.hasLoaded) {
@@ -603,6 +637,7 @@ watch(
     }
     if (!route.query.item) clearOverviewReturn()
     instance.value = storeInstance.value || null
+    projection.value = storeProjection.value || null
     syncPanelFromRoute()
     await refresh()
   }
@@ -610,24 +645,21 @@ watch(
 
 watch(() => route.query, syncPanelFromRoute)
 
-watch(panels, (available) => {
-  if (!available.some((panel) => panel.id === activePanel.value)) activePanel.value = 'items'
+watch(projection, () => {
+  syncPanelFromRoute()
+  if (runsOpen.value) void nextTick(() => runsCloseRef.value?.focus())
 })
 
 onMounted(async () => {
-  desktopQuery?.addEventListener('change', handleDesktopChange)
   if (!instanceId.value) return
   if (!botsStore.hasLoaded) {
     await botsStore.loadInstances().catch(() => undefined)
   }
   if (!route.query.item) clearOverviewReturn()
   instance.value = storeInstance.value || null
+  projection.value = storeProjection.value || null
   syncPanelFromRoute()
   await refresh()
-})
-
-onUnmounted(() => {
-  desktopQuery?.removeEventListener('change', handleDesktopChange)
 })
 </script>
 
@@ -831,6 +863,12 @@ onUnmounted(() => {
   background: var(--gray-50);
 }
 
+.icon-btn:focus-visible,
+.btn:focus-visible {
+  outline: 2px solid var(--main-color);
+  outline-offset: 2px;
+}
+
 .header-count {
   min-width: 16px;
   padding: 0 4px;
@@ -915,105 +953,97 @@ onUnmounted(() => {
   flex: 1;
 }
 
-.bot-inspector {
-  display: none;
-  width: 390px;
-  flex: 0 0 390px;
-  flex-direction: column;
+.bot-main-panel {
+  display: flex;
+  min-width: 0;
   min-height: 0;
-  border-left: 1px solid var(--gray-150);
+  flex: 1;
+  flex-direction: column;
+  background: var(--gray-0);
+}
+
+.panel-toolbar {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 18px;
+  border-bottom: 1px solid var(--gray-150);
   background: var(--gray-50);
 }
 
-.bot-inspector.is-open {
-  display: flex;
-}
-
-.inspector-head {
-  display: flex;
-  flex: 0 0 auto;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 14px 14px 8px;
-}
-
-.inspector-head h2 {
+.panel-toolbar h2 {
   margin: 0;
-  font-size: 13px;
+  color: var(--color-text);
+  font-size: 14px;
   font-weight: 600;
 }
 
-.inspector-head p {
+.panel-toolbar p {
   margin: 3px 0 0;
   color: var(--color-text-tertiary);
   font-size: 11px;
 }
 
-.inspector-close {
-  display: none;
-  border-color: transparent;
-  background: transparent;
-}
-
-.inspector-tabs {
-  display: flex;
-  flex: 0 0 auto;
-  gap: 2px;
-  padding: 0 10px 8px;
-  overflow-x: auto;
-  border-bottom: 1px solid var(--gray-150);
-}
-
-.inspector-tab {
-  display: inline-flex;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: 5px;
-  padding: 6px 8px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--color-text-secondary);
-  font-size: 11px;
-  cursor: pointer;
-}
-
-.inspector-tab:hover {
-  background: var(--gray-100);
-  color: var(--color-text);
-}
-
-.inspector-tab.active {
-  background: var(--main-30);
-  color: var(--main-700);
-  font-weight: 600;
-}
-
-.tab-count {
-  min-width: 15px;
-  padding: 0 4px;
-  border-radius: 999px;
-  background: var(--color-warning-500);
-  color: var(--gray-0);
-  font-size: 9px;
-  line-height: 15px;
-}
-
-.inspector-content {
+.panel-scroll {
   min-height: 0;
   flex: 1;
-}
-
-.panel-scroll {
-  height: 100%;
-  padding: 12px 14px 20px;
+  padding: 16px 18px 24px;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
 
-.inspector-backdrop {
-  display: none;
+.run-drawer-backdrop {
+  position: fixed;
+  z-index: 90;
+  inset: 0;
+  border: 0;
+  background: rgba(0, 0, 0, 0.22);
+}
+
+.run-detail-drawer {
+  position: fixed;
+  z-index: 95;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  width: min(560px, 94vw);
+  flex-direction: column;
+  border-left: 1px solid var(--gray-200);
+  background: var(--gray-0);
+  box-shadow: -12px 0 30px rgba(0, 0, 0, 0.14);
+}
+
+.run-drawer-head {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 16px 12px;
+  border-bottom: 1px solid var(--gray-150);
+}
+
+.run-drawer-head h2 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.run-drawer-head p {
+  margin: 4px 0 0;
+  color: var(--color-text-tertiary);
+  font-size: 11px;
+}
+
+.run-drawer-content {
+  min-height: 0;
+  flex: 1;
+  padding: 14px 16px 22px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .page-state,
@@ -1065,49 +1095,11 @@ onUnmounted(() => {
   }
 }
 
-@media (max-width: 1119px) {
-  .bot-inspector {
-    position: fixed;
-    z-index: 80;
+@media @phone-layout {
+  .run-detail-drawer {
     top: 0;
     right: 0;
-    bottom: 0;
-    display: flex;
-    width: min(420px, 94vw);
-    max-width: none;
-    visibility: hidden;
-    transform: translateX(102%);
-    border-left: 1px solid var(--gray-200);
-    box-shadow: -12px 0 30px rgba(0, 0, 0, 0.12);
-    pointer-events: none;
-    transition:
-      transform 0.2s ease,
-      visibility 0s linear 0.2s;
-  }
-
-  .bot-inspector.is-open {
-    visibility: visible;
-    transform: translateX(0);
-    pointer-events: auto;
-    transition-delay: 0s;
-  }
-
-  .inspector-close {
-    display: inline-flex;
-  }
-
-  .inspector-backdrop {
-    position: fixed;
-    z-index: 70;
-    inset: 0;
-    display: block;
-    border: 0;
-    background: rgba(0, 0, 0, 0.2);
-  }
-}
-
-@media @phone-layout {
-  .bot-inspector {
+    left: 0;
     width: 100vw;
     height: var(--app-viewport-height, 100dvh);
     bottom: auto;
@@ -1117,36 +1109,26 @@ onUnmounted(() => {
     border-left: 0;
   }
 
-  .inspector-head {
+  .run-drawer-head {
     padding: 8px 8px 6px 12px;
   }
 
-  .inspector-head h2 {
+  .run-drawer-head h2 {
     font-size: 15px;
   }
 
-  .inspector-close {
+  .run-drawer-head .icon-btn {
     width: @touch-target;
     min-width: @touch-target;
     height: @touch-target;
   }
 
-  .inspector-tabs {
-    padding: 0 8px 6px;
-    scrollbar-width: none;
+  .panel-toolbar {
+    align-items: flex-start;
+    padding: 8px 12px;
   }
 
-  .inspector-tabs::-webkit-scrollbar {
-    display: none;
-  }
-
-  .inspector-tab {
-    min-height: @touch-target;
-    padding-right: 10px;
-    padding-left: 10px;
-    font-size: 12px;
-  }
-
+  .run-drawer-content,
   .panel-scroll {
     padding: 10px 12px 16px;
   }
@@ -1220,10 +1202,6 @@ onUnmounted(() => {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .bot-inspector {
-    transition: none;
-  }
-
   .spinning {
     animation: none;
   }

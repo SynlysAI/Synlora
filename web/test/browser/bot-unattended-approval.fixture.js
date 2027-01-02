@@ -12,6 +12,7 @@ import BotGovernancePanel from '@/components/bots/BotGovernancePanel.vue'
 import BotSettingsView from '@/views/BotSettingsView.vue'
 import { botApi } from '@/apis/bot_api'
 import { useThemeStore } from '@/stores/theme'
+import { workbenchProjection, workbenchToolTiers } from './botWorkbenchProjection.js'
 
 const params = new URLSearchParams(window.location.search)
 const view = params.get('view') === 'governance' ? 'governance' : 'settings'
@@ -159,8 +160,15 @@ const backendError = (status, code, message) =>
     response: { status, data: { detail: { code, message } } }
   })
 
-botApi.listInstances = async () => ({ instances: [clone(instance)], plane_account_linked: true })
+botApi.listInstances = async () => ({
+  instances: [clone(instance)],
+  projections: [workbenchProjection(instance)],
+  plane_account_linked: true
+})
 botApi.getInstance = async () => clone(instance)
+botApi.getWorkbenchProjection = async () => ({
+  projections: [workbenchProjection(instance)]
+})
 botApi.getDefinition = async () => ({
   bot_slug: instance.bot_slug,
   name: instance.display.name,
@@ -173,7 +181,7 @@ botApi.getDefinition = async () => ({
   context: {}
 })
 botApi.listTeamOptions = async () => ({ departments: [], users: [] })
-botApi.listTemplates = async () => ({ templates: [] })
+botApi.listTemplates = async () => ({ templates: [], tool_tiers: clone(workbenchToolTiers) })
 botApi.listScopeOptions = async () => ({
   workspace_id: 'ws-1',
   authority: { is_main_pi: false, is_research_admin: false },

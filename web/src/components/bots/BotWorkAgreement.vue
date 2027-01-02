@@ -33,10 +33,11 @@ import { ChevronDown } from '@lucide/vue'
 import { botWorkAgreement } from '@/utils/botPresentation'
 
 const props = defineProps({
-  instance: { type: Object, required: true }
+  instance: { type: Object, required: true },
+  projection: { type: Object, default: null }
 })
 
-const items = computed(() => botWorkAgreement(props.instance))
+const items = computed(() => botWorkAgreement(props.instance, props.projection))
 const expanded = ref(false)
 </script>
 

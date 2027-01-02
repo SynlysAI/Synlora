@@ -147,7 +147,6 @@ import BotScopeApprovalsPanel from '@/components/bots/BotScopeApprovalsPanel.vue
 import ExtensionCardGrid from '@/components/extensions/ExtensionCardGrid.vue'
 import InfoCard from '@/components/shared/InfoCard.vue'
 import { useBotsStore } from '@/stores/bots'
-import { botUsesPlane } from '@/utils/botRuns'
 import { botSettingsHref } from '@/utils/botNavigation'
 import { botDisplayName } from '@/utils/bot_mentions'
 import {
@@ -180,6 +179,7 @@ const initialSourceMode = computed(() => {
 const initialWorkspaceId = computed(() => String(route.query.workspace_id || ''))
 
 const sortedInstances = computed(() => sortBotInstances(instances.value))
+const projectionFor = (instance) => botsStore.getProjection(instance?.instance_id)
 
 const needsYou = (instance) => Number(instance.counts?.needs_you || 0)
 const botMeta = (instance) => {
@@ -188,7 +188,11 @@ const botMeta = (instance) => {
   }
   if (instance.status === 'PENDING_BINDING') return '等待接入 Plane'
   if (instance.status === 'PAUSED') return '已暂停'
-  if (botUsesPlane(instance) && !instance.plane_workspace && planeAccountLinked.value) {
+  if (
+    projectionFor(instance)?.identity?.has_plane_capabilities === true &&
+    !instance.plane_workspace &&
+    planeAccountLinked.value
+  ) {
     return '未接入 Plane 工作区'
   }
   const counts = instance.counts || {}
@@ -233,7 +237,7 @@ const cardStatus = (instance) => {
   }
 }
 const capabilityTags = (instance) => {
-  const labels = botCapabilityLabel(instance)
+  const labels = botCapabilityLabel(projectionFor(instance))
     .split('·')
     .map((item) => item.trim())
     .filter(Boolean)

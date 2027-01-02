@@ -15,7 +15,7 @@
       <Lock :size="14" aria-hidden="true" />
       <span>Plane 型定时与事件自动化已暂停；先接入工作区后恢复。</span>
     </div>
-    <p v-if="instance.automation_state !== 'none'" class="boundary-note">
+    <p v-if="projection?.automation?.entry?.available" class="boundary-note">
       无人值守只在授权范围内只读运行；事件自动化按增量发现，没有新增不启动；夜间记忆整理由记忆维护接管。
     </p>
 
@@ -303,6 +303,7 @@ import {
 
 const props = defineProps({
   instance: { type: Object, required: true },
+  projection: { type: Object, default: null },
   canManage: { type: Boolean, default: false }
 })
 const emit = defineEmits(['changed', 'open-items'])
@@ -420,21 +421,17 @@ const describeDraft = () => {
 }
 
 const blockedReason = computed(() => {
-  if (props.instance.status !== 'ACTIVE')
-    return '实例当前不可运行，暂停或失效时不能新建或修改自动化。'
-  if (props.instance.automation_state === 'none') return '该 Bot 仅支持人工派发，不提供自动化。'
-  if (props.instance.automation_state === 'blocked') return '这个 Bot 的自动化在当前配置下不可用。'
-  if (props.instance.automation_state !== 'approved')
-    return '这个 Bot 的自动化尚未获得批准，暂时不能新建。'
-  return ''
+  const create = props.projection?.automation?.create
+  if (!create) return '自动化适用性尚未加载。'
+  return create.available ? '' : create.reason || '当前不能新建自动化。'
 })
 
 const needsPlaneBinding = computed(() =>
-  botAutomationNeedsPlane(props.instance)
+  botAutomationNeedsPlane(props.instance, props.projection)
 )
-const canCreateAutomation = computed(() => !needsPlaneBinding.value)
+const canCreateAutomation = computed(() => !blockedReason.value)
 const automationReason = (automation) =>
-  botAutomationBoundary(props.instance, automation)
+  botAutomationBoundary(props.instance, automation, props.projection)
 const automationBlocked = (automation) => Boolean(automationReason(automation))
 
 const paramSpecs = computed(() => {

@@ -7,6 +7,7 @@ import '@/assets/css/main.css'
 import BotsView from '@/views/BotsView.vue'
 import BotSettingsView from '@/views/BotSettingsView.vue'
 import { botApi } from '@/apis/bot_api'
+import { workbenchProjection, workbenchToolTiers } from './botWorkbenchProjection.js'
 
 const params = new URLSearchParams(window.location.search)
 const scenario = params.get('scenario') || 'empty'
@@ -200,7 +201,10 @@ const state = {
   workspacePayloads: []
 }
 
-if (scenario === 'items') {
+if (scenario === 'workspace-readonly') {
+  state.instance.can_manage = false
+}
+if (scenario === 'items' || scenario === 'item-detail') {
   state.items = [approvalItem, activeItem, suggestedItem, failedItem]
   state.chat = [approvalItem, activeItem, failedItem]
   state.instance.counts = { needs_you: 1, in_progress: 1, suggested: 1, planned: 0 }
@@ -217,6 +221,23 @@ if (scenario === 'timeline') {
   state.instance.counts = { needs_you: 0, in_progress: 1, suggested: 0, planned: 0 }
 }
 if (scenario === 'weekly') {
+  state.instance = clone(instance)
+  state.instance.bot_slug = 'plane-weekly-report'
+  state.instance.display.name = '个人周报'
+  state.instance.automation_state = 'none'
+  state.instance.bot.capabilities.roles = ['research.weekly_report']
+  state.instance.bot.capabilities.result_kind = 'report'
+}
+if (scenario === 'chain-task') {
+  state.instance = clone(instance)
+  state.instance.bot_slug = 'plane-chain-task'
+  state.instance.display.name = '科研任务助手'
+  state.instance.automation_state = 'none'
+  state.instance.bot.capabilities.roles = []
+  state.instance.bot.capabilities.requires_tools = ['research.read']
+  state.instance.bot.capabilities.result_kind = 'report'
+}
+if (scenario === 'report-capabilities') {
   state.instance = clone(instance)
   state.instance.bot_slug = 'plane-weekly-report'
   state.instance.display.name = '个人周报'
@@ -360,12 +381,237 @@ if (scenario === 'workspace-scope-resume') {
 }
 
 let dispatchSequence = 0
+const capability = (capabilityId, version, title, description, actionKey, overrides = {}) => ({
+  capability_id: capabilityId,
+  version,
+  provider: 'plane',
+  protocol_version: 1,
+  title,
+  description,
+  action_key: actionKey,
+  target_kinds: [],
+  delivery_kinds: ['DOMAIN_OBJECT'],
+  required_confirmation_rules: [],
+  risk: 'medium',
+  reversible: true,
+  unattended_policy: 'approval_required',
+  lifecycle: 'active',
+  available: true,
+  reason_code: '',
+  reason: '',
+  ...overrides
+})
+const catalogItems = () => {
+  if (scenario === 'chain-task') {
+    return [
+      capability(
+        'plane.chain_task.create',
+        '1',
+        '创建科研任务',
+        '在指定课题阶段创建一项科研任务。',
+        'chain_task.create',
+        { target_kinds: ['research_chain'] }
+      ),
+      capability(
+        'plane.chain_task.complete',
+        '1',
+        '完成科研任务',
+        '由当前负责人完成一项科研任务。',
+        'chain_task.complete',
+        { target_kinds: ['chain_task'] }
+      ),
+      capability(
+        'plane.chain_task.cancel',
+        '1',
+        '取消科研任务',
+        '由课题管理者取消一项科研任务。',
+        'chain_task.cancel',
+        {
+          target_kinds: ['chain_task'],
+          required_confirmation_rules: ['plane.chain_task.cancel.confirmation.v1'],
+          risk: 'high',
+          reversible: false,
+          unattended_policy: 'forbidden'
+        }
+      )
+    ]
+  }
+  if (scenario === 'weekly' || scenario === 'report-capabilities') {
+    return [
+      capability(
+        'plane.report.save_draft',
+        '1',
+        '保存周报草稿',
+        '把完整 Markdown 正文保存到本人的可编辑周报。',
+        'report.save_draft',
+        { target_kinds: ['periodic_report'] }
+      ),
+      capability(
+        'plane.report.submit',
+        '1',
+        '提交周报',
+        '提交本人的完整周报，创建正式快照和审阅路由。',
+        'report.submit',
+        {
+          target_kinds: ['periodic_report'],
+          required_confirmation_rules: ['plane.report.submit.confirmation.v1'],
+          risk: 'high',
+          reversible: false,
+          unattended_policy: 'forbidden'
+        }
+      ),
+      capability(
+        'plane.example.unavailable',
+        '1',
+        '示例不可用能力',
+        '能力当前不可用，但保留目录条目与原因。',
+        'example.unavailable',
+        {
+          lifecycle: 'retired',
+          available: false,
+          reason_code: 'capability_unavailable',
+          reason: '能力当前不可用。'
+        }
+      )
+    ]
+  }
+  return []
+}
+const projectionFor = (current) =>
+  workbenchProjection(current, {
+    projection: {
+      identity: {
+        requires_plane_workspace: Boolean(current.plane_workspace),
+        has_plane_capabilities: Boolean(current.plane_workspace),
+        roles: Array.isArray(current.bot?.capabilities?.roles)
+          ? current.bot.capabilities.roles.map((role) => ({
+              key: role,
+              label:
+                {
+                  'research.weekly_report': '周报',
+                  'research.topic_patrol': '课题巡检'
+                }[role] || role
+            }))
+          : [],
+        tools: Array.isArray(current.bot?.capabilities?.requires_tools)
+          ? current.bot.capabilities.requires_tools.map((tool) => ({
+              key: tool,
+              label: tool === 'research.read' ? '科研只读' : tool
+            }))
+          : [],
+        capability_items: Array.isArray(current.bot?.capabilities?.requires_tools)
+          ? current.bot.capabilities.requires_tools.map((tool) => ({
+              key: tool,
+              label: tool === 'research.read' ? '科研只读' : tool
+            }))
+          : []
+      },
+      ...(current.bot_slug === 'plane-weekly-report'
+        ? { chat: { dispatch_form: { kind: 'weekly_report' } } }
+        : {}),
+      settings: {
+        capabilities: {
+          declaration: {
+            roles: Array.isArray(current.bot?.capabilities?.roles)
+              ? current.bot.capabilities.roles.map((role) => ({
+                  key: role,
+                  label:
+                    {
+                      'research.weekly_report': '周报',
+                      'research.topic_patrol': '课题巡检'
+                    }[role] || role
+                }))
+              : [],
+            tools: Array.isArray(current.bot?.capabilities?.requires_tools)
+              ? current.bot.capabilities.requires_tools.map((tool) => ({
+                  key: tool,
+                  label: tool === 'research.read' ? '科研只读' : tool
+                }))
+              : [],
+            available_tools: [
+              { key: 'research.read', label: '科研只读' },
+              { key: 'research.experiment_read', label: '实验只读' },
+              { key: 'administrative.read', label: '行政只读' },
+              { key: 'workspace.read', label: '工作区只读' },
+              { key: 'workspace.propose', label: '工作区写提案' },
+              { key: 'research.propose', label: '科研写提案' }
+            ]
+          },
+          catalog: {
+            available: true,
+            reason_code: '',
+            reason: '',
+            catalog_revision: 'fixture-catalog',
+            items: catalogItems()
+          }
+        }
+      }
+    }
+  })
 botApi.listInstances = async () => ({
   instances: [clone(state.instance)],
+  projections: [projectionFor(state.instance)],
   plane_account_linked: true
 })
 botApi.getInstance = async () => {
   state.getInstanceCalls += 1
+  return clone(state.instance)
+}
+botApi.getWorkbenchProjection = async () => ({
+  projections: [projectionFor(state.instance)]
+})
+botApi.getDefinition = async () => {
+  if (scenario === 'workspace-readonly') {
+    throw Object.assign(new Error('无权读取定义'), {
+      status: 403,
+      response: {
+        status: 403,
+        data: { detail: { code: 'bot_forbidden', message: '无权读取定义' } }
+      }
+    })
+  }
+  return {
+    bot_slug: state.instance.bot_slug,
+    name: state.instance.display?.name || state.instance.bot_slug,
+    description: state.instance.bot?.purpose || '',
+    origin: 'preset',
+    editable: false,
+    bot: clone(state.instance.bot || {}),
+    editable_bot: null,
+    context: {}
+  }
+}
+botApi.listScopeOptions = async () => ({
+  units: [],
+  requestable_units: [],
+  all_workspace_allowed: false,
+  is_administrative: false
+})
+botApi.getGovernance = async () => ({
+  scope: {
+    org_unit_ids: [],
+    all_workspace: false,
+    member_count: 0,
+    pending: false,
+    stale: false
+  },
+  approval: null,
+  admin_archive: null
+})
+botApi.refreshScope = async () => botApi.getGovernance()
+botApi.updateInstance = async (_instanceId, payload) => {
+  if ('memory_enabled' in payload) state.instance.memory_enabled = Boolean(payload.memory_enabled)
+  if ('memory_upkeep_enabled' in payload) {
+    state.instance.memory_upkeep_enabled = Boolean(payload.memory_upkeep_enabled)
+  }
+  if ('approval_mode' in payload) state.instance.approval_mode = payload.approval_mode
+  if ('concurrency_limit' in payload) state.instance.concurrency_limit = payload.concurrency_limit
+  if ('daily_unattended_limit' in payload) {
+    state.instance.daily_unattended_limit = payload.daily_unattended_limit
+  }
+  if (payload.display) state.instance.display = { ...state.instance.display, ...payload.display }
+  if (payload.visibility) state.instance.visibility = payload.visibility
+  state.instance.revision = Number(state.instance.revision || 1) + 1
   return clone(state.instance)
 }
 botApi.listChat = async () => {
@@ -376,6 +622,7 @@ botApi.listChat = async () => {
   }
   return { items: clone(state.chat) }
 }
+botApi.listProposals = async () => ({ proposals: [] })
 botApi.listItems = async () => {
   state.listItemsCalls += 1
   if (state.failItemsOnce) {
@@ -548,7 +795,10 @@ botApi.restoreMemory = async (_instanceId, revision) => {
   const detail = state.memoryRevisions[revision]
   return botApi.saveMemory('bot-1', detail?.content || '')
 }
-botApi.listTemplates = async () => ({ templates: clone(state.templates) })
+botApi.listTemplates = async () => ({
+  templates: clone(state.templates),
+  tool_tiers: clone(workbenchToolTiers)
+})
 botApi.listTeamOptions = async () => ({ departments: [], users: [] })
 botApi.attachWorkspace = async () => clone(state.instance)
 botApi.listPlaneWorkspaces = async () => ({ workspaces: [] })
@@ -653,6 +903,12 @@ if (scenario === 'workspace-readonly') {
   await router.push('/bots/bot-1/settings/workspace?manage=1')
 } else if (scenario === 'workspace-settings') {
   await router.push('/bots/bot-1/settings/workspace?manage=1')
+} else if (scenario === 'report-capabilities' || scenario === 'chain-task') {
+  await router.push('/bots/bot-1/settings/capabilities?manage=1')
+} else if (scenario === 'runs-detail') {
+  await router.push('/bots/bot-1?panel=runs')
+} else if (scenario === 'item-detail') {
+  await router.push('/bots/bot-1?panel=items&item=item-approval')
 } else if (scenario === 'memory') await router.push('/bots/bot-1?panel=memory')
 else if (scenario === 'automation') await router.push('/bots/bot-1?panel=automations')
 else await router.push('/bots/bot-1')
