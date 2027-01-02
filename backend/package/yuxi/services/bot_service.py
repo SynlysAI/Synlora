@@ -286,11 +286,31 @@ def effective_notification_config(instance: BotInstance) -> dict[str, Any]:
         base = defaults.get(section) if isinstance(defaults, dict) else None
         extra = overrides.get(section) if isinstance(overrides, dict) else None
         if isinstance(base, dict) or isinstance(extra, dict):
-            merged[section] = {
-                **(base if isinstance(base, dict) else {}),
-                **(extra if isinstance(extra, dict) else {}),
-            }
-    return merged
+            merged[section] = _merge_notification_section(
+                section,
+                base if isinstance(base, dict) else {},
+                extra if isinstance(extra, dict) else {},
+            )
+    return parse_notification_config(merged)
+
+
+def _merge_notification_section(
+    section: str,
+    base: dict[str, Any],
+    extra: dict[str, Any],
+) -> dict[str, Any]:
+    """按模式合并覆盖值；切换选择器模式时丢弃默认值里不适用的旧字段。"""
+    if section not in {"recipients", "escalation"}:
+        return {**base, **extra}
+    selector_fields = {"mode", "roles", "user_ids"} if section == "recipients" else {"mode", "roles"}
+    incoming_mode = extra.get("mode")
+    base_mode = base.get("mode", "owner")
+    inherited = (
+        {key: value for key, value in base.items() if key not in selector_fields}
+        if incoming_mode and incoming_mode != base_mode
+        else base
+    )
+    return {**inherited, **extra}
 
 
 def _merge_notification_overrides(existing: Any, patch: dict[str, Any]) -> dict[str, Any]:
@@ -301,6 +321,10 @@ def _merge_notification_overrides(existing: Any, patch: dict[str, Any]) -> dict[
         if not isinstance(values, dict):
             continue
         current = merged.get(section) if isinstance(merged.get(section), dict) else {}
+        if section in {"recipients", "escalation"} and "mode" in values:
+            selector_fields = {"mode", "roles", "user_ids"} if section == "recipients" else {"mode", "roles"}
+            if current.get("mode") != values.get("mode"):
+                current = {key: value for key, value in current.items() if key not in selector_fields}
         merged[section] = {**current, **deepcopy(values)}
     return merged
 
@@ -2421,6 +2445,10 @@ async def create_instance(
             raise BotError("bot_request_conflict", "该 request_id 已用于已裁决的范围申请，请重新提交")
     if upkeep_enabled:
         await _ensure_memory_maintenance_plan(db, instance=instance, now=now)
+    try:
+        effective_notification_config(instance)
+    except BotDeclarationError as exc:
+        raise BotError("bot_invalid_request", f"通知配置与声明不兼容：{exc}") from exc
     if commit:
         await db.commit()
         if plane_workspace:
@@ -2804,6 +2832,11 @@ async def update_instance(
         if approval.status != "PENDING":
             # request_id 命中已裁决的历史申请时，create 会原样返回它；范围待审批却没有待裁决申请。
             raise BotError("bot_request_conflict", "该 request_id 已用于已裁决的范围申请，请重新提交")
+    try:
+        effective_notification_config(instance)
+    except BotDeclarationError as exc:
+        await db.rollback()
+        raise BotError("bot_invalid_request", f"通知配置不合法：{exc}") from exc
     await db.commit()
 
     if old_plane_ws and (visibility_changed or new_plane_ws != old_plane_ws):
@@ -3330,6 +3363,11 @@ async def update_bot_definition(
         )
         instance.manifest_snapshot = published
         instance.manifest_revision = declaration_revision(published)
+        try:
+            effective_notification_config(instance)
+        except BotDeclarationError as exc:
+            await db.rollback()
+            raise BotError("bot_definition_invalid", f"通知默认值与实例配置不兼容：{exc}") from exc
     instance.revision = int(instance.revision) + 1
     instance.last_request_id = request_id
     instance.last_intent_hash = intent_hash

@@ -168,6 +168,22 @@ def test_manual_projection_omits_automation_entry_and_keeps_run_limits():
     assert payload["automation"]["run_block"]["reason_code"] == "automation_not_declared"
 
 
+def test_notification_module_requires_plane_binding():
+    """通知选择器由 Plane 拥有；未绑定实例不展示空的通知模块。"""
+    unbound = _project(_instance({}))
+    notification_module = next(module for module in unbound["settings"]["modules"] if module["id"] == "notifications")
+    assert notification_module["available"] is False
+    assert notification_module["reason_code"] == "plane_binding_required"
+    assert unbound["settings"]["notifications"] == {
+        "available": False,
+        "reason_code": "plane_binding_required",
+        "reason": "通知收件人与角色需要实例先接入 Plane 工作区。",
+    }
+
+    bound = _project(_instance({}, plane_workspace_id="workspace-1"))
+    assert bound["settings"]["notifications"]["available"] is True
+
+
 def test_blocked_automation_keeps_its_own_reason_for_entry_create_and_run():
     """阻塞自动化既保留入口用于查看原因，也不把原因误报成未批准。"""
     payload = _project(_instance({}), state="blocked")

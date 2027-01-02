@@ -92,3 +92,28 @@ test('切离角色模式会清掉旧角色，切回时不会复活已保存过�
   assert.deepEqual(sanitized.recipients.roles, [])
   assert.equal(sanitized.recipients.mode, 'owner')
 })
+
+test('具体成员模式保留 user_ids，切离后清空并只提交变化字段', () => {
+  const userId = '22222222-2222-4222-8222-222222222222'
+  const notification = cloneBotNotification({
+    recipients: {
+      mode: 'users',
+      roles: ['mentor'],
+      user_ids: [userId],
+      include_owner: false
+    },
+    escalation: { enabled: true, after_hours: 24, mode: 'owner', roles: [] },
+    limits: { daily_cap: 5, cooldown_hours: 24 }
+  })
+  assert.deepEqual(notification.recipients.user_ids, [userId])
+  assert.deepEqual(sanitizeBotNotification(notification).recipients.roles, [])
+
+  const baseline = cloneBotNotification({
+    recipients: { mode: 'users', user_ids: [], include_owner: false }
+  })
+  const patch = buildBotNotificationPatch(notification, baseline)
+  assert.deepEqual(patch, { recipients: { mode: 'users', user_ids: [userId] } })
+
+  notification.recipients.mode = 'owner'
+  assert.deepEqual(sanitizeBotNotification(notification).recipients.user_ids, [])
+})

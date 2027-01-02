@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import pytest
-from yuxi.agents.bot_manifest import BotDeclarationError, parse_notification_config
+from yuxi.agents.bot_manifest import (
+    BotDeclarationError,
+    parse_bot_declaration,
+    parse_notification_config,
+)
 from yuxi.services import bot_service
 from yuxi.services.bot_errors import BotError
 from yuxi.storage.postgres.models_business import BotInstance
@@ -77,6 +81,63 @@ def test_parse_notification_config_accepts_empty_and_rejects_bad_shapes():
         parse_notification_config({"limits": {"daily_cap": 101}})
 
 
+def test_instance_notification_accepts_named_users_without_expanding_declaration_defaults():
+    """实例覆盖可保存具体成员；声明默认词表仍只允许启用者、可问范围与角色。"""
+    user_id = "11111111-1111-4111-8111-111111111111"
+    parsed = parse_notification_config(
+        {
+            "recipients": {
+                "mode": "users",
+                "user_ids": [user_id.upper()],
+                "include_owner": False,
+            }
+        }
+    )
+
+    assert parsed == {
+        "recipients": {
+            "mode": "users",
+            "user_ids": [user_id],
+            "include_owner": False,
+        }
+    }
+    with pytest.raises(BotDeclarationError):
+        parse_notification_config(
+            {
+                "recipients": {
+                    "mode": "users",
+                    "user_ids": ["not-a-uuid"],
+                }
+            }
+        )
+    with pytest.raises(BotDeclarationError):
+        parse_notification_config({"recipients": {"mode": "owner", "user_ids": [user_id]}})
+    with pytest.raises(BotDeclarationError):
+        parse_notification_config(
+            {
+                "recipients": {
+                    "mode": "users",
+                    "user_ids": [user_id, user_id.upper()],
+                }
+            }
+        )
+    with pytest.raises(BotDeclarationError):
+        parse_bot_declaration(
+            {
+                "schema": "synlora-bot-manifest.v2",
+                "purpose": "测试声明默认值",
+                "avatar": {"kind": "builtin", "key": "general-bot"},
+                "category": "general",
+                "notification_defaults": {
+                    "recipients": {
+                        "mode": "users",
+                        "user_ids": [user_id],
+                    }
+                },
+            }
+        )
+
+
 def test_validate_notification_wraps_declaration_error_as_bot_error():
     """用例层把声明错误收敛为 ``bot_invalid_request``，合法覆盖原样返回。"""
     with pytest.raises(BotError) as excinfo:
@@ -109,6 +170,63 @@ def test_notification_config_merges_declaration_defaults_and_instance_overrides(
     assert "channels" not in merged
 
 
+def test_mode_override_replaces_declaration_selector_instead_of_creating_invalid_mix():
+    """声明默认角色与实例 users 覆盖合并后只保留 users 字段，绑定载荷可直接被 Plane 接受。"""
+    user_id = "11111111-1111-4111-8111-111111111111"
+    instance = _instance(
+        manifest_snapshot={
+            "notification_defaults": {
+                "recipients": {
+                    "mode": "roles",
+                    "roles": ["mentor", "main_pi"],
+                    "include_owner": True,
+                },
+                "escalation": {
+                    "enabled": True,
+                    "after_hours": 24,
+                    "mode": "roles",
+                    "roles": ["main_pi"],
+                },
+            }
+        },
+        notification_config={
+            "recipients": {
+                "mode": "users",
+                "user_ids": [user_id],
+                "include_owner": False,
+            },
+            "escalation": {"mode": "owner"},
+        },
+    )
+
+    merged = bot_service.effective_notification_config(instance)
+    bind_notification = bot_service.bind_payload(instance)["notification"]
+
+    assert merged["recipients"] == {
+        "mode": "users",
+        "user_ids": [user_id],
+        "include_owner": False,
+    }
+    assert "roles" not in merged["recipients"]
+    assert merged["escalation"] == {
+        "enabled": True,
+        "after_hours": 24,
+        "mode": "owner",
+    }
+    assert bind_notification == merged
+
+
+def test_patch_mode_switch_drops_previous_selector_fields():
+    """从 roles 切到 users 的增量补丁不把旧 roles 留给下一次 Plane 绑定。"""
+    user_id = "11111111-1111-4111-8111-111111111111"
+    merged = bot_service._merge_notification_overrides(
+        {"recipients": {"mode": "roles", "roles": ["mentor"]}},
+        {"recipients": {"mode": "users", "user_ids": [user_id]}},
+    )
+
+    assert merged["recipients"] == {"mode": "users", "user_ids": [user_id]}
+
+
 def test_serialize_instance_and_bind_payload_include_notification():
     """有配置时实例序列化与绑定请求都带 notification；无配置时省略。"""
     instance = _instance(
@@ -127,3 +245,25 @@ def test_serialize_instance_and_bind_payload_include_notification():
     empty = _instance()
     assert "notification" not in bot_service.serialize_instance(empty)
     assert "notification" not in bot_service.bind_payload(empty)
+
+
+def test_serialize_instance_keeps_existing_user_selector_contract_fields():
+    """具体成员配置继续按既有 ``bot-instance.v1`` 形状序列化。"""
+    user_id = "11111111-1111-4111-8111-111111111111"
+    instance = _instance(
+        notification_config={
+            "recipients": {
+                "mode": "users",
+                "user_ids": [user_id],
+                "include_owner": False,
+            }
+        }
+    )
+
+    payload = bot_service.serialize_instance(instance)
+
+    assert payload["notification"]["recipients"] == {
+        "mode": "users",
+        "user_ids": [user_id],
+        "include_owner": False,
+    }

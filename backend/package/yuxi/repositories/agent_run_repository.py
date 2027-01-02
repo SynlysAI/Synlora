@@ -28,6 +28,7 @@ RUN_STATUS_TO_DELIVERY_STATUS = {
 }
 
 TOP_LEVEL_RUN_TYPES = ("chat", "resume")
+MAX_RUN_ATTEMPT_PAGE = 100
 
 
 class AgentRunRepository:
@@ -1068,6 +1069,26 @@ class AgentRunRepository:
             .order_by(AgentRunAttempt.attempt_no.asc(), AgentRunAttempt.id.asc())
         )
         return list(result.scalars().all())
+
+    async def list_recent_run_attempts(
+        self,
+        run_id: str,
+        *,
+        limit: int = MAX_RUN_ATTEMPT_PAGE,
+    ) -> tuple[list[AgentRunAttempt], bool]:
+        """按执行序号返回最近有界 attempt，并标记是否还有更早记录。"""
+        bounded = min(max(1, int(limit)), MAX_RUN_ATTEMPT_PAGE)
+        result = await self.db.execute(
+            select(AgentRunAttempt)
+            .where(AgentRunAttempt.run_id == run_id)
+            .order_by(AgentRunAttempt.attempt_no.desc(), AgentRunAttempt.id.desc())
+            .limit(bounded + 1)
+        )
+        rows = list(result.scalars().all())
+        truncated = len(rows) > bounded
+        recent = rows[:bounded]
+        recent.reverse()
+        return recent, truncated
 
     async def _get_open_attempt(self, run_id: str, *, worker_id: str | None = None) -> AgentRunAttempt | None:
         """读取该 Run 仍开放（未终结）的 attempt；指定 worker 时限定为当前 owner。"""

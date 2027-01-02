@@ -6,12 +6,20 @@
 
 ## v0.43.0.dev1
 
+### Bot 工作台通知选择、待启动队列与 Worker 技术详情
+
+- “通知与升级”现在读取 Plane 当前成员与角色目录，用可搜索、可移除标签的选择器替换逗号输入，并展示当前可投递对象与失效成员的稳定跳过原因。启用者可在具体事项上查看跳过原因；系统不会改投同角色其他人。实例通知按既有 `bot-instance.v1` 接受具体成员 `users`，声明默认值仍保持原有限制，不修改冻结契约或 Plane 仓库。
+- 新增只读 `GET /api/bots/{instance_id}/notification-settings`、`POST /api/bots/{instance_id}/notification-settings/resolve` 与 `GET /api/bots/items/{item_id}/notification-settings`；权限在产品侧仍以 Synlora 管理资格和 Plane 实时复核为准，不可见实例返回 404、越权管理返回 403，响应不包含凭据、Prompt、头像、记忆正文或宿主路径。
+- 新增只读 `GET /api/bots/{instance_id}/execution-queue` 与 `GET /api/bots/items/{item_id}/execution-detail`。待启动队列来自 `bot_outbox_calls(kind=start_run)`，Run 技术详情来自不可变 `agent_run_attempts`，展示等待原因、尝试次数、下次重试、Worker 身份前缀、heartbeat、lease、outcome 与稳定错误分类；不显示 outbox 载荷、意图、Prompt、`error_message` 或模型用量。运行抽屉增加等待启动入口，事项展开增加排队详情和通知跳过原因。
+- 本轮不新增表、列、配置项或 Schema，不修改 `bot-instance.v1`、`bot-item.v1`、`bot-run.v1` 等冻结契约，不部署 92/93。`bot-instance.v1` 与 Plane 17.5.0 当前快照 JSON 相等；既有非实例 vendored 快照漂移与本轮无关。
+- 验证边界：后端完整单测 `3480 passed, 59 skipped`；通知/执行定向单元 `30 passed`、真实 PostgreSQL/HTTP `3 passed`、M4-D 记忆维护与通知合并回归 `12 passed`；`bot-instance.v1` 契约序列化通过。前端全量 `714` 项中 `713` 项通过（既有 `model_context_catalog_sync.test.js` 因容器内缺少 `/backend` 路径失败），`lint:check` 与构建通过；Chromium 在 1280/390 宽度、浅色/深色下执行 123 项检查（含失效成员保存阻断），控制台无错误。真实 Plane 通知 HTTP 投递、真实模型运行、独立 Worker 进程与 92/93 部署未验证。
+
 ### Bot 工作台目录表单、产物入口与结果适配
 
 - 对话与自动化编辑器新增统一任务简报表单，覆盖范围、目标、交付、时间窗与运行参数、写入策略。新增只读 `GET /api/bots/{instance_id}/task-brief-form` 与 `POST .../task-brief-form/resolve`，按调用者可见性或实例管理权限读取 Plane 目录、范围、目标和交付解析结果；候选、字段展示名、截断、不可用原因、风险、可逆性和强制确认规则均由服务端给出。
 - 时间窗复用清单已有的 `automation_defaults.params_schema` 与 `params`，没有声明时返回 `time_window_not_declared`；预览与保存/派发采用同一类型、枚举、长度和数值边界语义。不修改 `bot-instance.v1`、`bot-collaboration.v1`、Plane 仓库或数据库 Schema。自动化保存会在服务端重新解析表单选择，客户端自报的 Plane 交付引用不会落库；已有 Thread 产物在仅修改参数时继续保留，目标变化后旧项目文件引用必须重新解析。
 - 新增统一结果适配器与产物卡：对话、事项、运行和提案只消费适配后的正文与已提交产物，显示所属项目、规范位置、访问范围、版本、更新时间以及真实可用的打开、下载或复制引用动作。内部 JSON 不再进入回答正文；未确认的 `outputs/...` 与相对项目路径继续只作警告，脚本地址、`file:` URI、UNC 路径、`~/` 路径、宿主机路径和失效产物的动作被移除。
-- 原有五个主入口、七组设置、周报派发表单、M4-D 记忆整理和 `?panel=runs`、`?panel=items&item=…`、`?tab=…` 深链保持可用。M5-C 的通知成员/角色、队列与跳过原因、Worker/Run 技术详情以及 M6 领域迁移不在本版本。
+- 原有五个主入口、七组设置、周报派发表单、M4-D 记忆整理和 `?panel=runs`、`?panel=items&item=…`、`?tab=…` 深链保持可用。M5-C 的通知成员/角色、队列与跳过原因、Worker/Run 技术详情由本版本后续条目纳入；M6 领域迁移不在本版本。
 - 验证边界：后端完整单测 `3462 passed, 59 skipped`；M5-B 表单单元 `16 passed`，真实 PostgreSQL/HTTP `7 passed`，自动化写入口、Thread 自动化、四处看看安全约束、人工无人值守拒绝与当前 Thread 绑定相关集成回归 `15 passed`；M4-D 记忆维护回归 `11 passed`；`bot-instance.v1` 契约测试通过；前端全量单测 `708` 项中 `707` 项通过（既有 `model_context_catalog_sync.test.js` 因容器内缺少 `/backend` 路径失败），`lint:check` 与构建通过；真实页面覆盖 1280/390 宽度、浅深色、五个入口与七组设置的键盘路径、无横向溢出、报告/科研任务表单、Thread 默认交付、旧深链、产物动作和未确认路径。真实模型运行、真实 Plane 写入/事件流与 92/93 部署未验证。
 
 ### Bot 工作台统一五个主入口与七组设置投影
@@ -19,7 +27,7 @@
 - 常驻 Bot 详情统一为对话、任务、自动化、记忆与资料、设置五个主入口；运行不再与主入口并列，运行列表与单运行详情改从对话和任务打开的技术详情。对话内过程面板、任务内运行过程展开，以及 `?panel=runs`、`?panel=items&item=…`、`?tab=…` 旧深链继续可用。
 - 设置页按基本资料、可见与可用、能力与默认目标、自动化与限额、通知与升级、高级运行、实例管理七组呈现；旧 `access`、`workspace`、`limits` 地址映射到新模块。夜间记忆整理设置移到「记忆与资料」，`memory_upkeep_enabled` 仍是唯一开关；设置页不再提供第二个入口。
 - 新增只读 `GET /api/bots/workbench-projection`，按调用者可见性返回单个或批量投影；服务端拥有入口/模块适用性、稳定原因、Plane 依赖事实、角色与工具档位展示名、目录能力、目标/交付要求、强制确认、风险、可逆性、无人值守策略和生命周期。仅人工派发实例不显示自动化入口并带 `automation_not_declared`；能力目录不可安装项保留稳定原因，没有目标要求的能力不显示目标配置；默认目标与交付偏好返回 `default_target_not_persisted`。批量投影最多 100 个实例且不读取外部目录，非管理员只返回「可见与可用」与原因。
-- 前端删除角色前缀、工具档位映射与内置角色判断，周报派发表单改由投影声明挂载，公共组件不再按 Bot 名称或模板角色分支。自动化编辑器的事件键与标签保持不变；M5-B 已并入本版本，M5-C 的通知/队列/Worker 详情和 M6 的领域迁移不在本版本内。
+- 前端删除角色前缀、工具档位映射与内置角色判断，周报派发表单改由投影声明挂载，公共组件不再按 Bot 名称或模板角色分支。自动化编辑器的事件键与标签保持不变；M5-B 与 M5-C 已并入本版本，M6 的领域迁移不在本版本内。
 - 本版本不修改 `bot-instance.v1`、`bot-collaboration.v1`、`bot-trigger.v1`、`bot-automation.v1`、Plane 仓库或数据库 Schema，不需要配置迁移。版本升到 `0.43.0.dev1`，同步后端包、Web 包、Compose 与 `uv.lock`；未部署 92/93。取舍见 [工作台骨架决策](./decisions/implemented/2027-01-02-bot-generic-workbench.md)。
 - 验证边界：后端完整单测 `3444 passed, 59 skipped`；工作台投影真实 PostgreSQL/HTTP `6 passed`，单元 `7 passed`；M4-D 记忆维护回归 `11 passed`；`bot-instance.v1` 序列化与 Plane 17.5.0 快照一致。前端 `lint:check` 与构建通过，单测 685 项中 684 项通过（`model_context_catalog_sync.test.js` 因容器内缺少 `/backend` 路径既有失败）；真实页面覆盖 1280/1024/600/390 宽度、浅色与深色、键盘入口与设置分区、目录能力、记忆整理、旧深链和非管理员只读收窄；本地 Plane 17.5.0 真实目录读取与 Synlora 投影命令通过。配置 Plane 目录后的全量快照比对仍有既有的 `bot-automation.v1`、`bot-item.v1`、`bot-trigger.v1`、`synlora-bot-manifest.v2` 漂移，本切片未修改这些冻结契约。未验证真实模型运行、真实 Plane 写入/事件流与 92/93 部署。
 

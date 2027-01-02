@@ -66,4 +66,4 @@ M5-A 已让五个主入口和七组设置由服务端投影驱动，但任务输
 - 后端工作台表单单测 `16 passed`；真实 PostgreSQL/HTTP `7 passed`；自动化写入口、Thread 自动化、四处看看安全约束、人工无人值守拒绝与当前 Thread 绑定相关真实集成回归 `15 passed`；合同序列化 `1 passed`；M4-D 记忆维护 `11 passed`。
 - 前端全量 `test:unit` 为 `708` 项中 `707` 项通过；唯一失败是既有的 `model_context_catalog_sync.test.js`，容器内缺少 `/backend` 路径，与本次改动无关。
 - 真实页面在 `web/test/browser/bot-brief-form.fixture.js` 上验证 1280/390、浅色/深色、五个主入口与七组设置的键盘路径、无横向溢出、报告/科研任务两种表单、Thread 默认交付、产物打开/复制、未确认路径和 `?panel=runs`、`?panel=items&item=…`、`?tab=active` 旧深链；控制台无本次错误。截图保存在本机被忽略的 `docs/vibe/m5b-screenshots/`。
-- 真实 Plane 写入/事件流、真实模型运行和 92/93 部署未验证；M5-C 与 M6 未开始。
+- 真实 Plane 写入/事件流、真实模型运行和 92/93 部署未验证；M5-C 由后续决策记录承接，M6 尚未开始。

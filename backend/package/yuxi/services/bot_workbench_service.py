@@ -265,6 +265,12 @@ def _settings_projection(
     for module_id, label, description in _SETTINGS_MODULES:
         if module_id == "lifecycle" and instance.visibility == "workspace":
             availability = _availability(False, "workspace_managed_access", "工作区实例由工作区管理上下架。")
+        elif module_id == "notifications" and not instance.plane_workspace_id:
+            availability = _availability(
+                False,
+                "plane_binding_required",
+                "通知收件人与角色需要实例先接入 Plane 工作区。",
+            )
         elif management_only and module_id != "availability":
             availability = _availability(
                 False,
@@ -301,6 +307,7 @@ def _settings_projection(
     }
     if management_only:
         return settings
+    notifications = next(module for module in modules if module["id"] == "notifications")
     settings.update(
         {
             "capabilities": {
@@ -323,7 +330,11 @@ def _settings_projection(
                 "reason": automation["entry"]["reason"],
             },
             "limits": _availability(True),
-            "notifications": _availability(True),
+            "notifications": _availability(
+                notifications["available"],
+                notifications["reason_code"],
+                notifications["reason"],
+            ),
             "advanced": _availability(True),
         }
     )

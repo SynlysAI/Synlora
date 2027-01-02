@@ -72,6 +72,31 @@ export const botApi = {
       payload
     ),
 
+  /** 读取通知目录、当前收件人与资格跳过原因。 */
+  getNotificationSettings: (instanceId) =>
+    apiGet(`/api/bots/${encodeURIComponent(instanceId)}/notification-settings`),
+
+  /** 只读预览待保存的通知成员或角色选择。 */
+  resolveNotificationSelection: (instanceId, payload) =>
+    apiPost(
+      `/api/bots/${encodeURIComponent(instanceId)}/notification-settings/resolve`,
+      payload
+    ),
+
+  /** 读取当前事项的通知命中与跳过原因；仅管理者可用。 */
+  getItemNotificationSettings: (itemId) =>
+    apiGet(`/api/bots/items/${encodeURIComponent(itemId)}/notification-settings`),
+
+  /** 读取实例等待启动的运行队列。 */
+  getExecutionQueue: (instanceId, limit = 100) =>
+    apiGet(
+      `/api/bots/${encodeURIComponent(instanceId)}/execution-queue${queryString({ limit })}`
+    ),
+
+  /** 读取事项的待启动队列、Run 与 Worker attempt 技术详情。 */
+  getItemExecutionDetail: (itemId) =>
+    apiGet(`/api/bots/items/${encodeURIComponent(itemId)}/execution-detail`),
+
   /** 聚合当前用户可问实例的待处理 / 进行中事项。 */
   listOverviewItems: (params = {}) =>
     apiGet(

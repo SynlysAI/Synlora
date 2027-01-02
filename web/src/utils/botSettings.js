@@ -3,6 +3,9 @@ export const cloneBotNotification = (notification = {}) => ({
   recipients: {
     mode: notification.recipients?.mode || 'owner',
     roles: Array.isArray(notification.recipients?.roles) ? [...notification.recipients.roles] : [],
+    user_ids: Array.isArray(notification.recipients?.user_ids)
+      ? [...notification.recipients.user_ids]
+      : [],
     include_owner: notification.recipients?.include_owner !== false
   },
   escalation: {
@@ -21,6 +24,7 @@ export const cloneBotNotification = (notification = {}) => ({
 export const sanitizeBotNotification = (notification = {}) => {
   const current = cloneBotNotification(notification)
   if (current.recipients.mode !== 'roles') current.recipients.roles = []
+  if (current.recipients.mode !== 'users') current.recipients.user_ids = []
   if (current.escalation.mode !== 'roles') current.escalation.roles = []
   return current
 }
@@ -28,15 +32,22 @@ export const sanitizeBotNotification = (notification = {}) => {
 /** 构造通知局部补丁；模式切走后不保留无意义的旧角色列表。 */
 export const buildBotNotificationPatch = (notification, baseline = {}) => {
   const current = sanitizeBotNotification(notification)
+  const normalizedBaseline = sanitizeBotNotification(baseline)
   const patch = {}
   for (const section of ['recipients', 'escalation', 'limits']) {
     const changed = {}
     for (const key of Object.keys(current[section] || {})) {
-      if (JSON.stringify(current[section][key]) !== JSON.stringify(baseline[section]?.[key])) {
+      if (
+        JSON.stringify(current[section][key]) !==
+        JSON.stringify(normalizedBaseline[section]?.[key])
+      ) {
         changed[key] = current[section][key]
       }
     }
-    if (changed.roles !== undefined && changed.mode === undefined) {
+    if (
+      (changed.roles !== undefined || changed.user_ids !== undefined) &&
+      changed.mode === undefined
+    ) {
       changed.mode = current[section].mode
     }
     if (Object.keys(changed).length) patch[section] = changed

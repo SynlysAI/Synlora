@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import uuid
 from typing import Annotated, Any, Literal, Self
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -306,6 +307,43 @@ class _NotificationRecipients(_DeclarationModel):
         return self
 
 
+class _InstanceNotificationRecipients(_DeclarationModel):
+    """实例通知收件人；在声明默认值之外允许按既有实例契约指定成员。"""
+
+    mode: Literal["owner", "ask_scope", "roles", "users"] = "owner"
+    roles: _Identifiers = Field(default_factory=list)
+    user_ids: Annotated[list[_NonBlankText], AfterValidator(_unique_identifiers), Field(max_length=100)] = Field(
+        default_factory=list
+    )
+    include_owner: bool = True
+
+    @field_validator("user_ids")
+    @classmethod
+    def _validate_user_ids(cls, values: list[str]) -> list[str]:
+        normalized: list[str] = []
+        for value in values:
+            try:
+                user_id = str(uuid.UUID(value))
+            except ValueError as exc:
+                raise ValueError("user_ids 必须是 UUID") from exc
+            if user_id in normalized:
+                raise ValueError("user_ids 不得重复")
+            normalized.append(user_id)
+        return normalized
+
+    @model_validator(mode="after")
+    def _validate_selection(self) -> Self:
+        if self.mode == "roles" and not self.roles:
+            raise ValueError("roles 模式必须填写 roles")
+        if self.mode != "roles" and self.roles:
+            raise ValueError("只有 roles 模式可以填写 roles")
+        if self.mode == "users" and not self.user_ids:
+            raise ValueError("users 模式必须填写 user_ids")
+        if self.mode != "users" and self.user_ids:
+            raise ValueError("只有 users 模式可以填写 user_ids")
+        return self
+
+
 class _NotificationEscalation(_DeclarationModel):
     """待处理决策超时后的升级策略。"""
 
@@ -346,6 +384,12 @@ class _Notification(_DeclarationModel):
             cleaned.pop("channels", None)
             return cleaned
         return value
+
+
+class _InstanceNotification(_Notification):
+    """实例通知覆盖；收件人比声明默认值多支持具体成员。"""
+
+    recipients: _InstanceNotificationRecipients = Field(default_factory=_InstanceNotificationRecipients)
 
 
 class BotDeclaration(_DeclarationModel):
@@ -432,7 +476,7 @@ def parse_notification_config(raw: Any) -> dict[str, Any]:
     if "channels" in raw:
         raise BotDeclarationError("notification.channels 已迁移到 Plane 工作区通知设置")
     try:
-        parsed = _Notification.model_validate(raw)
+        parsed = _InstanceNotification.model_validate(raw)
     except ValidationError as exc:
         raise BotDeclarationError(str(exc)) from exc
     return parsed.model_dump(mode="json", exclude_none=True, exclude_unset=True)

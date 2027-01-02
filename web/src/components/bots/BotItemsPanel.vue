@@ -90,7 +90,11 @@
 
             <div class="item-actions">
               <button
-                v-if="item.run?.run_id || item.evidence_refs?.length"
+                v-if="
+                  item.run?.run_id ||
+                  item.status === 'PLANNED' ||
+                  item.evidence_refs?.length
+                "
                 type="button"
                 class="text-btn"
                 :aria-expanded="expandedItemId === item.item_id"
@@ -101,7 +105,9 @@
                     ? '收起过程'
                     : item.run?.run_id
                       ? '运行过程'
-                      : '查看依据'
+                      : item.status === 'PLANNED'
+                        ? '排队详情'
+                        : '查看依据'
                 }}
               </button>
               <template v-if="canManage && item.status === 'SUGGESTED'">
@@ -174,6 +180,53 @@
                   :item="runDetail[item.item_id]?.item || item"
                   :events="runDetail[item.item_id]?.events || []"
                 />
+                <p
+                  v-if="runDetail[item.item_id]?.executionLoading"
+                  class="technical-state"
+                  role="status"
+                >
+                  <Loader2 :size="12" class="spinning" />
+                  正在读取队列与 Worker 信息…
+                </p>
+                <p
+                  v-else-if="runDetail[item.item_id]?.executionError"
+                  class="inline-error"
+                  role="alert"
+                >
+                  {{ runDetail[item.item_id].executionError }}
+                </p>
+                <template v-else-if="runDetail[item.item_id]?.execution">
+                  <BotExecutionDetails
+                    v-if="item.status === 'PLANNED'"
+                    :detail="runDetail[item.item_id].execution"
+                  />
+                  <details v-else class="technical-fold">
+                    <summary>Worker 与技术详情</summary>
+                    <BotExecutionDetails :detail="runDetail[item.item_id].execution" />
+                  </details>
+                </template>
+                <p
+                  v-if="mayReadNotifications && runDetail[item.item_id]?.notificationError"
+                  class="technical-state"
+                  role="status"
+                >
+                  {{ runDetail[item.item_id].notificationError }}
+                </p>
+                <details
+                  v-if="mayReadNotifications && runDetail[item.item_id]?.notification"
+                  class="technical-fold"
+                >
+                  <summary>通知与跳过原因</summary>
+                  <BotNotificationResolution
+                    :resolution="runDetail[item.item_id].notification.current?.recipients"
+                    title="当前收件人"
+                  />
+                  <BotNotificationResolution
+                    v-if="runDetail[item.item_id].notification.current?.escalation?.enabled"
+                    :resolution="runDetail[item.item_id].notification.current.escalation"
+                    title="超时升级"
+                  />
+                </details>
               </template>
             </div>
           </article>
@@ -189,6 +242,8 @@ import { ChevronDown, ChevronRight, Loader2, RotateCcw } from '@lucide/vue'
 import { botApi } from '@/apis/bot_api'
 import BotArtifactList from '@/components/bots/BotArtifactList.vue'
 import BotDecisionCard from '@/components/bots/BotDecisionCard.vue'
+import BotExecutionDetails from '@/components/bots/BotExecutionDetails.vue'
+import BotNotificationResolution from '@/components/bots/BotNotificationResolution.vue'
 import BotProposalCard from '@/components/bots/BotProposalCard.vue'
 import BotTimeline from '@/components/bots/BotTimeline.vue'
 import { botItemUnverifiedPaths, botReadableItemSummary } from '@/utils/botChat'
@@ -200,6 +255,7 @@ import { itemMetaLabel, itemStatusTone } from '@/utils/botPresentation'
 const props = defineProps({
   instance: { type: Object, required: true },
   canManage: { type: Boolean, default: false },
+  canReadNotification: { type: Boolean, default: false },
   focusItemId: { type: String, default: '' }
 })
 const emit = defineEmits(['changed'])
@@ -222,6 +278,7 @@ let proposalsVersion = 0
 let missingFocusId = ''
 
 const visibleGroups = computed(() => groupBotItems(items.value))
+const mayReadNotifications = computed(() => props.canManage || props.canReadNotification)
 const itemArtifacts = (item) => botResultArtifacts(item)
 const proposalsFor = (itemId) =>
   proposals.value.filter((proposal) => String(proposal.item_id || '') === String(itemId))
@@ -262,10 +319,67 @@ const refreshExpanded = async () => {
     const fresh = await botApi.getItem(itemId)
     const events = (await botApi.itemEvents(fresh.item_id)).events || []
     if (expandedItemId.value === itemId) {
-      runDetail[itemId] = { item: fresh, events, loading: false, error: '' }
+      runDetail[itemId] = {
+        ...runDetail[itemId],
+        item: fresh,
+        events,
+        loading: false,
+        error: ''
+      }
+      await loadItemTechnical(itemId)
     }
   } catch {
     // 静默轮询失败时保留现有时间线和展开状态。
+  }
+}
+
+const loadItemTechnical = async (itemId) => {
+  const requestedInstanceId = props.instance.instance_id
+  const current = runDetail[itemId]
+  if (!current) return
+  current.executionLoading = true
+  current.executionError = ''
+  current.notificationError = ''
+  const failureMessage = (failure, fallback) =>
+    failure?.response?.data?.detail?.message || failure?.message || fallback
+  const executionTask = botApi
+    .getItemExecutionDetail(itemId)
+    .then((data) => ({ data }))
+    .catch((failure) => ({
+      error: failureMessage(failure, '队列与 Worker 信息暂时无法读取')
+    }))
+  const notificationTask = mayReadNotifications.value
+    ? botApi
+        .getItemNotificationSettings(itemId)
+        .then((data) => ({ data }))
+        .catch((failure) => ({
+          error: failureMessage(failure, '通知与跳过原因暂时无法读取')
+        }))
+    : Promise.resolve(null)
+  const [executionResult, notificationResult] = await Promise.all([
+    executionTask,
+    notificationTask
+  ])
+  if (
+    requestedInstanceId !== props.instance.instance_id ||
+    expandedItemId.value !== itemId ||
+    !runDetail[itemId]
+  ) {
+    return
+  }
+  runDetail[itemId].executionLoading = false
+  if (executionResult?.data) {
+    runDetail[itemId].execution = executionResult.data
+    runDetail[itemId].executionError = ''
+  } else {
+    runDetail[itemId].executionError =
+      executionResult?.error || '队列与 Worker 信息暂时无法读取'
+  }
+  if (notificationResult?.data) {
+    runDetail[itemId].notification = notificationResult.data
+    runDetail[itemId].notificationError = ''
+  } else if (notificationResult?.error) {
+    runDetail[itemId].notificationError = notificationResult.error
   }
 }
 
@@ -447,17 +561,33 @@ const toggleRun = async (item) => {
     return
   }
   expandedItemId.value = item.item_id
-  runDetail[item.item_id] = { item, events: [], loading: true, error: '' }
+  runDetail[item.item_id] = {
+    item,
+    events: [],
+    loading: true,
+    error: '',
+    execution: null,
+    executionLoading: true,
+    executionError: '',
+    notification: null,
+    notificationError: ''
+  }
   try {
     const fresh = await botApi.getItem(item.item_id)
     const events = (await botApi.itemEvents(fresh.item_id)).events || []
     runDetail[item.item_id] = { item: fresh, events, loading: false, error: '' }
+    void loadItemTechnical(item.item_id)
   } catch (failure) {
     runDetail[item.item_id] = {
       item,
       events: [],
       loading: false,
-      error: failure?.message || '无法读取运行过程'
+      error: failure?.message || '无法读取运行过程',
+      execution: null,
+      executionLoading: false,
+      executionError: '',
+      notification: null,
+      notificationError: ''
     }
   }
 }
@@ -763,6 +893,36 @@ defineExpose({ reload: () => loadItems({ quiet: true }) })
   align-items: center;
   gap: 5px;
   margin: 0;
+}
+
+.run-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.technical-state {
+  margin: 0;
+  color: var(--color-text-tertiary);
+  font-size: 11px;
+}
+
+.technical-fold {
+  padding: 8px 10px;
+  border: 1px solid var(--gray-150);
+  border-radius: 8px;
+  background: var(--gray-50);
+}
+
+.technical-fold > summary {
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.technical-fold[open] > summary {
+  margin-bottom: 8px;
 }
 
 .inline-error {

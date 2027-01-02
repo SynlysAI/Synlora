@@ -18,7 +18,9 @@ from yuxi.services import (
     bot_collaboration_service,
     bot_continuity_service,
     bot_draft_service,
+    bot_execution_projection_service,
     bot_memory_service,
+    bot_notification_service,
     bot_observability_service,
     bot_run_contract_service,
     bot_service,
@@ -151,6 +153,55 @@ async def resolve_bot_task_brief_form(
         surface=surface,
         automation_id=automation_id,
         payload=payload,
+    )
+
+
+@bot_router.get("/{instance_id}/notification-settings")
+async def get_bot_notification_settings(
+    instance_id: str,
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """读取通知选择器目录、当前收件人与资格跳过原因。"""
+    _require_enabled()
+    return await bot_notification_service.get_instance_notification_settings(
+        db,
+        user=user,
+        instance_id=instance_id,
+    )
+
+
+@bot_router.post("/{instance_id}/notification-settings/resolve")
+async def resolve_bot_notification_selection(
+    instance_id: str,
+    payload: dict = Body(...),
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """只读预览待保存的通知选择。"""
+    _require_enabled()
+    return await bot_notification_service.resolve_instance_notification_selection(
+        db,
+        user=user,
+        instance_id=instance_id,
+        payload=payload,
+    )
+
+
+@bot_router.get("/{instance_id}/execution-queue")
+async def get_bot_execution_queue(
+    instance_id: str,
+    limit: int = Query(100, ge=1, le=100),
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """读取实例等待启动的运行队列。"""
+    _require_enabled()
+    return await bot_execution_projection_service.list_execution_queue(
+        db,
+        user=user,
+        instance_id=instance_id,
+        limit=limit,
     )
 
 
@@ -358,6 +409,36 @@ async def get_item_events(
         tail=tail,
     )
     return {"events": events}
+
+
+@bot_router.get("/items/{item_id}/notification-settings")
+async def get_item_notification_settings(
+    item_id: str,
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """读取当前事项的通知命中与资格跳过原因。"""
+    _require_enabled()
+    return await bot_notification_service.get_item_notification_settings(
+        db,
+        user=user,
+        item_id=item_id,
+    )
+
+
+@bot_router.get("/items/{item_id}/execution-detail")
+async def get_item_execution_detail(
+    item_id: str,
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """读取事项的待启动队列、Run 与 Worker attempt 技术详情。"""
+    _require_enabled()
+    return await bot_execution_projection_service.get_execution_detail(
+        db,
+        user=user,
+        item_id=item_id,
+    )
 
 
 @bot_router.post("/items/{item_id}/answer")

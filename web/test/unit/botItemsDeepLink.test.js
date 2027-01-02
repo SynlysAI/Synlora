@@ -97,6 +97,30 @@ test('已关闭事项深链自动展开分组与运行过程', async () => {
       }
     }
   `
+  const executionDetailsComponent = `
+    import { h } from 'vue'
+    export default {
+      props: { detail: { type: Object, default: null } },
+      setup(props) {
+        return () =>
+          props.detail
+            ? h('div', { class: 'execution-details-stub' }, props.detail.run?.status_label || '等待执行')
+            : null
+      }
+    }
+  `
+  const notificationResolutionComponent = `
+    import { h } from 'vue'
+    export default {
+      props: { resolution: { type: Object, default: null }, title: { type: String, default: '' } },
+      setup(props) {
+        return () =>
+          props.resolution
+            ? h('div', { class: 'notification-resolution-stub' }, props.title)
+            : null
+      }
+    }
+  `
   const server = await createServer({
     server: { middlewareMode: true, hmr: false },
     appType: 'custom',
@@ -124,6 +148,8 @@ test('已关闭事项深链自动展开分组与运行过程', async () => {
           if (id === 'virtual:bot-decision-card-test') return `\0${id}`
           if (id === 'virtual:bot-timeline-test') return `\0${id}`
           if (id === 'virtual:bot-artifact-list-test') return `\0${id}`
+          if (id === 'virtual:bot-execution-details-test') return `\0${id}`
+          if (id === 'virtual:bot-notification-resolution-test') return `\0${id}`
           if (
             id === '@/components/bots/BotDecisionCard.vue' ||
             id.endsWith('/src/components/bots/BotDecisionCard.vue')
@@ -142,11 +168,27 @@ test('已关闭事项深链自动展开分组与运行过程', async () => {
           ) {
             return '\0virtual:bot-artifact-list-test'
           }
+          if (
+            id === '@/components/bots/BotExecutionDetails.vue' ||
+            id.endsWith('/src/components/bots/BotExecutionDetails.vue')
+          ) {
+            return '\0virtual:bot-execution-details-test'
+          }
+          if (
+            id === '@/components/bots/BotNotificationResolution.vue' ||
+            id.endsWith('/src/components/bots/BotNotificationResolution.vue')
+          ) {
+            return '\0virtual:bot-notification-resolution-test'
+          }
         },
         load(id) {
           if (id === '\0virtual:bot-decision-card-test') return decisionComponent
           if (id === '\0virtual:bot-timeline-test') return timelineComponent
           if (id === '\0virtual:bot-artifact-list-test') return artifactListComponent
+          if (id === '\0virtual:bot-execution-details-test') return executionDetailsComponent
+          if (id === '\0virtual:bot-notification-resolution-test') {
+            return notificationResolutionComponent
+          }
         }
       },
       {
@@ -189,6 +231,16 @@ test('已关闭事项深链自动展开分组与运行过程', async () => {
     botApi.getItem = async () => item
     botApi.itemEvents = async () => ({
       events: [{ type: 'item.closed', payload: { closed_reason: 'completed' } }]
+    })
+    botApi.getItemExecutionDetail = async () => ({
+      item_id: 'item-closed',
+      run: { run_id: 'run-1', status_label: '已完成' },
+      attempts: []
+    })
+    botApi.getItemNotificationSettings = async () => ({
+      available: false,
+      reason: '通知目录暂时不可用。',
+      current: { recipients: null, escalation: null }
     })
 
     const host = makeNode('root')

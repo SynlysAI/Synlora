@@ -157,9 +157,17 @@ export const workbenchProjection = (instance, overrides = {}) => {
           id: 'notifications',
           label: '通知与升级',
           description: '收件人、升级与频率',
-          available: !managementOnly,
-          reason_code: managementOnly ? managementReasonCode : '',
-          reason: managementOnly ? managementReason : ''
+          available: workspaceBound && !managementOnly,
+          reason_code: !workspaceBound
+            ? 'plane_binding_required'
+            : managementOnly
+              ? managementReasonCode
+              : '',
+          reason: !workspaceBound
+            ? '通知收件人与角色需要实例先接入 Plane 工作区。'
+            : managementOnly
+              ? managementReason
+              : ''
         },
         {
           id: 'advanced',
@@ -223,7 +231,13 @@ export const workbenchProjection = (instance, overrides = {}) => {
       },
       automation: automationEntry,
       limits: { available: true, reason_code: '', reason: '' },
-      notifications: { available: true, reason_code: '', reason: '' },
+      notifications: workspaceBound
+        ? { available: true, reason_code: '', reason: '' }
+        : {
+            available: false,
+            reason_code: 'plane_binding_required',
+            reason: '通知收件人与角色需要实例先接入 Plane 工作区。'
+          },
       advanced: { available: true, reason_code: '', reason: '' },
       lifecycle: {
         available: !managementOnly && instance.visibility !== 'workspace',

@@ -438,23 +438,41 @@
             <h3>收件人与升级</h3>
             <p>需要你处理的事项会进入收件箱；超时后可升级给指定对象。</p>
           </div>
-          <label class="field">
-            <span>收件人</span>
-            <select v-model="form.notification.recipients.mode" :disabled="!canManage">
-              <option value="owner">启用者</option>
-              <option value="ask_scope">可问范围</option>
-              <option value="roles">指定角色</option>
-            </select>
-          </label>
-          <label v-if="form.notification.recipients.mode === 'roles'" class="field">
-            <span>角色（逗号分隔）</span>
-            <input
-              v-model="recipientRolesText"
-              type="text"
-              placeholder="mentor, main_pi"
-              :disabled="!canManage"
-            />
-          </label>
+          <div v-if="notificationError" class="notification-load-error" role="alert">
+            <span>{{ notificationError }}</span>
+            <button type="button" class="text-btn" @click="loadNotificationSettings">
+              重试
+            </button>
+          </div>
+          <p v-if="notificationLoading" class="muted small" role="status">
+            正在读取通知成员与角色目录…
+          </p>
+          <div
+            v-if="!notificationAvailable && !notificationLoading"
+            class="notification-unavailable"
+            role="status"
+          >
+            <strong>通知选择器暂不可用</strong>
+            <span>{{ notificationUnavailableReason }}</span>
+            <code v-if="notificationProjection?.reason_code">
+              {{ notificationProjection.reason_code }}
+            </code>
+          </div>
+          <BotNotificationSelector
+            :model-value="form.notification.recipients"
+            :directory="notificationDirectory"
+            :resolution="notificationProjection?.current?.recipients"
+            :available="notificationAvailable"
+            :disabled="!canManage"
+            allow-users
+            show-include-owner
+            aria-label="收件人"
+            @update:model-value="form.notification.recipients = $event"
+          />
+          <BotNotificationResolution
+            :resolution="notificationProjection?.current?.recipients"
+            title="当前收件人"
+          />
 
           <label class="switch-row" :class="{ disabled: !canManage }">
             <span>
@@ -479,23 +497,22 @@
                 :disabled="!canManage"
               />
             </label>
-            <label class="field">
-              <span>升级对象</span>
-              <select v-model="form.notification.escalation.mode" :disabled="!canManage">
-                <option value="owner">启用者</option>
-                <option value="roles">指定角色</option>
-              </select>
-            </label>
-            <label v-if="form.notification.escalation.mode === 'roles'" class="field">
-              <span>升级角色（逗号分隔）</span>
-              <input
-                v-model="escalationRolesText"
-                type="text"
-                placeholder="main_pi"
-                :disabled="!canManage"
-              />
-            </label>
           </div>
+          <BotNotificationSelector
+            v-if="form.notification.escalation.enabled"
+            :model-value="form.notification.escalation"
+            :directory="notificationDirectory"
+            :resolution="notificationProjection?.current?.escalation"
+            :available="notificationAvailable"
+            :disabled="!canManage"
+            aria-label="升级对象"
+            @update:model-value="form.notification.escalation = $event"
+          />
+          <BotNotificationResolution
+            v-if="form.notification.escalation.enabled"
+            :resolution="notificationProjection?.current?.escalation"
+            title="当前升级对象"
+          />
         </section>
 
         <section class="settings-section">
@@ -637,6 +654,8 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { Loader2, Pencil } from '@lucide/vue'
 import BotAvatar from '@/components/BotAvatar.vue'
 import BotAvatarPicker from '@/components/bots/BotAvatarPicker.vue'
+import BotNotificationResolution from '@/components/bots/BotNotificationResolution.vue'
+import BotNotificationSelector from '@/components/bots/BotNotificationSelector.vue'
 import BotUnattendedApprovalStatus from '@/components/bots/BotUnattendedApprovalStatus.vue'
 import { botApi } from '@/apis/bot_api'
 import {
@@ -696,6 +715,9 @@ const scopeOptions = reactive({
 const scopeOptionsError = ref('')
 const governance = ref(null)
 const refreshingScope = ref(false)
+const notificationProjection = ref(null)
+const notificationLoading = ref(false)
+const notificationError = ref('')
 
 const form = reactive({
   name: '',
@@ -709,7 +731,7 @@ const form = reactive({
   concurrencyLimit: 2,
   dailyUnattendedLimit: 20,
   notification: {
-    recipients: { mode: 'owner', roles: [], include_owner: true },
+    recipients: { mode: 'owner', roles: [], user_ids: [], include_owner: true },
     escalation: { enabled: true, after_hours: 24, mode: 'owner', roles: [] },
     limits: { daily_cap: 5, cooldown_hours: 24 }
   },
@@ -783,6 +805,20 @@ const automationPart = computed(
 )
 const automationSummary = computed(
   () => props.projection?.automation?.summary?.description || ''
+)
+const notificationAvailable = computed(() => notificationProjection.value?.available === true)
+const notificationDirectory = computed(
+  () =>
+    notificationProjection.value?.directory || {
+      members: [],
+      selectors: [],
+      roles: []
+    }
+)
+const notificationUnavailableReason = computed(
+  () =>
+    notificationProjection.value?.reason ||
+    (notificationError.value ? '通知目录暂时无法读取。' : '正在读取通知目录。')
 )
 const approvalChanged = computed(() => form.approvalMode !== hydratedApprovalMode.value)
 const canEditContext = (key) =>
@@ -1062,20 +1098,25 @@ const moduleState = computed(() => {
 const visibilityLabel = (value) =>
   visibilityOptions.find((option) => option.value === value)?.label || value
 
-const splitList = (value) =>
-  String(value || '')
-    .split(/[,，\s]+/)
-    .map((item) => item.trim())
-    .filter(Boolean)
-
-const recipientRolesText = computed({
-  get: () => form.notification.recipients.roles.join(', '),
-  set: (value) => (form.notification.recipients.roles = splitList(value))
-})
-const escalationRolesText = computed({
-  get: () => form.notification.escalation.roles.join(', '),
-  set: (value) => (form.notification.escalation.roles = splitList(value))
-})
+const loadNotificationSettings = async () => {
+  const requestedId = props.instance.instance_id
+  notificationLoading.value = true
+  notificationError.value = ''
+  try {
+    const response = await botApi.getNotificationSettings(requestedId)
+    if (requestedId !== props.instance.instance_id) return
+    notificationProjection.value = response
+  } catch (failure) {
+    if (requestedId !== props.instance.instance_id) return
+    notificationProjection.value = null
+    notificationError.value =
+      failure?.response?.data?.detail?.message ||
+      failure?.message ||
+      '通知成员与角色目录暂时无法读取'
+  } finally {
+    if (requestedId === props.instance.instance_id) notificationLoading.value = false
+  }
+}
 
 const hydrateSection = (section) => {
   const instance = props.instance
@@ -1127,11 +1168,17 @@ const load = async () => {
   loading.value = true
   loadError.value = ''
   scopeOptionsError.value = ''
+  notificationProjection.value = null
+  notificationError.value = ''
   try {
     const definitionRequest =
       props.section === 'availability'
         ? Promise.resolve(definition.value)
         : botApi.getDefinition(props.instance.instance_id)
+    const notificationRequest =
+      props.section === 'notifications'
+        ? loadNotificationSettings()
+        : Promise.resolve(null)
     const [definitionResponse, scopeResponse, governanceResponse] = await Promise.all([
       definitionRequest,
       botApi
@@ -1143,7 +1190,8 @@ const load = async () => {
             '可见范围候选项暂时无法读取'
           return null
         }),
-      botApi.getGovernance(props.instance.instance_id).catch(() => null)
+      botApi.getGovernance(props.instance.instance_id).catch(() => null),
+      notificationRequest
     ])
     definition.value = definitionResponse || definition.value
     applyScopeOptions(scopeResponse)
@@ -1278,6 +1326,70 @@ const saveNotifications = () => {
   )
 }
 
+const notificationPreviewSelection = (section, notification) => {
+  const current = sanitizeBotNotification(notification)
+  const selection = current[section] || {}
+  if (section === 'recipients') {
+    return {
+      mode: selection.mode,
+      roles: [...(selection.roles || [])],
+      user_ids: [...(selection.user_ids || [])],
+      include_owner: selection.include_owner !== false
+    }
+  }
+  return {
+    mode: selection.mode,
+    roles: [...(selection.roles || [])]
+  }
+}
+
+const notificationSelectionsEligible = async () => {
+  const baseline = sanitizeBotNotification(hydratedNotification.value || {})
+  const current = sanitizeBotNotification(form.notification)
+  for (const section of ['recipients', 'escalation']) {
+    if (JSON.stringify(current[section]) === JSON.stringify(baseline[section])) continue
+    if (current[section]?.mode === 'roles' && !current[section].roles?.length) {
+      notice.value = {
+        kind: 'error',
+        text: `${section === 'recipients' ? '收件人' : '升级对象'}至少选择一个角色。`
+      }
+      return false
+    }
+    if (section === 'recipients' && current[section]?.mode === 'users' && !current[section].user_ids?.length) {
+      notice.value = {
+        kind: 'error',
+        text: '指定成员模式至少选择一名成员。'
+      }
+      return false
+    }
+    const response = await botApi.resolveNotificationSelection(
+      props.instance.instance_id,
+      {
+        section,
+        selection: notificationPreviewSelection(section, current)
+      }
+    )
+    const skipped = Array.isArray(response?.resolution?.skipped)
+      ? response.resolution.skipped
+      : []
+    if (skipped.length) {
+      const label = section === 'recipients' ? '收件人' : '升级对象'
+      const members = skipped
+        .map(
+          (item) =>
+            `${item.display_name || item.user_id}（${item.reason || '当前不具备收件资格'}）`
+        )
+        .join('、')
+      notice.value = {
+        kind: 'error',
+        text: `${label}中的 ${members} 已失去资格，请移除后重试；系统不会改投其他人。`
+      }
+      return false
+    }
+  }
+  return true
+}
+
 const saveAdvanced = async () => {
   const response = await botApi.updateDefinition(props.instance.instance_id, {
     revision: props.instance.revision,
@@ -1325,6 +1437,12 @@ const save = async () => {
   // 审批方式是否改动必须在重设基线之前判定，否则保存后恒为未改动。
   const approvalModeChanged = activeSection === 'capabilities' && approvalChanged.value
   try {
+    if (
+      activeSection === 'notifications' &&
+      !(await notificationSelectionsEligible())
+    ) {
+      return
+    }
     const saveBySection = {
       profile: saveProfile,
       availability: saveAvailability,
@@ -1363,6 +1481,7 @@ const save = async () => {
     snapshots[activeSection] = currentSnapshotFor(activeSection)
     if (activeSection === 'notifications') {
       hydratedNotification.value = cloneBotNotification(form.notification)
+      void loadNotificationSettings()
     }
     if (activeSection === 'capabilities') {
       hydratedApprovalMode.value = form.approvalMode
@@ -1409,8 +1528,9 @@ watch(
 
 watch(
   () => props.section,
-  () => {
+  (section) => {
     notice.value = null
+    if (section === 'notifications') void loadNotificationSettings()
   }
 )
 
@@ -1642,6 +1762,33 @@ onMounted(load)
 
 .readonly-box p:last-child {
   margin-bottom: 0;
+}
+
+.notification-load-error,
+.notification-unavailable {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 8px;
+  padding: 9px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.notification-load-error {
+  background: var(--color-error-50);
+  color: var(--color-error-700);
+}
+
+.notification-unavailable {
+  background: var(--color-warning-50);
+  color: var(--color-warning-700);
+}
+
+.notification-unavailable code {
+  font-size: 10px;
+  overflow-wrap: anywhere;
 }
 
 .switch-row,

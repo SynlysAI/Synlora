@@ -155,6 +155,10 @@
               ref="itemsRef"
               :instance="instance"
               :can-manage="instance.can_manage === true"
+              :can-read-notification="
+                instance.can_manage === true ||
+                String(instance.owner_uid || '') === String(userStore.uid || '')
+              "
               :focus-item-id="focusedItemId"
               @changed="onPanelChanged"
             />

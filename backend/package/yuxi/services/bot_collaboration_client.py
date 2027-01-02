@@ -23,6 +23,9 @@ from yuxi.storage.postgres.models_business import User
 
 COLLABORATION_API_PROTOCOL_VERSION = 1
 APPROVAL_SCHEMA_VERSION = "plane-bot-unattended-approval.v1"
+NOTIFICATION_DIRECTORY_SCHEMA_VERSION = "plane-bot-notification-directory.v1"
+MAX_NOTIFICATION_MEMBERS = 1000
+MAX_NOTIFICATION_RESOLUTIONS = 100
 # 批准约束的字段集合与 Plane 的 ``_APPROVAL_CONSTRAINT_KEYS`` 一致；语义校验仍由 Plane 拥有。
 APPROVAL_CONSTRAINT_KEYS = frozenset(
     {
@@ -163,6 +166,8 @@ def _command_error(response: httpx.Response) -> BotError:
     reason_value = details.get("reason") if isinstance(details, dict) else None
     raw_reason = str(reason_value or body.get("reason") or "")
     reason = raw_reason if _SAFE_REASON.match(raw_reason) else ""
+    if code == "bot_collaboration_notification_directory_denied":
+        return BotError("bot_forbidden", "只有启用者或管理员可以读取通知收件人", status_code=403)
     if code in _TERMINAL_PLANE_CODES:
         return BotError(
             code,
@@ -248,6 +253,278 @@ async def fetch_catalog(db: AsyncSession, *, user: User, workspace_id: str) -> d
         error_message="能力目录响应不完整",
     )
     return body
+
+
+async def fetch_notification_directory(
+    db: AsyncSession,
+    *,
+    user: User,
+    workspace_id: str,
+    instance_id: str,
+) -> dict[str, Any]:
+    """读取 Plane 当前可选择的 Bot 通知成员、角色与选择器。"""
+    body = await _request(
+        db,
+        user=user,
+        workspace_id=workspace_id,
+        method="GET",
+        path="notification-recipients/",
+        params={"instance_id": str(instance_id)},
+    )
+    return _validate_notification_directory(body, instance_id=str(instance_id))
+
+
+async def resolve_notification_selection(
+    db: AsyncSession,
+    *,
+    user: User,
+    workspace_id: str,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    """只读解析保存或待保存的通知选择，不冻结投递名单。"""
+    body = await _request(
+        db,
+        user=user,
+        workspace_id=workspace_id,
+        method="POST",
+        path="notification-recipients/resolve/",
+        payload=payload,
+    )
+    return _validate_notification_resolution(body, selector=str(payload.get("mode") or "owner"))
+
+
+def _validate_notification_directory(body: dict[str, Any], *, instance_id: str) -> dict[str, Any]:
+    """严格校验 Plane 通知目录，只保留当前 UI 需要的安全字段。"""
+    if str(body.get("schema_version") or "") != NOTIFICATION_DIRECTORY_SCHEMA_VERSION:
+        raise BotError("bot_collaboration_protocol_unsupported", "通知目录协议版本不受支持", status_code=409)
+    if set(body) != {"schema_version", "instance_id", "members", "selectors", "roles", "delivery_recheck"}:
+        raise BotError("bot_collaboration_unavailable", "通知目录响应字段不合法", status_code=503)
+    if str(body.get("instance_id") or "") != str(instance_id):
+        raise BotError("bot_collaboration_unavailable", "通知目录实例不匹配", status_code=503)
+    if body.get("delivery_recheck") != "workspace_membership_active":
+        raise BotError("bot_collaboration_unavailable", "通知目录资格规则不受支持", status_code=503)
+    return {
+        "schema_version": NOTIFICATION_DIRECTORY_SCHEMA_VERSION,
+        "instance_id": str(instance_id),
+        "members": _notification_members(
+            body.get("members"),
+            field="members",
+            limit=MAX_NOTIFICATION_MEMBERS,
+        ),
+        "selectors": _notification_selectors(body.get("selectors")),
+        "roles": _notification_roles(body.get("roles")),
+        "delivery_recheck": "workspace_membership_active",
+    }
+
+
+def _validate_notification_resolution(body: dict[str, Any], *, selector: str) -> dict[str, Any]:
+    """严格校验 Plane 通知资格解析结果，保留收件人与稳定跳过原因。"""
+    if str(body.get("schema_version") or "") != NOTIFICATION_DIRECTORY_SCHEMA_VERSION:
+        raise BotError("bot_collaboration_protocol_unsupported", "通知解析协议版本不受支持", status_code=409)
+    allowed = {
+        "schema_version",
+        "selector",
+        "status",
+        "reason",
+        "recipients",
+        "skipped",
+        "skipped_user_ids",
+        "context",
+        "resolved_at",
+    }
+    if set(body) != allowed:
+        raise BotError("bot_collaboration_unavailable", "通知解析响应字段不合法", status_code=503)
+    if str(body.get("selector") or "") != str(selector):
+        raise BotError("bot_collaboration_unavailable", "通知解析选择器不匹配", status_code=503)
+    status = str(body.get("status") or "")
+    if status not in {"resolved", "needs_context", "no_match"}:
+        raise BotError("bot_collaboration_unavailable", "通知解析状态不合法", status_code=503)
+    reason = str(body.get("reason") or "")
+    if reason and not _SAFE_REASON.match(reason):
+        raise BotError("bot_collaboration_unavailable", "通知解析原因不合法", status_code=503)
+    recipients = _notification_members(
+        body.get("recipients"),
+        field="recipients",
+        limit=MAX_NOTIFICATION_RESOLUTIONS,
+    )
+    skipped = _notification_skips(body.get("skipped"))
+    skipped_user_ids = _notification_uuid_list(body.get("skipped_user_ids"), field="skipped_user_ids")
+    if selector == "users" and skipped_user_ids != [item["user_id"] for item in skipped]:
+        raise BotError("bot_collaboration_unavailable", "通知解析跳过成员不一致", status_code=503)
+    context = body.get("context")
+    if context is not None:
+        if not isinstance(context, dict) or set(context) != {
+            "item_id",
+            "subject_user_id",
+            "subject_source",
+        }:
+            raise BotError("bot_collaboration_unavailable", "通知解析上下文不合法", status_code=503)
+        _notification_uuid(context.get("item_id"), field="context.item_id")
+        if context.get("subject_user_id") is not None:
+            _notification_uuid(context["subject_user_id"], field="context.subject_user_id")
+        source = str(context.get("subject_source") or "")
+        if source and not _SAFE_REASON.match(source):
+            raise BotError("bot_collaboration_unavailable", "通知解析上下文来源不合法", status_code=503)
+    _require_aware_time(body.get("resolved_at"), "resolved_at")
+    return {
+        "schema_version": NOTIFICATION_DIRECTORY_SCHEMA_VERSION,
+        "selector": selector,
+        "status": status,
+        "reason": reason,
+        "recipients": recipients,
+        "skipped": skipped,
+        "skipped_user_ids": skipped_user_ids,
+        "context": (
+            {
+                "item_id": _notification_uuid(context["item_id"], field="context.item_id"),
+                "subject_user_id": (
+                    _notification_uuid(context["subject_user_id"], field="context.subject_user_id")
+                    if context.get("subject_user_id") is not None
+                    else None
+                ),
+                "subject_source": str(context.get("subject_source") or ""),
+            }
+            if context is not None
+            else None
+        ),
+        "resolved_at": str(body["resolved_at"]),
+    }
+
+
+def _notification_members(value: Any, *, field: str, limit: int) -> list[dict[str, str]]:
+    """校验通知成员列表并移除头像等本次界面不消费的字段。"""
+    if not isinstance(value, list) or len(value) > limit:
+        raise BotError("bot_collaboration_unavailable", f"通知目录 {field} 不合法", status_code=503)
+    members: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for item in value:
+        if not isinstance(item, dict) or set(item) != {"user_id", "display_name", "avatar_url"}:
+            raise BotError("bot_collaboration_unavailable", f"通知目录 {field} 字段不合法", status_code=503)
+        user_id = _notification_uuid(item.get("user_id"), field=f"{field}.user_id")
+        display_name = _notification_text(item.get("display_name"), field=f"{field}.display_name")
+        avatar_url = item.get("avatar_url")
+        if not isinstance(avatar_url, str) or len(avatar_url) > 2048:
+            raise BotError("bot_collaboration_unavailable", f"通知目录 {field} 头像字段不合法", status_code=503)
+        if user_id in seen:
+            raise BotError("bot_collaboration_unavailable", f"通知目录 {field} 含重复成员", status_code=503)
+        seen.add(user_id)
+        members.append({"user_id": user_id, "display_name": display_name})
+    return members
+
+
+def _notification_selectors(value: Any) -> list[dict[str, Any]]:
+    """校验稳定选择器词表，未知协议项失败关闭。"""
+    if not isinstance(value, list) or not 1 <= len(value) <= 20:
+        raise BotError("bot_collaboration_unavailable", "通知选择器目录不合法", status_code=503)
+    selectors: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in value:
+        if not isinstance(item, dict) or set(item) != {"key", "label", "kind", "subject_required"}:
+            raise BotError("bot_collaboration_unavailable", "通知选择器字段不合法", status_code=503)
+        key = str(item.get("key") or "")
+        if not _SAFE_REASON.match(key) or not isinstance(item.get("subject_required"), bool):
+            raise BotError("bot_collaboration_unavailable", "通知选择器不合法", status_code=503)
+        if item.get("kind") not in {"dynamic", "members"} or key in seen:
+            raise BotError("bot_collaboration_unavailable", "通知选择器不合法", status_code=503)
+        seen.add(key)
+        selectors.append(
+            {
+                "key": key,
+                "label": _notification_text(item.get("label"), field="selector.label"),
+                "kind": str(item["kind"]),
+                "subject_required": bool(item["subject_required"]),
+            }
+        )
+    return selectors
+
+
+def _notification_roles(value: Any) -> list[dict[str, Any]]:
+    """校验 Plane 提供的通知角色词表。"""
+    if not isinstance(value, list) or len(value) > 20:
+        raise BotError("bot_collaboration_unavailable", "通知角色目录不合法", status_code=503)
+    roles: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in value:
+        if not isinstance(item, dict) or set(item) != {"key", "label", "subject_required"}:
+            raise BotError("bot_collaboration_unavailable", "通知角色字段不合法", status_code=503)
+        key = str(item.get("key") or "")
+        if not _SAFE_REASON.match(key) or not isinstance(item.get("subject_required"), bool) or key in seen:
+            raise BotError("bot_collaboration_unavailable", "通知角色不合法", status_code=503)
+        seen.add(key)
+        roles.append(
+            {
+                "key": key,
+                "label": _notification_text(item.get("label"), field="role.label"),
+                "subject_required": bool(item["subject_required"]),
+            }
+        )
+    return roles
+
+
+def _notification_skips(value: Any) -> list[dict[str, str]]:
+    """校验被跳过的成员与稳定原因。"""
+    if not isinstance(value, list) or len(value) > MAX_NOTIFICATION_RESOLUTIONS:
+        raise BotError("bot_collaboration_unavailable", "通知跳过列表不合法", status_code=503)
+    skipped: list[dict[str, str]] = []
+    for item in value:
+        if not isinstance(item, dict) or not {"user_id", "display_name", "reason"} <= set(item) <= {
+            "user_id",
+            "display_name",
+            "reason",
+            "role",
+        }:
+            raise BotError("bot_collaboration_unavailable", "通知跳过项字段不合法", status_code=503)
+        reason = str(item.get("reason") or "")
+        if not _SAFE_REASON.match(reason):
+            raise BotError("bot_collaboration_unavailable", "通知跳过原因不合法", status_code=503)
+        entry = {
+            "user_id": _notification_uuid(item.get("user_id"), field="skipped.user_id"),
+            "display_name": _notification_text(item.get("display_name"), field="skipped.display_name"),
+            "reason": reason,
+        }
+        if item.get("role") is not None:
+            role = str(item["role"])
+            if not _SAFE_REASON.match(role):
+                raise BotError("bot_collaboration_unavailable", "通知跳过角色不合法", status_code=503)
+            entry["role"] = role
+        skipped.append(entry)
+    return skipped
+
+
+def _notification_uuid_list(value: Any, *, field: str) -> list[str]:
+    """校验 UUID 列表并保持顺序。"""
+    if not isinstance(value, list) or len(value) > MAX_NOTIFICATION_RESOLUTIONS:
+        raise BotError("bot_collaboration_unavailable", f"{field} 不合法", status_code=503)
+    normalized = [_notification_uuid(item, field=field) for item in value]
+    if len(normalized) != len(set(normalized)):
+        raise BotError("bot_collaboration_unavailable", f"{field} 含重复成员", status_code=503)
+    return normalized
+
+
+def _notification_uuid(value: Any, *, field: str) -> str:
+    """要求通知协议标识为规范 UUID，避免把任意文本交给界面。"""
+    try:
+        return str(UUID(str(value)))
+    except (TypeError, ValueError) as exc:
+        raise BotError("bot_collaboration_unavailable", f"{field} 不合法", status_code=503) from exc
+
+
+def _notification_text(value: Any, *, field: str) -> str:
+    """限制展示名长度并拒绝空字符串。"""
+    text = str(value or "").strip()
+    if not text or len(text) > 200:
+        raise BotError("bot_collaboration_unavailable", f"{field} 不合法", status_code=503)
+    return text
+
+
+def _require_aware_time(value: Any, field: str) -> None:
+    """要求协议时间带时区，避免把本地时间误当 UTC。"""
+    try:
+        parsed = datetime.fromisoformat(str(value or "").replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise BotError("bot_collaboration_unavailable", f"{field} 不合法", status_code=503) from exc
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        raise BotError("bot_collaboration_unavailable", f"{field} 缺少时区", status_code=503)
 
 
 async def resolve_scope(

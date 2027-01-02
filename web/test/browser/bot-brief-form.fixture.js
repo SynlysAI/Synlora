@@ -467,6 +467,21 @@ const taskItem = {
   }
 }
 
+const queuedMemberId = '22222222-2222-4222-8222-222222222222'
+const skippedMemberId = '33333333-3333-4333-8333-333333333333'
+const queuedItem = {
+  ...reportItem,
+  item_id: 'item-queued',
+  status: 'PLANNED',
+  closed_reason: null,
+  title: '等待容量后生成周报',
+  intent: '等待容量后生成周报',
+  summary: '等待执行容量，系统会自动继续。',
+  run: null,
+  result: null,
+  evidence_refs: []
+}
+
 const runRecord = {
   run_id: 'run-report',
   thread_id: 'thread-report',
@@ -478,6 +493,133 @@ const runRecord = {
   started_at: '2027-01-02T09:54:00Z',
   finished_at: '2027-01-02T09:55:00Z',
   result: reportItem.result
+}
+
+const notificationProjection = (itemId = '') => ({
+  schema_version: 'synlora-bot-notification-settings.v1',
+  instance_id: 'bot-report',
+  ...(itemId ? { item_id: itemId } : {}),
+  available: true,
+  reason_code: '',
+  reason: '',
+  delivery_recheck: 'workspace_membership_active',
+  directory: {
+    members: [
+      { user_id: queuedMemberId, display_name: '林研究员' },
+      { user_id: skippedMemberId, display_name: '已退出成员' },
+      {
+        user_id: '44444444-4444-4444-8444-444444444444',
+        display_name: '周研究员'
+      }
+    ],
+    selectors: [
+      { key: 'owner', label: 'Bot 启用者', kind: 'dynamic', subject_required: false },
+      { key: 'ask_scope', label: '可向我提问的人', kind: 'dynamic', subject_required: false },
+      {
+        key: 'roles',
+        label: '当前事项的指定角色',
+        kind: 'dynamic',
+        subject_required: true
+      },
+      { key: 'users', label: '指定成员', kind: 'members', subject_required: false }
+    ],
+    roles: [
+      { key: 'mentor', label: '导师', subject_required: true },
+      { key: 'main_pi', label: '主 PI', subject_required: true }
+    ]
+  },
+  current: {
+    recipients: {
+      available: true,
+      enabled: true,
+      selector: 'users',
+      status: 'resolved',
+      reason_code: '',
+      reason: '当前可投递',
+      recipients: [{ user_id: queuedMemberId, display_name: '林研究员' }],
+      skipped: [
+        {
+          user_id: skippedMemberId,
+          display_name: '已退出成员',
+          reason_code: 'workspace_membership_inactive',
+          reason: '已不是当前工作区成员'
+        }
+      ],
+      context: itemId
+        ? {
+            item_id: itemId,
+            subject_user_id: queuedMemberId,
+            subject_source: 'task'
+          }
+        : null,
+      resolved_at: now
+    },
+    escalation: {
+      available: true,
+      enabled: false,
+      selector: 'owner',
+      status: 'resolved',
+      reason_code: '',
+      reason: '当前可投递',
+      recipients: [{ user_id: queuedMemberId, display_name: '林研究员' }],
+      skipped: [],
+      context: null,
+      resolved_at: now
+    }
+  }
+})
+
+const queuedExecution = {
+  schema_version: 'synlora-bot-execution-detail.v1',
+  item_id: 'item-queued',
+  run_id: '',
+  queue: {
+    item_id: 'item-queued',
+    trigger: { code: 'dispatch', label: '用户派发' },
+    requester: { kind: 'user', label: '示例成员' },
+    queued_at: '2027-01-02T09:50:00Z',
+    attempts: 2,
+    next_attempt_at: '2027-01-02T09:52:00Z',
+    updated_at: '2027-01-02T09:51:00Z',
+    state: 'waiting',
+    state_label: '等待执行',
+    reason_code: 'waiting_capacity',
+    reason: '等待执行容量，系统会自动继续',
+    last_error_code: 'bot_run_busy'
+  },
+  run: null,
+  attempts: [],
+  attempts_truncated: false
+}
+
+const reportExecution = {
+  schema_version: 'synlora-bot-execution-detail.v1',
+  item_id: 'item-report',
+  run_id: 'run-report',
+  queue: null,
+  run: {
+    run_id: 'run-report',
+    status_code: 'completed',
+    status_label: '已完成',
+    created_at: '2027-01-02T09:54:00Z',
+    started_at: '2027-01-02T09:54:00Z',
+    finished_at: '2027-01-02T09:55:00Z',
+    error_code: ''
+  },
+  attempts: [
+    {
+      attempt_no: 1,
+      worker: 'worker-demo',
+      started_at: '2027-01-02T09:54:00Z',
+      heartbeat_at: '2027-01-02T09:54:30Z',
+      lease_expires_at: '2027-01-02T09:56:00Z',
+      finished_at: '2027-01-02T09:55:00Z',
+      outcome: 'completed',
+      outcome_label: '已完成',
+      error_code: ''
+    }
+  ],
+  attempts_truncated: false
 }
 
 const state = {
@@ -504,6 +646,16 @@ const state = {
     memory_upkeep_enabled: false,
     concurrency_limit: 2,
     daily_unattended_limit: 20,
+    notification: {
+      recipients: {
+        mode: 'users',
+        roles: [],
+        user_ids: [queuedMemberId, skippedMemberId],
+        include_owner: false
+      },
+      escalation: { enabled: false, after_hours: 24, mode: 'owner', roles: [] },
+      limits: { daily_cap: 5, cooldown_hours: 24 }
+    },
     revision: 1,
     bot: {
       purpose: '整理报告的草稿与提交提案。',
@@ -531,7 +683,7 @@ const state = {
     },
   },
   item: reportItem,
-  items: [reportItem, taskItem],
+  items: [queuedItem, reportItem, taskItem],
   automationPayload: null
 }
 
@@ -541,6 +693,10 @@ botApi.listInstances = async () => ({
   plane_account_linked: true
 })
 botApi.getInstance = async () => clone(state.instance)
+botApi.updateInstance = async (_instanceId, payload) => {
+  state.calls.push(['updateInstance', clone(payload)])
+  return clone({ ...state.instance, revision: Number(state.instance.revision || 1) + 1 })
+}
 botApi.getWorkbenchProjection = async () => ({
   projections: [workbenchProjection(state.instance)]
 })
@@ -552,16 +708,67 @@ botApi.resolveTaskBriefForm = async (_instanceId, payload, query = {}) => {
   state.calls.push(['resolveTaskBriefForm', query.surface || 'dispatch', clone(payload)])
   return clone(resolvePreview(payload, query.surface || 'dispatch', query.automation_id || ''))
 }
+botApi.getNotificationSettings = async () => clone(notificationProjection())
+botApi.getItemNotificationSettings = async (itemId) =>
+  clone(notificationProjection(itemId))
+botApi.resolveNotificationSelection = async (_instanceId, payload) => {
+  state.calls.push(['resolveNotificationSelection', clone(payload)])
+  const selection = payload.selection || {}
+  const userIds = Array.isArray(selection.user_ids) ? selection.user_ids : []
+  const skipped = userIds.includes(skippedMemberId) ? [skippedMemberId] : []
+  const recipients = userIds
+    .filter((userId) => userId !== skippedMemberId)
+    .map((userId) => ({
+      user_id: userId,
+      display_name:
+        userId === queuedMemberId
+          ? '林研究员'
+          : userId === '44444444-4444-4444-8444-444444444444'
+            ? '周研究员'
+            : userId
+    }))
+  return {
+    section: payload.section,
+    resolution: {
+      available: true,
+      enabled: true,
+      selector: selection.mode || 'owner',
+      status: recipients.length ? 'resolved' : 'no_match',
+      reason_code: recipients.length ? '' : 'no_current_recipients',
+      reason: recipients.length ? '当前可投递' : '没有仍具备资格的收件人',
+      recipients,
+      skipped: skipped.map((userId) => ({
+        user_id: userId,
+        display_name: '已退出成员',
+        reason_code: 'workspace_membership_inactive',
+        reason: '已不是当前工作区成员'
+      })),
+      context: null,
+      resolved_at: now
+    },
+    directory_delivery_recheck: 'workspace_membership_active'
+  }
+}
 botApi.listChat = async () => ({ items: [clone(reportItem)] })
 botApi.listItems = async () => ({ items: clone(state.items) })
 botApi.listOverviewItems = async () => ({ items: [], next_cursor: null })
 botApi.getItem = async (itemId) =>
   clone(state.items.find((item) => item.item_id === itemId) || reportItem)
-botApi.itemEvents = async () => ({
-  events: [
-    { seq: 1, type: 'run.started', payload: {}, created_at: now },
-    { seq: 2, type: 'run.completed', payload: {}, created_at: now }
-  ]
+botApi.itemEvents = async (itemId) => ({
+  events:
+    itemId === 'item-queued'
+      ? [
+          {
+            seq: 1,
+            type: 'item.progress',
+            payload: { phase: 'queued', text: '等待执行容量，系统会自动继续' },
+            created_at: now
+          }
+        ]
+      : [
+          { seq: 1, type: 'run.started', payload: {}, created_at: now },
+          { seq: 2, type: 'run.completed', payload: {}, created_at: now }
+        ]
 })
 botApi.listProposals = async () => ({ proposals: [] })
 botApi.dispatch = async (instanceId, intent, params, doneMeans, collaboration) => {
@@ -607,6 +814,13 @@ botApi.updateAutomation = async (_instanceId, automationId, payload) => {
 botApi.deleteAutomation = async () => ({})
 botApi.runAutomationNow = async () => clone(reportItem)
 botApi.listRuns = async () => ({ runs: [clone(runRecord)], next_cursor: null })
+botApi.getExecutionQueue = async () => ({
+  schema_version: 'synlora-bot-execution-queue.v1',
+  instance_id: 'bot-report',
+  items: [clone(queuedExecution.queue)]
+})
+botApi.getItemExecutionDetail = async (itemId) =>
+  clone(itemId === 'item-queued' ? queuedExecution : reportExecution)
 botApi.getRun = async () => clone(runRecord)
 botApi.runEvents = async () => ({ events: [] })
 botApi.cancelRun = async () => clone(runRecord)
@@ -687,7 +901,15 @@ for (const key of ['panel', 'item', 'tab']) {
   if (params.has(key)) routeQuery[key] = params.get(key)
 }
 const overview = params.get('view') === 'overview'
-await router.push({ path: overview ? '/bots' : '/bots/bot-report', query: routeQuery })
+const notifications = params.get('view') === 'notifications'
+await router.push({
+  path: notifications
+    ? '/bots/bot-report/settings/notifications'
+    : overview
+      ? '/bots'
+      : '/bots/bot-report',
+  query: routeQuery
+})
 await router.isReady()
 
 window.__botFixture = state

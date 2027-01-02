@@ -11,19 +11,50 @@
       {{ notice.text }}
     </p>
 
-    <div v-if="loading && !runs.length" class="state" role="status">
+    <div v-if="loading && !runs.length && !queue.length" class="state" role="status">
       <Loader2 :size="16" class="spinning" />
       正在读取运行…
     </div>
-    <div v-else-if="loadError" class="state state--error" role="alert">
+    <div v-else-if="loadError && !queue.length" class="state state--error" role="alert">
       <span>{{ loadError }}</span>
       <button type="button" class="text-btn" @click="load">重试</button>
     </div>
-    <div v-else-if="!runs.length" class="empty">
+    <div v-else-if="!runs.length && !queue.length && !queueError" class="empty">
       <h2>暂无运行记录</h2>
       <p>派发或自动化运行后会留在这里。</p>
     </div>
     <template v-else>
+      <p v-if="loadError" class="inline-error" role="alert">{{ loadError }}</p>
+      <section v-if="queue.length || queueError" class="queue-section" aria-label="等待启动队列">
+        <header class="queue-head">
+          <div>
+            <h3>等待启动</h3>
+            <p>容量不足或临时冲突会保留在这里，由系统自动继续。</p>
+          </div>
+          <span v-if="queue.length" class="queue-count">{{ queue.length }}</span>
+        </header>
+        <p v-if="queueError" class="inline-error" role="status">{{ queueError }}</p>
+        <article v-for="entry in queue" :key="entry.item_id" class="queue-row">
+          <div class="queue-main">
+            <div class="queue-title">
+              <strong>{{ entry.trigger?.label || 'Bot 运行' }}</strong>
+              <span class="run-status run-status--pending">{{ entry.state_label }}</span>
+            </div>
+            <p>{{ entry.reason }}</p>
+            <p class="queue-meta">
+              {{ entry.requester?.label || '成员' }} · {{ formatTime(entry.queued_at) }}
+              · 已尝试 {{ entry.attempts ?? 0 }} 次
+              <template v-if="entry.next_attempt_at">
+                · 下次 {{ formatTime(entry.next_attempt_at) }}
+              </template>
+            </p>
+          </div>
+          <button type="button" class="text-btn" @click="emit('open-item', entry.item_id)">
+            查看任务
+          </button>
+        </article>
+      </section>
+
       <div class="run-list">
         <button
           v-for="run in runs"
@@ -129,6 +160,18 @@
             </template>
           </dl>
         </details>
+
+        <details class="execution-details">
+          <summary>Worker 与技术详情</summary>
+          <p v-if="executionLoading" class="muted small" role="status">
+            <Loader2 :size="12" class="spinning" />
+            正在读取队列与 Worker 信息…
+          </p>
+          <p v-else-if="executionError" class="inline-error" role="alert">
+            {{ executionError }}
+          </p>
+          <BotExecutionDetails v-else-if="selectedExecution" :detail="selectedExecution" />
+        </details>
       </section>
     </template>
   </div>
@@ -139,6 +182,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { Loader2, RefreshCw, RotateCcw, Square } from '@lucide/vue'
 import { botApi } from '@/apis/bot_api'
 import BotArtifactList from '@/components/bots/BotArtifactList.vue'
+import BotExecutionDetails from '@/components/bots/BotExecutionDetails.vue'
 import { botDisplayName } from '@/utils/bot_mentions'
 import BotTimeline from '@/components/bots/BotTimeline.vue'
 import {
@@ -166,6 +210,11 @@ const selectedRun = ref(null)
 const selectedEvents = ref([])
 const detailLoading = ref(false)
 const detailError = ref('')
+const queue = ref([])
+const queueError = ref('')
+const selectedExecution = ref(null)
+const executionLoading = ref(false)
+const executionError = ref('')
 const busy = ref('')
 let detailRequestVersion = 0
 
@@ -222,24 +271,41 @@ const load = async () => {
   const requestedId = props.instance.instance_id
   loading.value = true
   loadError.value = ''
+  queueError.value = ''
   try {
-    const response = await botApi.listRuns(requestedId)
+    const [runsResult, queueResult] = await Promise.allSettled([
+      botApi.listRuns(requestedId),
+      botApi.getExecutionQueue(requestedId)
+    ])
     if (requestedId !== props.instance.instance_id) return
-    runs.value = Array.isArray(response?.runs) ? response.runs : []
-    if (selectedRunId.value) {
-      const stillThere = runs.value.find((run) => run.run_id === selectedRunId.value)
-      if (stillThere) {
-        selectedRun.value = stillThere
-      } else {
-        selectedRunId.value = ''
-        selectedRun.value = null
-        selectedEvents.value = []
+    if (runsResult.status === 'fulfilled') {
+      runs.value = Array.isArray(runsResult.value?.runs) ? runsResult.value.runs : []
+      if (selectedRunId.value) {
+        const stillThere = runs.value.find((run) => run.run_id === selectedRunId.value)
+        if (stillThere) {
+          selectedRun.value = stillThere
+        } else {
+          selectedRunId.value = ''
+          selectedRun.value = null
+          selectedEvents.value = []
+          selectedExecution.value = null
+        }
       }
+    } else {
+      loadError.value =
+        runsResult.reason?.response?.data?.detail?.message ||
+        runsResult.reason?.message ||
+        '无法读取运行'
     }
-  } catch (failure) {
-    if (requestedId !== props.instance.instance_id) return
-    loadError.value =
-      failure?.response?.data?.detail?.message || failure?.message || '无法读取运行'
+    if (queueResult.status === 'fulfilled') {
+      queue.value = Array.isArray(queueResult.value?.items) ? queueResult.value.items : []
+    } else {
+      queue.value = []
+      queueError.value =
+        queueResult.reason?.response?.data?.detail?.message ||
+        queueResult.reason?.message ||
+        '等待启动队列暂时无法读取'
+    }
   } finally {
     if (requestedId === props.instance.instance_id) loading.value = false
   }
@@ -306,11 +372,57 @@ const loadEvents = async (run, requestVersion) => {
   }
 }
 
+const loadExecution = async (run, requestVersion) => {
+  const requestedId = props.instance.instance_id
+  const requestedRunId = run.run_id
+  selectedExecution.value = null
+  executionError.value = ''
+  if (!run.item_id) {
+    executionLoading.value = false
+    return
+  }
+  executionLoading.value = true
+  try {
+    const detail = await botApi.getItemExecutionDetail(run.item_id)
+    if (
+      requestedId !== props.instance.instance_id ||
+      requestedRunId !== selectedRunId.value ||
+      requestVersion !== detailRequestVersion
+    ) {
+      return
+    }
+    selectedExecution.value = detail
+  } catch (failure) {
+    if (
+      requestedId !== props.instance.instance_id ||
+      requestedRunId !== selectedRunId.value ||
+      requestVersion !== detailRequestVersion
+    ) {
+      return
+    }
+    executionError.value =
+      failure?.response?.data?.detail?.message ||
+      failure?.message ||
+      '队列与 Worker 信息暂时无法读取'
+  } finally {
+    if (
+      requestedId === props.instance.instance_id &&
+      requestedRunId === selectedRunId.value &&
+      requestVersion === detailRequestVersion
+    ) {
+      executionLoading.value = false
+    }
+  }
+}
+
 const selectRun = async (run) => {
   const requestVersion = ++detailRequestVersion
   selectedRunId.value = run.run_id
   selectedRun.value = run
-  await loadEvents(run, requestVersion)
+  await Promise.all([
+    loadEvents(run, requestVersion),
+    loadExecution(run, requestVersion)
+  ])
 }
 
 const cancel = async (run) => {
@@ -364,6 +476,11 @@ watch(
     selectedRunId.value = ''
     selectedRun.value = null
     selectedEvents.value = []
+    selectedExecution.value = null
+    executionLoading.value = false
+    executionError.value = ''
+    queue.value = []
+    queueError.value = ''
     notice.value = null
     void load()
   }
@@ -386,6 +503,76 @@ defineExpose({ reload: load })
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+}
+
+.queue-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--gray-150);
+  border-radius: 9px;
+  background: var(--gray-50);
+}
+
+.queue-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.queue-head h3 {
+  margin: 0;
+  color: var(--color-text);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.queue-head p,
+.queue-row p {
+  margin: 2px 0 0;
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.queue-count {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--main-30);
+  color: var(--main-700);
+  font-size: 10px;
+}
+
+.queue-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--gray-150);
+}
+
+.queue-main {
+  min-width: 0;
+}
+
+.queue-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.queue-title strong {
+  color: var(--color-text);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.queue-meta {
+  color: var(--color-text-tertiary) !important;
 }
 
 .state,
@@ -548,6 +735,24 @@ defineExpose({ reload: load })
 .run-facts dd {
   margin: 0;
   overflow-wrap: anywhere;
+}
+
+.execution-details {
+  padding: 8px 10px;
+  border: 1px solid var(--gray-150);
+  border-radius: 8px;
+  background: var(--gray-50);
+}
+
+.execution-details > summary {
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.execution-details[open] > summary {
+  margin-bottom: 8px;
 }
 
 .run-result {

@@ -7,7 +7,7 @@ import json
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import and_, delete, func, or_, select, text, update
+from sqlalchemy import and_, delete, func, literal, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -876,6 +876,43 @@ class BotRepository:
     async def lock_call(self, call_id: str) -> BotOutboxCall | None:
         """按 call -> item 的固定锁序锁定外呼行，供取消与 worker 共用。"""
         return await self.db.scalar(select(BotOutboxCall).where(BotOutboxCall.id == str(call_id)).with_for_update())
+
+    async def get_start_run_call(self, item_id: str) -> BotOutboxCall | None:
+        """读取事项尚未完成的运行启动外呼；不存在表示当前没有待启动队列项。"""
+        return await self.db.scalar(
+            select(BotOutboxCall).where(
+                BotOutboxCall.id == f"runstart:{str(item_id)}",
+                BotOutboxCall.kind == "start_run",
+            )
+        )
+
+    async def list_queued_start_items(
+        self,
+        instance_id: str,
+        *,
+        limit: int = 100,
+    ) -> list[tuple[BotItem, BotOutboxCall]]:
+        """按入队顺序读取实例待启动事项及其持久外呼事实。"""
+        bounded = min(max(1, int(limit)), MAX_PAGE_SIZE)
+        statement = (
+            select(BotItem, BotOutboxCall)
+            .join(
+                BotOutboxCall,
+                and_(
+                    BotOutboxCall.id == literal("runstart:").op("||")(BotItem.id),
+                    BotOutboxCall.kind == "start_run",
+                ),
+            )
+            .where(
+                BotItem.instance_id == str(instance_id),
+                BotItem.status == "PLANNED",
+                BotItem.run_id.is_(None),
+            )
+            .order_by(BotItem.created_at.asc(), BotItem.id.asc())
+            .limit(bounded)
+        )
+        result = await self.db.execute(statement)
+        return [(item, call) for item, call in result.all()]
 
     # ------------------------------------------------------------------ 工作区操作
     async def get_workspace_operation(self, request_id: str, *, lock: bool = False) -> BotWorkspaceOperation | None:
