@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import test, { after, before } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
@@ -151,15 +151,30 @@ test('工作台由投影驱动，不从实例状态或角色推导入口和设�
   assert.doesNotMatch(automations, /instance\.automation_state/)
 })
 
-test('周报派发表单只按投影挂载，公共对话组件不识别领域角色', () => {
+test('公共对话只使用通用任务简报表单，不再挂载领域专用派发表单', () => {
   const chat = readSource('components/bots/BotChatPanel.vue')
-  assert.match(chat, /dispatchForm\.component/)
-  assert.match(chat, /props\.dispatchForm\?\.build/)
-  assert.doesNotMatch(chat, /WeeklyReportDispatchFields|isWeeklyReportBot|research\.weekly_report/)
+  assert.match(chat, /<BotTaskBriefFields/)
+  assert.doesNotMatch(
+    chat,
+    /dispatchForm|dispatch_form|WeeklyReportDispatchFields|isWeeklyReportBot|research\.weekly_report/
+  )
+  for (const path of [
+    'components/bots/weeklyReportDispatchAdapter.js',
+    'components/bots/WeeklyReportDispatchFields.vue',
+    'utils/weeklyReportDispatch.js'
+  ]) {
+    assert.equal(existsSync(new URL(`../../src/${path}`, import.meta.url)), false, `${path} 应已删除`)
+  }
+})
 
-  const adapter = readSource('components/bots/weeklyReportDispatchAdapter.js')
-  assert.match(adapter, /projection\?\.chat\?\.dispatch_form\?\.kind/)
-  assert.doesNotMatch(adapter, /roles|research\.weekly_report/)
+test('运行结果与重跑不按旧四处看看种类生成专用结论', () => {
+  const runs = readSource('utils/botRuns.js')
+  assert.doesNotMatch(
+    runs,
+    /isInvalidBotLookAround|巡检无效|本次回看窗口内|run\.kind === 'look_around'/
+  )
+  assert.match(runs, /\['failed', 'cancelled'\]\.includes\(run\.status\)/)
+  assert.doesNotMatch(readSource('components/bots/BotRunsPanel.vue'), /isInvalidBotLookAround|run-status--invalid/)
 })
 
 test('记忆整理设置只存在于记忆与资料入口', () => {

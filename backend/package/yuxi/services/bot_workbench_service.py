@@ -8,7 +8,6 @@ from yuxi.agents.bot_manifest import BOT_ROLE_LABELS, BOT_TOOL_TIERS, BOT_TOOL_T
 from yuxi.services.bot_capability_runtime import CapabilityCatalog, negotiate_declared_capabilities
 from yuxi.storage.postgres.models_business import BotInstance
 
-_DISPATCH_FORM_ROLES = {"research.weekly_report": "weekly_report"}
 _AUTOMATION_PRESENTATION = {
     "none": ("仅人工派发", "muted", "当前只接收人工派发。"),
     "pending_approval": ("自动化待批准", "warning", "自动化尚未获得批准，仍可人工派发。"),
@@ -73,9 +72,6 @@ def build_workbench_projection(
         },
         "navigation": _navigation(automation["entry"]),
         "automation": automation,
-        "chat": {
-            "dispatch_form": _dispatch_form(roles),
-        },
         "memory": _memory_projection(
             instance,
             automation_state=automation_state,
@@ -115,15 +111,6 @@ def _capability_items(
     """保持既有摘要口径：有工具档位时只显示工具档位，否则显示声明角色。"""
     source = tools or roles
     return [{"key": item["key"], "label": item["label"]} for item in source]
-
-
-def _dispatch_form(roles: list[dict[str, str]]) -> dict[str, str] | None:
-    """由服务端声明是否挂载现有领域派发表单，前端不再识别角色。"""
-    for item in roles:
-        kind = _DISPATCH_FORM_ROLES.get(item["key"])
-        if kind:
-            return {"kind": kind}
-    return None
 
 
 def _automation_projection(

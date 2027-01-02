@@ -18,6 +18,7 @@ import pytest_asyncio
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
+from yuxi.repositories.bot_repository import BotRepository
 from yuxi.services import (
     agent_run_service,
     bot_collaboration_client,
@@ -537,6 +538,14 @@ async def m3_env(monkeypatch):
                     creation_request_id=f"item-{uuid.uuid4().hex}",
                 )
             )
+            await db.flush()
+            await BotRepository(db).append_event(
+                item_id=item_id,
+                instance_id=instance_id,
+                event_type="item.created",
+                payload={"params": {"action": "submit"}},
+                source_key=f"test:item-created:{item_id}",
+            )
             await db.commit()
         namespace = SimpleNamespace(
             factory=factory,
@@ -686,6 +695,119 @@ async def test_contract_proposal_accept_execute_once_and_credentials_absent(m3_e
         assert "mcp_token" not in state_dump
         assert "cookie" not in state_dump.lower()
         assert "/home/" not in state_dump
+
+
+async def test_report_submit_requires_explicit_submit_action(m3_env):
+    await _prepare_contract(m3_env)
+    async with m3_env.factory() as db:
+        event = await db.scalar(
+            select(BotItemEvent).where(
+                BotItemEvent.item_id == m3_env.item_id,
+                BotItemEvent.type == "item.created",
+            )
+        )
+        event.payload = {"params": {"action": "save_draft"}}
+        await db.commit()
+
+    async with m3_env.factory() as db:
+        user = await db.scalar(select(User).where(User.uid == m3_env.uid))
+        instance = await db.get(BotInstance, m3_env.instance_id)
+        item = await db.get(BotItem, m3_env.item_id)
+        with pytest.raises(BotError) as denied:
+            await bot_collaboration_service.create_proposal_for_run(
+                db,
+                instance=instance,
+                item=item,
+                user=user,
+                run_id=m3_env.run_id,
+                capability_id="plane.report.submit",
+                capability_version="1",
+                input_value={"body_markdown": "# 周报\n本周进展"},
+                request_id="draft-action-submit-denied",
+            )
+        assert denied.value.code == "bot_collaboration_capability_denied"
+    assert m3_env.stub.state.created_requests == []
+
+    async with m3_env.factory() as db:
+        event = await db.scalar(
+            select(BotItemEvent).where(
+                BotItemEvent.item_id == m3_env.item_id,
+                BotItemEvent.type == "item.created",
+            )
+        )
+        event.payload = {"params": {}}
+        await db.commit()
+    async with m3_env.factory() as db:
+        user = await db.scalar(select(User).where(User.uid == m3_env.uid))
+        instance = await db.get(BotInstance, m3_env.instance_id)
+        item = await db.get(BotItem, m3_env.item_id)
+        with pytest.raises(BotError) as missing_action:
+            await bot_collaboration_service.create_proposal_for_run(
+                db,
+                instance=instance,
+                item=item,
+                user=user,
+                run_id=m3_env.run_id,
+                capability_id="plane.report.submit",
+                capability_version="1",
+                input_value={"body_markdown": "# 周报\n本周进展"},
+                request_id="missing-action-submit-denied",
+            )
+        assert missing_action.value.code == "bot_collaboration_capability_denied"
+
+    async with m3_env.factory() as db:
+        event = await db.scalar(
+            select(BotItemEvent).where(
+                BotItemEvent.item_id == m3_env.item_id,
+                BotItemEvent.type == "item.created",
+            )
+        )
+        await db.delete(event)
+        await db.commit()
+    async with m3_env.factory() as db:
+        user = await db.scalar(select(User).where(User.uid == m3_env.uid))
+        instance = await db.get(BotInstance, m3_env.instance_id)
+        item = await db.get(BotItem, m3_env.item_id)
+        with pytest.raises(BotError) as missing_event:
+            await bot_collaboration_service.create_proposal_for_run(
+                db,
+                instance=instance,
+                item=item,
+                user=user,
+                run_id=m3_env.run_id,
+                capability_id="plane.report.submit",
+                capability_version="1",
+                input_value={"body_markdown": "# 周报\n本周进展"},
+                request_id="missing-event-submit-denied",
+            )
+        assert missing_event.value.code == "bot_collaboration_capability_denied"
+    assert m3_env.stub.state.created_requests == []
+
+    async with m3_env.factory() as db:
+        await BotRepository(db).append_event(
+            item_id=m3_env.item_id,
+            instance_id=m3_env.instance_id,
+            event_type="item.created",
+            payload={"params": {"action": "submit"}},
+            source_key="test:report-submit:explicit-submit",
+        )
+        await db.commit()
+    async with m3_env.factory() as db:
+        user = await db.scalar(select(User).where(User.uid == m3_env.uid))
+        instance = await db.get(BotInstance, m3_env.instance_id)
+        item = await db.get(BotItem, m3_env.item_id)
+        proposal = await bot_collaboration_service.create_proposal_for_run(
+            db,
+            instance=instance,
+            item=item,
+            user=user,
+            run_id=m3_env.run_id,
+            capability_id="plane.report.submit",
+            capability_version="1",
+            input_value={"body_markdown": "# 周报\n本周进展"},
+            request_id="explicit-submit-allowed",
+        )
+        assert proposal.status == "PROPOSED"
 
 
 async def _accept_existing(env, confirmation_digest: str) -> dict:

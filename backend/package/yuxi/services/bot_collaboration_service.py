@@ -453,6 +453,26 @@ def _contract_spec(contract_row: BotRunContractRevision, capability_id: str, ver
     raise BotError("bot_collaboration_adapter_missing", "契约缺少能力适配器描述")
 
 
+async def _require_task_action_allows_capability(db: AsyncSession, capability_id: str, item: BotItem) -> None:
+    """拒绝与任务显式动作相冲突的高后果能力，避免只依赖模型提示词。"""
+    if capability_id != "plane.report.submit":
+        return
+    events = await BotRepository(db).list_item_events(str(item.id), limit=1)
+    if not events or events[0].type != "item.created":
+        raise BotError(
+            "bot_collaboration_capability_denied",
+            "当前任务缺少显式提交动作，不能创建正式提交提案",
+        )
+    payload = events[0].payload
+    params = payload.get("params") if isinstance(payload, dict) else None
+    action = params.get("action") if isinstance(params, dict) else None
+    if str(action or "") != "submit":
+        raise BotError(
+            "bot_collaboration_capability_denied",
+            "当前任务缺少显式提交动作，不能创建正式提交提案",
+        )
+
+
 def _validate_proposal_response(
     body: dict[str, Any],
     *,
@@ -595,6 +615,7 @@ async def create_proposal_for_run(
     if delivery.kind not in (spec.get("delivery_kinds") or []):
         raise BotError("bot_collaboration_invalid_request", "交付类型不被该能力支持")
     normalized_input = validate_capability_input(spec.get("input_schema") or {}, input_value)
+    await _require_task_action_allows_capability(db, capability_id, item)
     input_digest = collaboration_digest(normalized_input)
     if not request_id:
         material = (

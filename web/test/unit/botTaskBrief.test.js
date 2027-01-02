@@ -2,11 +2,9 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import {
-  mergeTaskBriefParams,
   taskBriefCollaboration,
   taskBriefDefaults,
   taskBriefLoadedIntent,
-  taskBriefGenericParams,
   taskBriefResolvePayload,
   taskBriefSummary
 } from '../../src/utils/botTaskBrief.js'
@@ -119,28 +117,6 @@ test('提交协作请求采用服务端已解析的目标与交付引用', () =>
       version: 'report-v2'
     },
     declared_capabilities: [{ capability_id: 'plane.report.save_draft', version: '1' }]
-  })
-})
-
-test('两个表单的同名参数冲突时显式拒绝，不静默覆盖', () => {
-  assert.deepEqual(mergeTaskBriefParams({ action: 'read' }, { action: 'submit' }), {
-    params: null,
-    error: '参数 action 同时来自两个表单，请只保留一处。'
-  })
-  assert.deepEqual(mergeTaskBriefParams({ action: 'read' }, { lookback_days: 7 }), {
-    params: { action: 'read', lookback_days: 7 },
-    error: ''
-  })
-})
-
-test('专用派发表单存在时通用表单不提交隐藏的时间窗参数', () => {
-  const draft = taskBriefDefaults({
-    selection: { params: { action: 'save_draft', period_offset: 0 } }
-  })
-  assert.deepEqual(taskBriefGenericParams(draft, { dedicatedForm: true }), {})
-  assert.deepEqual(taskBriefGenericParams(draft), {
-    action: 'save_draft',
-    period_offset: 0
   })
 })
 

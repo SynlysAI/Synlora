@@ -60,6 +60,42 @@ const capabilities = [
     ]
   },
   {
+    capability_id: 'plane.report.submit',
+    version: '1',
+    title: '提交周报',
+    description: '提交完整周报并创建正式快照与审阅路由。',
+    action_key: 'report.submit',
+    target_kinds: ['periodic_report'],
+    delivery_kinds: ['DOMAIN_OBJECT'],
+    required_confirmation_rules: ['plane.report.submit.confirmation.v1'],
+    risk: 'high',
+    reversible: false,
+    unattended_policy: 'forbidden',
+    lifecycle: 'active',
+    available: true,
+    reason_code: '',
+    reason: '',
+    policy: { label: '必须由人工确认后执行', reason: '仍需资源 Owner 授权。' },
+    input_fields: [
+      {
+        key: 'body_markdown',
+        label: '正文',
+        type: 'string',
+        required: true,
+        choices: [],
+        description: '正式周报正文。'
+      },
+      {
+        key: 'reviewer_id',
+        label: '审阅人 ID',
+        type: 'string',
+        required: false,
+        choices: [],
+        description: '只能填写当前可选的审阅人。'
+      }
+    ]
+  },
+  {
     capability_id: 'plane.chain_task.create',
     version: '1',
     title: '创建科研任务',
@@ -129,6 +165,87 @@ const scopeObject = (choice, reason) => ({
   valid_until: null
 })
 
+const defaultTimeWindowFields = [
+  {
+    key: 'lookback_days',
+    label: '回看天数',
+    description: '只检查最近这段时间内的变化。',
+    type: 'integer',
+    required: false,
+    choices: [],
+    default: 7,
+    minimum: 1,
+    maximum: 30
+  }
+]
+
+const weeklyTimeWindowFields = [
+  {
+    key: 'action',
+    label: '处理动作',
+    description: '',
+    type: 'string',
+    required: false,
+    choices: ['read', 'save_draft', 'submit', 'change_period', 'void'],
+    default: 'save_draft'
+  },
+  {
+    key: 'period_offset',
+    label: '周报周期',
+    description: '',
+    type: 'integer',
+    required: false,
+    choices: [-1, 0],
+    default: 0
+  },
+  {
+    key: 'source_period_key',
+    label: '来源周报周期',
+    description: '周期映射或作废时填写，例如 2026-W52。',
+    type: 'string',
+    required: false,
+    choices: [],
+    min_length: 1,
+    max_length: 8
+  },
+  {
+    key: 'target_period_key',
+    label: '目标周报周期',
+    description: '仅周期映射时填写。',
+    type: 'string',
+    required: false,
+    choices: [],
+    min_length: 1,
+    max_length: 8
+  },
+  {
+    key: 'reason_code',
+    label: '变更原因类别',
+    description: '',
+    type: 'string',
+    required: false,
+    choices: ['DEFAULT_PERIOD', 'WRONG_PERIOD', 'BACKFILL', 'IMPORT_ERROR', 'DUPLICATE', 'OTHER']
+  },
+  {
+    key: 'reason',
+    label: '变更说明',
+    description: '',
+    type: 'string',
+    required: false,
+    choices: [],
+    min_length: 1,
+    max_length: 500
+  }
+]
+
+const formTimeWindowFields =
+  params.get('scenario') === 'weekly' ? weeklyTimeWindowFields : defaultTimeWindowFields
+const formDefaultParams = Object.fromEntries(
+  formTimeWindowFields
+    .filter((field) => Object.prototype.hasOwnProperty.call(field, 'default'))
+    .map((field) => [field.key, field.default])
+)
+
 const buildForm = (surface = 'dispatch', automationId = '') => ({
   instance_id: 'bot-report',
   surface,
@@ -165,13 +282,13 @@ const buildForm = (surface = 'dispatch', automationId = '') => ({
     groups: [
       {
         kind: 'periodic_report',
-        label: '保存报告草稿',
+        label: '周期报告',
         choices: [targetChoices[0]],
         truncated: false
       },
       {
         kind: 'research_chain',
-        label: '创建科研任务',
+        label: '科研课题',
         choices: [targetChoices[1]],
         truncated: false
       }
@@ -228,19 +345,7 @@ const buildForm = (surface = 'dispatch', automationId = '') => ({
     available: true,
     reason_code: '',
     reason: '',
-    fields: [
-      {
-        key: 'lookback_days',
-        label: '回看天数',
-        description: '只检查最近这段时间内的变化。',
-        type: 'integer',
-        required: false,
-        choices: [],
-        default: 7,
-        minimum: 1,
-        maximum: 30
-      }
-    ]
+    fields: clone(formTimeWindowFields)
   },
   write_policy: {
     available: true,
@@ -256,7 +361,7 @@ const buildForm = (surface = 'dispatch', automationId = '') => ({
         ? { kind: 'THREAD_ARTIFACT' }
         : null,
     declared_capabilities: [],
-    params: { lookback_days: 7 }
+    params: clone(formDefaultParams)
   },
   can_submit: true,
   errors: [],
@@ -685,6 +790,28 @@ const state = {
   item: reportItem,
   items: [queuedItem, reportItem, taskItem],
   automationPayload: null
+}
+if (params.get('scenario') === 'weekly') {
+  state.instance.bot_slug = 'plane-weekly-report'
+  state.instance.display.name = '个人周报'
+  state.instance.automation_state = 'none'
+  state.instance.bot.capabilities.roles = ['research.weekly_report']
+  state.instance.bot.capabilities.requires_tools = ['research.read']
+  state.instance.bot.capabilities.result_kind = 'report'
+  state.instance.bot.automation_defaults = {
+    params_schema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['read', 'save_draft', 'submit', 'change_period', 'void'],
+          default: 'save_draft',
+          title: '处理动作'
+        }
+      }
+    }
+  }
 }
 
 botApi.listInstances = async () => ({

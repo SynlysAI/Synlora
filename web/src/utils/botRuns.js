@@ -2,15 +2,13 @@ import { botSafeResultText } from './botChat.js'
 import {
   botResultArtifacts,
   botResultEnvelope,
-  botResultSchema,
   botResultUnverifiedPaths
 } from './botResultAdapter.js'
 
 /** 运行页只在可由后端重跑的终态展示重跑入口。 */
 export const canRerunBotRun = (run) =>
   Boolean(run) &&
-  ['completed', 'failed', 'cancelled'].includes(run.status) &&
-  !(run.kind === 'look_around' && run.status === 'completed') &&
+  ['failed', 'cancelled'].includes(run.status) &&
   run.kind !== 'memory_upkeep'
 
 /** 内置 Plane 角色没有工作区时，相关自动化只能等待绑定。 */
@@ -43,48 +41,10 @@ export const botAutomationBoundaryNote = (kind) => {
   return '按计划在授权范围内只读运行，结果进入事项与站内收件箱。'
 }
 
-const runSchema = (run) => botResultSchema(run)
-
-const isPlaneRun = (run, instance, projection = null) =>
-  Boolean(run?.plane_workspace_id) ||
-  runSchema(run).startsWith('plane-agent-') ||
-  projection?.identity?.has_plane_capabilities === true
-
-/** 已完成但没有 Plane 范围的内置巡检是无效记录，不是“无变化”。 */
-export const isInvalidBotLookAround = (run, instance = null, projection = null) =>
-  run?.kind === 'look_around' &&
-  run?.status === 'completed' &&
-  !run?.plane_workspace_id &&
-  isPlaneRun(run, instance, projection)
-
-/** 把无变化的四处看看归为简短运行结论，避免把空 findings 当成完整回复。 */
-export const botRunResultView = (run, instance = null, projection = null) => {
+/** 从运行结果提取通用正文、产物与未确认路径，不按领域种类改写结论。 */
+export const botRunResultView = (run) => {
   if (!run) return null
   const artifacts = botResultArtifacts(run)
-  if (isInvalidBotLookAround(run, instance, projection)) {
-    return {
-      label: '巡检无效',
-      text: '未接入 Plane 工作区，本次没有有效检查范围。',
-      tone: 'warning',
-      ...(artifacts.length ? { artifacts } : {})
-    }
-  }
-  const findings = run.result?.findings || botResultEnvelope(run)?.findings
-  if (
-    run.kind === 'look_around' &&
-    run.status === 'completed' &&
-    Array.isArray(findings) &&
-    findings.length === 0
-  ) {
-    return {
-      label: '无变化',
-      text: isPlaneRun(run, instance, projection)
-        ? '本次回看窗口内没有发生变化的科研链。'
-        : '本次巡检没有发现需要处理的内容。',
-      tone: 'neutral',
-      ...(artifacts.length ? { artifacts } : {})
-    }
-  }
   const result = run.result
   const envelope = botResultEnvelope(run)
   const readable =

@@ -458,11 +458,51 @@ async def test_prepare_contract_rejects_authorization_that_disagrees_with_declar
 
 
 @pytest.mark.asyncio
-async def test_bot_graph_exposes_capability_tool_without_raw_plane_mcp(monkeypatch):
+@pytest.mark.parametrize(
+    ("capability_id", "capability_name", "expected_weekly_names"),
+    [
+        (
+            "plane.report.submit",
+            "plane_capability_plane_report_submit_v1",
+            [
+                "get_weekly_report_context",
+                "preview_weekly_report_change",
+                "request_weekly_report_change",
+                "withdraw_weekly_report_change",
+            ],
+        ),
+        (
+            "plane.chain_task.create",
+            "plane_capability_plane_chain_task_create_v1",
+            [
+                "get_weekly_report_context",
+                "prepare_weekly_report_operation",
+                "execute_weekly_report_operation",
+                "get_weekly_report_operation",
+                "preview_weekly_report_change",
+                "request_weekly_report_change",
+                "withdraw_weekly_report_change",
+            ],
+        ),
+    ],
+)
+async def test_bot_graph_keeps_weekly_compatibility_tools_by_selected_capability(
+    monkeypatch, capability_id, capability_name, expected_weekly_names
+):
     from yuxi.agents.buildin.chatbot import graph as chatbot_graph
 
     captured: dict = {}
-    capability_tool = SimpleNamespace(name="plane_capability_plane_report_submit_v1")
+    capability_tool = SimpleNamespace(name=capability_name)
+    support_tool = SimpleNamespace(name="ask_user_question")
+    weekly_tools = [
+        SimpleNamespace(name="get_weekly_report_context"),
+        SimpleNamespace(name="prepare_weekly_report_operation"),
+        SimpleNamespace(name="execute_weekly_report_operation"),
+        SimpleNamespace(name="get_weekly_report_operation"),
+        SimpleNamespace(name="preview_weekly_report_change"),
+        SimpleNamespace(name="request_weekly_report_change"),
+        SimpleNamespace(name="withdraw_weekly_report_change"),
+    ]
 
     async def fake_runtime_tools(context, *, unattended=False, include_plane_mcp=True):
         assert include_plane_mcp is False
@@ -474,10 +514,15 @@ async def test_bot_graph_exposes_capability_tool_without_raw_plane_mcp(monkeypat
     async def noop_async(*_args, **_kwargs):
         return None
 
+    async def fake_weekly_tools(*_args, **_kwargs):
+        return weekly_tools
+
     monkeypatch.setattr(chatbot_graph, "sync_agent_context_skills", noop_optional)
     monkeypatch.setattr(chatbot_graph, "create_agent_composite_backend", lambda *_a, **_k: object())
     monkeypatch.setattr(chatbot_graph, "resolve_configured_runtime_tools", fake_runtime_tools)
     monkeypatch.setattr(chatbot_graph, "build_capability_tools", lambda *_a, **_k: [capability_tool])
+    monkeypatch.setattr(chatbot_graph, "get_tool_instances_by_category", lambda _category: [support_tool])
+    monkeypatch.setattr("yuxi.services.plane_mcp_client.build_plane_weekly_report_tools", fake_weekly_tools)
     monkeypatch.setattr(chatbot_graph, "create_agent_filesystem_middleware", lambda *_a, **_k: object())
     monkeypatch.setattr(chatbot_graph, "create_summary_middleware_from_context", lambda *_a, **_k: object())
     monkeypatch.setattr(chatbot_graph, "create_bot_memory_middleware", noop_optional)
@@ -503,10 +548,12 @@ async def test_bot_graph_exposes_capability_tool_without_raw_plane_mcp(monkeypat
             "run_id": "run-1",
             "capability_descriptors": [
                 {
-                    "name": "plane_capability_plane_report_submit_v1",
-                    "capability_id": "plane.report.submit",
+                    "name": capability_name,
+                    "capability_id": capability_id,
                     "version": "1",
-                    "required_confirmation_rules": ["plane.report.submit.confirmation.v1"],
+                    "required_confirmation_rules": (
+                        ["plane.report.submit.confirmation.v1"] if capability_id == "plane.report.submit" else []
+                    ),
                 }
             ],
         },
@@ -514,15 +561,92 @@ async def test_bot_graph_exposes_capability_tool_without_raw_plane_mcp(monkeypat
 
     await agent.get_graph(context=context)
 
-    assert [tool.name for tool in captured["tools"]] == ["plane_capability_plane_report_submit_v1"]
+    assert [tool.name for tool in captured["tools"]] == ["ask_user_question", *expected_weekly_names, capability_name]
     approval_middlewares = [middleware for middleware in captured["middleware"] if hasattr(middleware, "interrupt_on")]
-    assert all(
-        "plane_capability_plane_report_submit_v1" not in middleware.interrupt_on for middleware in approval_middlewares
+    assert any(
+        "request_weekly_report_change" in middleware.interrupt_on
+        and "withdraw_weekly_report_change" in middleware.interrupt_on
+        for middleware in approval_middlewares
     )
+    assert all(capability_name not in middleware.interrupt_on for middleware in approval_middlewares)
 
 
 @pytest.mark.asyncio
-async def test_capability_tool_only_creates_proposal_and_uses_exact_context(monkeypatch):
+@pytest.mark.parametrize(
+    ("capability_id", "version", "action_key", "input_schema", "input_value", "rules"),
+    [
+        (
+            "plane.report.save_draft",
+            "1",
+            "report.save_draft",
+            {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["body_markdown"],
+                "properties": {"body_markdown": {"type": "string", "minLength": 1}},
+            },
+            {"body_markdown": "# 周报草稿"},
+            [],
+        ),
+        (
+            "plane.report.submit",
+            "1",
+            "report.submit",
+            {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["body_markdown"],
+                "properties": {"body_markdown": {"type": "string", "minLength": 1}},
+            },
+            {"body_markdown": "# 周报\n本周完成"},
+            ["plane.report.submit.confirmation.v1"],
+        ),
+        (
+            "plane.chain_task.create",
+            "1",
+            "chain_task.create",
+            {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["stage_code", "title"],
+                "properties": {
+                    "stage_code": {"type": "string", "minLength": 1},
+                    "title": {"type": "string", "minLength": 1},
+                },
+            },
+            {"stage_code": "S1", "title": "整理实验结果"},
+            [],
+        ),
+        (
+            "plane.chain_task.complete",
+            "1",
+            "chain_task.complete",
+            {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {"comment": {"type": "string"}},
+            },
+            {"comment": "已完成"},
+            [],
+        ),
+        (
+            "plane.chain_task.cancel",
+            "1",
+            "chain_task.cancel",
+            {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["reason"],
+                "properties": {"reason": {"type": "string", "minLength": 1}},
+            },
+            {"reason": "任务重复"},
+            ["plane.chain_task.cancel.confirmation.v1"],
+        ),
+    ],
+)
+async def test_capability_tool_only_creates_generic_proposal(
+    monkeypatch, capability_id, version, action_key, input_schema, input_value, rules
+):
     from yuxi.services import bot_collaboration_tools
 
     calls: list[dict] = []
@@ -553,12 +677,12 @@ async def test_capability_tool_only_creates_proposal_and_uses_exact_context(monk
         return SimpleNamespace(
             proposal_id="11111111-1111-4111-8111-111111111111",
             proposal_version=1,
-            action_key="report.submit",
+            action_key=action_key,
             status="PROPOSED",
-            diff={"summary": "提交周报"},
-            risk="high",
+            diff={"summary": "等待确认"},
+            risk="high" if rules else "medium",
             reversible=False,
-            required_rules=["plane.report.submit.confirmation.v1"],
+            required_rules=rules,
             expires_at=datetime.now(UTC) + timedelta(minutes=15),
         )
 
@@ -572,33 +696,41 @@ async def test_capability_tool_only_creates_proposal_and_uses_exact_context(monk
         "item_id": "item-1",
         "capability_descriptors": [
             {
-                "name": "plane_capability_plane_report_submit_v1",
-                "capability_id": "plane.report.submit",
-                "version": "1",
-                "title": "提交周报",
-                "description": "提交本人周报。",
-                "input_schema": {
-                    "type": "object",
-                    "additionalProperties": False,
-                    "required": ["body_markdown"],
-                    "properties": {"body_markdown": {"type": "string", "minLength": 1, "maxLength": 500}},
-                },
-                "required_confirmation_rules": ["plane.report.submit.confirmation.v1"],
+                "name": capability_tool_name(capability_id, version),
+                "capability_id": capability_id,
+                "version": version,
+                "title": action_key,
+                "description": "目录能力",
+                "input_schema": input_schema,
+                "required_confirmation_rules": rules,
             }
         ],
     }
     tools = build_capability_tools(context, collaboration)
-    result = await tools[0].ainvoke({"body_markdown": "# 周报"})
+    result = await tools[0].ainvoke(input_value)
     payload = json.loads(result)
 
-    assert tools[0].name == "plane_capability_plane_report_submit_v1"
+    assert tools[0].name == capability_tool_name(capability_id, version)
     assert payload["proposal_id"] == "11111111-1111-4111-8111-111111111111"
     assert "input" not in payload
-    assert calls[0]["capability_id"] == "plane.report.submit"
-    assert calls[0]["capability_version"] == "1"
+    assert calls[0]["capability_id"] == capability_id
+    assert calls[0]["capability_version"] == version
     assert calls[0]["run_id"] == "run-1"
-    with pytest.raises(Exception):
-        await tools[0].ainvoke({"body_markdown": ""})
+
+
+def test_draft_selection_does_not_install_submit_capability():
+    draft = _descriptor(
+        capability_id="plane.report.save_draft",
+        action_key="report.save_draft",
+        title="保存周报草稿",
+        required_confirmation_rules=[],
+    )
+    negotiation = negotiate_declared_capabilities(
+        parse_catalog(_catalog(draft, _descriptor())),
+        [{"capability_id": "plane.report.save_draft", "version": "1"}],
+    )
+
+    assert set(negotiation.accepted) == {("plane.report.save_draft", "1")}
 
 
 def test_contract_runtime_rechecks_expiry_adapter_and_rules():

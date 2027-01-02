@@ -470,8 +470,10 @@ def _weekly_report_lines(plane_runtime: dict) -> list[str]:
     if expires_at:
         lines.append(f"- 授权到期：{expires_at}")
     lines.append(
-        "- 正文写入先生成不可变提案并由 execute_weekly_report_operation 确认；周期纠正或作废先调用 "
-        "preview_weekly_report_change，再由 request_weekly_report_change 请求确认；不得绕过确认、自行批准或伪造回执。"
+        "- 工具面提供统一能力工具时，报告保存草稿/提交只按工具说明创建不可变提案；"
+        "未提供时沿用周报 MCP 的 prepare/execute。周期纠正或作废先调用 "
+        "preview_weekly_report_change，再由 request_weekly_report_change 请求确认；"
+        "不得绕过确认、自行批准或伪造回执。"
     )
     return lines
 

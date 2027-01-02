@@ -93,10 +93,6 @@ export const taskBriefParams = (draft) => {
   return params
 }
 
-/** 专用派发表单拥有自己的参数时，通用表单不得提交隐藏参数覆盖它。 */
-export const taskBriefGenericParams = (draft, { dedicatedForm = false } = {}) =>
-  dedicatedForm ? {} : taskBriefParams(draft)
-
 /** 判断草稿是否包含需要创建协作契约或提交参数的选择。 */
 export const taskBriefTouched = (draft) =>
   Boolean(
@@ -130,18 +126,6 @@ export const taskBriefCollaboration = (preview, draft, { intent = '' } = {}) => 
   const intentText = String(intent || '').trim()
   if (intentText) collaboration.intent = intentText.slice(0, 4000)
   return Object.keys(collaboration).length ? collaboration : null
-}
-
-/** 合并通用参数与专用派发表单参数，同名字段冲突时显式拒绝。 */
-export const mergeTaskBriefParams = (baseParams, extraParams) => {
-  const merged = { ...(baseParams || {}) }
-  for (const [key, value] of Object.entries(extraParams || {})) {
-    if (key in merged && merged[key] !== value) {
-      return { params: null, error: `参数 ${key} 同时来自两个表单，请只保留一处。` }
-    }
-    merged[key] = value
-  }
-  return { params: Object.keys(merged).length ? merged : null, error: '' }
 }
 
 /** 给自动化确认页生成四句可读摘要，不读取领域内部字段。 */

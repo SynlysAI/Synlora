@@ -134,7 +134,6 @@
           <BotChatPanel
             ref="chatRef"
             :instance="instance"
-            :dispatch-form="dispatchForm"
             @changed="onChatChanged"
             @open-item="openItem"
           />
@@ -238,7 +237,6 @@
           <div class="run-drawer-content">
             <BotRunsPanel
               :instance="instance"
-              :projection="projection"
               :can-manage="instance.can_manage === true"
               @changed="onPanelChanged"
               @open-item="openItemFromRun"
@@ -312,7 +310,6 @@ import WorkspaceBotManagementList from '@/components/bots/WorkspaceBotManagement
 import BotRunsPanel from '@/components/bots/BotRunsPanel.vue'
 import BotWorkAgreement from '@/components/bots/BotWorkAgreement.vue'
 import BotWorkbenchNav from '@/components/bots/BotWorkbenchNav.vue'
-import { dispatchFormForProjection } from '@/components/bots/weeklyReportDispatchAdapter'
 import { useResponsiveLayout } from '@/composables/useResponsiveLayout'
 import { useVisiblePolling } from '@/composables/useVisiblePolling'
 import { botApi } from '@/apis/bot_api'
@@ -390,7 +387,6 @@ const returnTab = computed(() =>
 const workbenchLinks = computed(() =>
   botWorkbenchLinks(instance.value || {}, projection.value, { tab: returnTab.value })
 )
-const dispatchForm = computed(() => dispatchFormForProjection(projection.value))
 const purposeText = computed(() => botPurpose(instance.value || {}))
 const purposePending = computed(() => botPurposePending(instance.value || {}))
 const automationBadge = computed(

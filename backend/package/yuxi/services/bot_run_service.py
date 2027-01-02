@@ -537,24 +537,6 @@ def strip_optional_body(envelope: dict[str, Any] | None, *, source: str) -> dict
     return {key: value for key, value in envelope.items() if key != "report"}
 
 
-def valid_weekly_report_envelope(envelope: dict[str, Any] | None, *, item: BotItem) -> bool:
-    """校验专用周报 Bot 的最终信封，避免缺报告仍收敛为完成。"""
-    if not isinstance(envelope, dict):
-        return False
-    report = envelope.get("report")
-    return (
-        set(envelope) == {"schema", "task", "run_id", "summary", "report"}
-        and envelope.get("task") == "research.weekly_report"
-        and envelope.get("run_id") == f"bot:{item.id}"
-        and isinstance(envelope.get("summary"), str)
-        and bool(envelope["summary"].strip())
-        and isinstance(report, dict)
-        and set(report) == {"markdown"}
-        and isinstance(report.get("markdown"), str)
-        and bool(report["markdown"].strip())
-    )
-
-
 def normalize_findings_envelope(
     envelope: dict[str, Any] | None,
     *,
@@ -777,20 +759,7 @@ async def project_bot_run(db: AsyncSession, *, item: BotItem) -> None:
             envelope = trimmed
             capabilities = (instance.manifest_snapshot or {}).get("capabilities") or {}
             roles = capabilities.get("roles") or []
-            if "research.weekly_report" in roles:
-                if not valid_weekly_report_envelope(envelope, item=item):
-                    await service.fail_item(
-                        db,
-                        item=item,
-                        run=run,
-                        error_code="bot_result_invalid",
-                        error_message="周报结果信封无效",
-                        source_key=f"run:{run.id}:result",
-                    )
-                    await enqueue_settle(db, item=item, run=run, status="failed")
-                    await db.commit()
-                    return
-            elif capabilities.get("result_kind") == "findings" and item.source != "MEMORY_UPKEEP":
+            if capabilities.get("result_kind") == "findings" and item.source != "MEMORY_UPKEEP":
                 allowed_tasks = {str(role) for role in roles if isinstance(role, str)} or {str(instance.bot_slug or "")}
                 normalized = normalize_findings_envelope(
                     envelope,

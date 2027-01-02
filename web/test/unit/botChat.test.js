@@ -284,9 +284,8 @@ test('带围栏或前缀的信封仍按正文展示，空信封不回显 JSON', 
   assert.doesNotMatch(summary, /plane-agent-result/)
 })
 
-test('只有 kind=finding 的历史摘要也能识别为发现', () => {
+test('只由结果种类识别发现，不依赖旧事项来源', () => {
   const item = {
-    source: 'LOOK_AROUND',
     status: 'CLOSED',
     closed_reason: 'completed',
     summary: '',

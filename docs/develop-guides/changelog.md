@@ -4,6 +4,15 @@
 
 同一版本的多次更新按功能归并。后续修复某项功能引入的问题时，直接更新原条目，避免同一问题在多个位置重复出现。当前版本的条目优先说明用户影响、操作变化和验证边界；实现细节只保留对升级、排障或贡献有帮助的部分。
 
+## v0.44.0.dev1
+
+### Bot 领域迁移：报告与科研任务统一能力提案
+
+- 报告 `plane.report.save_draft@1`/`plane.report.submit@1` 与科研任务 `plane.chain_task.create@1`/`complete@1`/`cancel@1` 通过 Plane 能力目录装配为统一能力工具，只创建不可变提案；用户接受后由 Synlora 执行层调用领域命令。周报预置在工具面提供报告能力时改用通用提案路径，默认保留草稿意图；服务层仅在任务明确声明 `params.action=submit` 时允许创建正式提交提案。
+- 删除周报专用派发表单、工作台 `chat.dispatch_form` 投影和对应前端适配器，所有实例共用任务简报表单；旧 Plane 兼容用的周报 MCP、周报读取/周期映射/作废和预警专用动作保持原路径。运行终态不再按 `research.weekly_report` 模板角色强制校验专用结果信封，运行详情不再按旧 `look_around` 种类生成“巡检无效/无变化”或重跑分支，统一使用结果适配器和发现语义。
+- 不修改 Plane 仓库、`bot-instance.v1` 等冻结契约或数据库 Schema；版本升到 `0.44.0.dev1`，同步后端包、Web 包、Compose 与 `uv.lock`。后续周报读取/变更、预警专用动作和 M6 全量退出仍待后续切片，不部署 92/93。
+- 验证边界：后端完整单测 `3485 passed, 59 skipped`；M3/表单/投影真实 PostgreSQL/HTTP `43 passed`，M6-A/M4-D 定向账本回归 `23 passed`；`test_bot_contract_schemas.py` `9 passed, 1 skipped`，`bot-instance.v1` 与 Plane 17.5.0 快照相等。Web 全量 `710` 项中 `709 passed, 1 failed`（既有 `model_context_catalog_sync.test.js` 容器缺少 `/backend` 路径），`lint:check` 与构建通过；Microsoft Edge 在 1280/390 与浅深色下验证真实 dispatch-only 周报清单参数、报告提交、科研任务创建、键盘入口、无溢出与控制台无错误。真实模型、真实 Plane 写接口和 92/93 未验证。
+
 ## v0.43.0.dev1
 
 ### Bot 工作台通知选择、待启动队列与 Worker 技术详情

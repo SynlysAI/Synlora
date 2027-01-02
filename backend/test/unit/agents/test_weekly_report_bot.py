@@ -55,13 +55,21 @@ def test_weekly_report_registers_legacy_prompts_for_existing_agents():
     preset = get_agent_preset("plane-weekly-report")
     assert preset is not None
     superseded = preset.superseded_system_prompts
-    assert len(superseded) == 2
+    assert len(superseded) == 3
     assert any("change_period" not in prompt for prompt in superseded)
     assert any(
         "change_period" in prompt and "不要使用 report_id、period_key 或 from_period_key" not in prompt
         for prompt in superseded
     )
+    assert any("plane_capability_plane_report_save_draft_v1" not in prompt for prompt in superseded)
     current = preset.context["system_prompt"]
+    assert "plane_capability_plane_report_save_draft_v1" in current
+    assert "plane_capability_plane_report_submit_v1" in current
+    assert "默认意图永远是保存草稿" in current
+    assert "草稿与提交能力同时存在且 action 不是 submit 时，不能把草稿请求改成提交" in current
+    assert "只有用户明确要求正式提交且任务参数为 action=submit 时" in current
+    assert "保存草稿与提交继续按第三节的旧周报 MCP 路径执行" in current
+    assert "reviewer_id 只能使用 get_weekly_report_context 返回的当前候选" in current
     assert "不要使用 report_id、period_key 或 from_period_key 作为 preview 输入字段" in current
     assert "expected_revision（仅 request 需要）" in current
     assert current not in superseded
@@ -365,20 +373,6 @@ def test_weekly_change_request_is_really_interrupted_by_hitl():
         result = middleware.after_model({"messages": [message]}, None)
     assert interrupt.called is True
     assert result["messages"][0].tool_calls[0]["name"] == "request_weekly_report_change"
-
-
-def test_weekly_report_envelope_validation():
-    item = SimpleNamespace(id="item-1")
-    valid = {
-        "schema": "plane-agent-result.v1",
-        "task": "research.weekly_report",
-        "run_id": "bot:item-1",
-        "summary": "周报已保存",
-        "report": {"markdown": "## 本周完成\n\n完成验证。"},
-    }
-    assert bot_run_service.valid_weekly_report_envelope(valid, item=item) is True
-    assert bot_run_service.valid_weekly_report_envelope({**valid, "report": {}}, item=item) is False
-    assert bot_run_service.valid_weekly_report_envelope({**valid, "run_id": "bot:other"}, item=item) is False
 
 
 def test_extract_result_envelope_tolerates_unescaped_newlines_in_markdown():

@@ -332,7 +332,6 @@ export const itemSourceLabel = (source) => SOURCE_LABELS[String(source || '')] |
 const isCompletedFinding = (item) => {
   if (item?.status !== 'CLOSED' || item?.closed_reason !== 'completed') return false
   if (item?.result?.kind === 'finding') return true
-  if (item?.source !== 'LOOK_AROUND') return false
   const findings = botResultEnvelope(item)?.findings
   return Array.isArray(findings) && findings.length > 0
 }

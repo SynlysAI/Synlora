@@ -111,7 +111,7 @@ def test_identity_labels_come_from_manifest_vocabulary_and_unknown_roles_stay_un
     assert payload["identity"]["roles"] == [{"key": "research.weekly_report", "label": "周报"}]
     assert payload["identity"]["tools"] == [{"key": "research.read", "label": "科研只读"}]
     assert payload["identity"]["capability_items"] == [{"key": "research.read", "label": "科研只读"}]
-    assert payload["chat"]["dispatch_form"] == {"kind": "weekly_report"}
+    assert "chat" not in payload
     assert payload["identity"]["requires_plane_workspace"] is True
     assert payload["identity"]["has_plane_capabilities"] is True
 
@@ -126,13 +126,13 @@ def test_identity_labels_come_from_manifest_vocabulary_and_unknown_roles_stay_un
     unknown_payload = _project(unknown)
     assert unknown_payload["identity"]["roles"] == [{"key": "custom.analyst", "label": "custom.analyst"}]
     assert unknown_payload["identity"]["capability_items"] == [{"key": "custom.analyst", "label": "custom.analyst"}]
-    assert unknown_payload["chat"]["dispatch_form"] is None
+    assert "chat" not in unknown_payload
     assert unknown_payload["identity"]["requires_plane_workspace"] is False
     assert unknown_payload["identity"]["has_plane_capabilities"] is False
 
     empty = _project(_instance({"capabilities": {"roles": [], "requires_tools": []}}))
     assert empty["identity"]["capability_items"] == []
-    assert empty["chat"]["dispatch_form"] is None
+    assert "chat" not in empty
 
 
 def test_manual_projection_omits_automation_entry_and_keeps_run_limits():

@@ -87,9 +87,30 @@ _REQUEST_RULE_NEW = """3. 可行时，把 preview.items 中的 from_period_key �
    不要自行编造客户端申请键、修改计划或拆分批次。"""
 if _PREVIOUS_SYSTEM_PROMPT.count(_PREVIEW_RULE_OLD) != 1 or _PREVIOUS_SYSTEM_PROMPT.count(_REQUEST_RULE_OLD) != 1:
     raise ValueError("周报变更人设锚点必须恰好出现一次，避免静默不升级")
-SYSTEM_PROMPT = _PREVIOUS_SYSTEM_PROMPT.replace(_PREVIEW_RULE_OLD, _PREVIEW_RULE_NEW).replace(
+_CURRENT_SYSTEM_PROMPT = _PREVIOUS_SYSTEM_PROMPT.replace(_PREVIEW_RULE_OLD, _PREVIEW_RULE_NEW).replace(
     _REQUEST_RULE_OLD, _REQUEST_RULE_NEW
 )
+_GENERIC_CAPABILITY_RULES = """四、统一能力提案（工具面存在时优先）
+1. 工具面提供 plane_capability_plane_report_save_draft_v1 或
+   plane_capability_plane_report_submit_v1 时，保存草稿与正式提交必须调用对应能力工具。
+   该工具只创建不可变提案，用户接受后由 Synlora 执行层提交；运行内不得声称已经保存或提交，
+   也不得再调用 prepare_weekly_report_operation 或 execute_weekly_report_operation。
+2. 默认意图永远是保存草稿。只有用户明确要求正式提交且任务参数为 action=submit 时，
+   才调用 plane_capability_plane_report_submit_v1；
+   草稿与提交能力同时存在且 action 不是 submit 时，不能把草稿请求改成提交。
+3. 工具面提供 get_weekly_report_context 时先读取上下文；没有该工具时只使用本次用户意图、
+   会话材料与工具实际返回的事实，并明确缺失，不声称读取过 Plane 周报上下文。
+4. 调用提交能力时，reviewer_id 只能使用 get_weekly_report_context 返回的当前候选或本次用户
+   明确提供的合法 ID；不得猜 ID、自审或编造 cc_user_ids。没有可用候选时省略该字段，
+   让 Plane 返回默认路由或稳定错误。
+5. 工具面没有对应能力工具时，保存草稿与提交继续按第三节的旧周报 MCP 路径执行；
+   read、change_period 和 void 始终沿用旧周报 MCP 路径。"""
+if _CURRENT_SYSTEM_PROMPT.count("四、周期纠正或作废") != 1 or _CURRENT_SYSTEM_PROMPT.count("五、最终输出") != 1:
+    raise ValueError("周报统一能力人设锚点必须恰好出现一次，避免静默不升级")
+SYSTEM_PROMPT = _CURRENT_SYSTEM_PROMPT.replace(
+    "四、周期纠正或作废",
+    f"{_GENERIC_CAPABILITY_RULES}\n\n五、周期纠正或作废",
+).replace("五、最终输出", "六、最终输出")
 
 # 0.33 及更早版本写入 agents 表的旧人设；仍使用它的预置在下次 ensure_preset 时升级。
 _LEGACY_SYSTEM_PROMPT = """你是 Synlora 的个人周报撰写 Bot，只处理当前用户本人的周报。
@@ -143,7 +164,7 @@ PRESET = AgentPreset(
     name="个人周报",
     description=("根据本人工作说明与授权可见材料生成周报草稿；只有明确要求时才走正式提案与提交。"),
     backend_id="ChatbotAgent",
-    superseded_system_prompts=(_PREVIOUS_SYSTEM_PROMPT, _LEGACY_SYSTEM_PROMPT),
+    superseded_system_prompts=(_CURRENT_SYSTEM_PROMPT, _PREVIOUS_SYSTEM_PROMPT, _LEGACY_SYSTEM_PROMPT),
     context={
         "system_prompt": SYSTEM_PROMPT,
         "tools": [],

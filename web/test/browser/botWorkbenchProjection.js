@@ -110,7 +110,6 @@ export const workbenchProjection = (instance, overrides = {}) => {
               reason: '无值守尚未获批准'
             }
     },
-    chat: { dispatch_form: null },
     memory: {
       enabled: Boolean(instance.memory_enabled),
       upkeep: {

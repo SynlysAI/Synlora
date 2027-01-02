@@ -227,12 +227,6 @@
         {{ actionError }}
       </p>
       <div class="composer-box" :class="{ 'is-disabled': !instanceActive }">
-        <component
-          :is="dispatchForm.component"
-          v-if="dispatchForm"
-          v-model="dispatchState"
-          :disabled="!instanceActive || sending"
-        />
         <label for="bot-chat-message" class="composer-label">交给它一件事</label>
         <textarea
           id="bot-chat-message"
@@ -320,7 +314,6 @@
             :form="taskBriefForm"
             :preview="taskBriefPreview"
             :disabled="!instanceActive || sending"
-            :include-params="!dispatchForm"
             @change="onTaskBriefChange"
           />
         </section>
@@ -349,18 +342,15 @@ import { prepareBotMarkdown } from '@/utils/botMarkdown'
 import { botDisplayName } from '@/utils/bot_mentions'
 import { botDispatchReceipt, botEntryHints, botIsArchived, botStatusDetail } from '@/utils/botPresentation'
 import {
-  mergeTaskBriefParams,
   taskBriefCollaboration,
   taskBriefDefaults,
-  taskBriefGenericParams,
   taskBriefParams,
   taskBriefResolvePayload,
   taskBriefTouched
 } from '@/utils/botTaskBrief'
 
 const props = defineProps({
-  instance: { type: Object, required: true },
-  dispatchForm: { type: Object, default: null }
+  instance: { type: Object, required: true }
 })
 const emit = defineEmits(['changed', 'open-item'])
 
@@ -372,7 +362,6 @@ const loading = ref(false)
 const loadError = ref('')
 const syncWarning = ref('')
 const draft = ref('')
-const dispatchState = ref(props.dispatchForm?.defaults?.() || {})
 const showTaskBrief = ref(false)
 const taskBriefForm = ref(null)
 const taskBriefPreview = ref(null)
@@ -814,13 +803,6 @@ const send = async () => {
   if (sendDisabled.value) return
   const intent = draft.value.trim()
   if (!intent) return
-  const dispatchPayload = props.dispatchForm?.build
-    ? props.dispatchForm.build(dispatchState.value)
-    : { params: null, error: '' }
-  if (dispatchPayload.error) {
-    actionError.value = dispatchPayload.error
-    return
-  }
   sending.value = true
   actionError.value = ''
   dispatchNotice.value = null
@@ -857,22 +839,11 @@ const send = async () => {
         )
       }
     }
-    const mergedParams = mergeTaskBriefParams(
-      dispatchPayload.params,
-      briefTouched
-        ? taskBriefGenericParams(taskBriefDraft.value, {
-            dedicatedForm: Boolean(props.dispatchForm)
-          })
-        : {}
-    )
-    if (mergedParams.error) {
-      actionError.value = mergedParams.error
-      return
-    }
+    const params = briefTouched ? taskBriefParams(taskBriefDraft.value) : null
     const item = await botApi.dispatch(
       props.instance.instance_id,
       intent,
-      mergedParams.params,
+      params && Object.keys(params).length ? params : null,
       doneMeans.value.trim(),
       collaboration
     )
@@ -884,7 +855,6 @@ const send = async () => {
     if (!receipt.keepDraft) {
       draft.value = ''
       doneMeans.value = ''
-      if (props.dispatchForm?.reset) props.dispatchForm.reset(dispatchState.value)
       taskBriefDraft.value = taskBriefDefaults(taskBriefForm.value)
       taskBriefPreview.value = taskBriefForm.value
       taskBriefDirty.value = false
@@ -976,7 +946,6 @@ watch(
     syncWarning.value = ''
     draft.value = ''
     doneMeans.value = ''
-    dispatchState.value = props.dispatchForm?.defaults?.() || {}
     taskBriefVersion += 1
     showTaskBrief.value = false
     taskBriefForm.value = null
@@ -988,13 +957,6 @@ watch(
     taskBriefCollaborationDirty.value = false
     showCriterion.value = false
     void loadChat()
-  }
-)
-
-watch(
-  () => props.dispatchForm,
-  (dispatchForm) => {
-    dispatchState.value = dispatchForm?.defaults?.() || {}
   }
 )
 

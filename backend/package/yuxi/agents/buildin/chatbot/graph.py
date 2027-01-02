@@ -44,6 +44,14 @@ from .prompt import TODO_MID_PROMPT, build_prompt_with_context
 from .state import ChatBotState
 
 WEEKLY_REPORT_SUPPORT_TOOL_NAMES = ("ask_user_question",)
+WEEKLY_REPORT_GENERIC_REPORT_CAPABILITIES = frozenset({"plane.report.save_draft", "plane.report.submit"})
+WEEKLY_REPORT_LEGACY_WRITE_TOOL_NAMES = frozenset(
+    {
+        "prepare_weekly_report_operation",
+        "execute_weekly_report_operation",
+        "get_weekly_report_operation",
+    }
+)
 
 
 def _weekly_report_expected_url(plane_runtime: dict | None) -> str:
@@ -71,20 +79,25 @@ def _build_weekly_report_middlewares(context, *, allowed_tool_names: set[str]):
     ]
 
 
-async def _build_weekly_report_runtime_tools(context, weekly_report: dict):
-    """组装周报固定工具面；通用后端和用户配置工具不参与。"""
-    from yuxi.services.plane_mcp_client import build_plane_weekly_report_tools
-
+def _build_weekly_report_support_tools():
+    """返回周报交互与确认所需的受控内置工具。"""
     buildin_tools = {tool.name: tool for tool in get_tool_instances_by_category("buildin")}
     missing = [name for name in WEEKLY_REPORT_SUPPORT_TOOL_NAMES if name not in buildin_tools]
     if missing:
         raise ValueError(f"周报运行缺少受控工具: {', '.join(missing)}")
+    return [buildin_tools[name] for name in WEEKLY_REPORT_SUPPORT_TOOL_NAMES]
+
+
+async def _build_weekly_report_runtime_tools(context, weekly_report: dict):
+    """组装周报固定工具面；通用后端和用户配置工具不参与。"""
+    from yuxi.services.plane_mcp_client import build_plane_weekly_report_tools
+
     weekly_tools = await build_plane_weekly_report_tools(
         context.thread_id,
         weekly_report,
         expected_url=_weekly_report_expected_url(getattr(context, "plane_runtime", None)),
     )
-    tools = [*(buildin_tools[name] for name in WEEKLY_REPORT_SUPPORT_TOOL_NAMES), *weekly_tools]
+    tools = [*_build_weekly_report_support_tools(), *weekly_tools]
     names = [str(tool.name) for tool in tools]
     if len(names) != len(set(names)):
         raise ValueError("周报工具面存在重复工具名")
@@ -147,6 +160,8 @@ async def _build_middlewares(context, backend, *, bot_run: bool = False):
     )
     if approval_middleware:
         middlewares.append(approval_middleware)
+    elif isinstance(collaboration_runtime, dict) and plane_runtime.get("weekly_report"):
+        middlewares.append(create_weekly_report_tool_approval_middleware())
     return middlewares
 
 
@@ -194,15 +209,40 @@ class ChatbotAgent(BaseAgent):
             collaboration = getattr(context, "bot_collaboration", None)
             weekly_report = plane_runtime.get("weekly_report") if isinstance(plane_runtime, dict) else None
             if isinstance(collaboration, dict):
-                # 协作运行只暴露契约中精确版本的能力工具，不混入原始 Plane MCP/周报写工具。
+                # 协作运行只装配精确能力；周报未迁移的读取/变更和旧兼容路径按契约按需保留。
                 await sync_agent_context_skills(context)
                 backend = create_agent_composite_backend(context)
                 tools = await resolve_configured_runtime_tools(context, include_plane_mcp=False)
                 capability_tools = build_capability_tools(context, collaboration)
+                extra_tools = []
+                if isinstance(weekly_report, dict):
+                    from yuxi.services.plane_mcp_client import build_plane_weekly_report_tools
+
+                    weekly_tools = await build_plane_weekly_report_tools(
+                        context.thread_id,
+                        weekly_report,
+                        expected_url=_weekly_report_expected_url(plane_runtime),
+                    )
+                    capability_ids = {
+                        str(item.get("capability_id") or "")
+                        for item in collaboration.get("capability_descriptors") or []
+                        if isinstance(item, dict)
+                    }
+                    if capability_ids & WEEKLY_REPORT_GENERIC_REPORT_CAPABILITIES:
+                        weekly_tools = [
+                            tool for tool in weekly_tools if str(tool.name) not in WEEKLY_REPORT_LEGACY_WRITE_TOOL_NAMES
+                        ]
+                    existing_names = {str(tool.name) for tool in tools}
+                    support_tools = [
+                        tool for tool in _build_weekly_report_support_tools() if str(tool.name) not in existing_names
+                    ]
+                    extra_tools.extend([*support_tools, *weekly_tools])
+                extra_tools.extend(capability_tools)
                 existing_names = {str(tool.name) for tool in tools}
-                if existing_names & {str(tool.name) for tool in capability_tools}:
+                extra_names = [str(tool.name) for tool in extra_tools]
+                if len(extra_names) != len(set(extra_names)) or existing_names & set(extra_names):
                     raise ValueError("协作能力工具名与已配置工具冲突")
-                tools = [*tools, *capability_tools]
+                tools = [*tools, *extra_tools]
                 middlewares = await _build_middlewares(context, backend, bot_run=True)
             elif isinstance(weekly_report, dict):
                 tools = await _build_weekly_report_runtime_tools(context, weekly_report)

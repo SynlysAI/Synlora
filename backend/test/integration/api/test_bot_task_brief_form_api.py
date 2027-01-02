@@ -457,7 +457,7 @@ async def test_task_brief_form_without_plane_binding_keeps_param_form_and_reason
     }
 
 
-async def test_dispatch_form_seeds_effective_inherited_automation_params(integration):
+async def test_task_brief_form_seeds_effective_inherited_automation_params(integration):
     """派发表单回显既有继承参数，用户只改一个字段时不会把其他值覆盖成 schema 默认。"""
     member = await _user(integration, "manifest-member")
     instance_id = await _add_instance(

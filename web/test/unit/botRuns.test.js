@@ -9,8 +9,7 @@ import {
   botRunFacts,
   botRunItemView,
   botRunResultView,
-  canRerunBotRun,
-  isInvalidBotLookAround
+  canRerunBotRun
 } from '../../src/utils/botRuns.js'
 
 test('运行页只对可重跑的终态显示重跑', () => {
@@ -20,55 +19,35 @@ test('运行页只对可重跑的终态显示重跑', () => {
   assert.equal(canRerunBotRun({ status: 'interrupted' }), false)
   assert.equal(canRerunBotRun({ status: 'failed' }), true)
   assert.equal(canRerunBotRun({ status: 'cancelled' }), true)
-  assert.equal(canRerunBotRun({ status: 'completed', kind: 'dispatch' }), true)
+  assert.equal(canRerunBotRun({ status: 'completed', kind: 'dispatch' }), false)
   assert.equal(canRerunBotRun({ status: 'completed', kind: 'look_around' }), false)
   assert.equal(canRerunBotRun({ status: 'failed', kind: 'look_around' }), true)
   assert.equal(canRerunBotRun({ status: 'failed', kind: 'memory_upkeep' }), false)
 })
 
-test('未接入 Plane 的空巡检显示为无效，有范围且无变化才显示无变化', () => {
-  const planeInstance = {
-    bot: { capabilities: { roles: ['research.topic_patrol'] } }
-  }
-  const planeProjection = {
-    identity: { has_plane_capabilities: true, requires_plane_workspace: true }
-  }
-  const invalid = {
+test('旧四处看看与普通运行使用同一结果摘要，不生成领域专用结论', () => {
+  const run = {
     kind: 'look_around',
     status: 'completed',
-    result: { findings: [] }
+    result: {
+      schema: 'plane-agent-result.v1',
+      summary: '旧巡检摘要',
+      findings: []
+    }
   }
-  assert.equal(isInvalidBotLookAround(invalid, planeInstance, planeProjection), true)
-  assert.deepEqual(botRunResultView(invalid, planeInstance, planeProjection), {
-    label: '巡检无效',
-    text: '未接入 Plane 工作区，本次没有有效检查范围。',
-    tone: 'warning'
-  })
-
-  const unchanged = {
-    ...invalid,
-    plane_workspace_id: 'workspace-1'
-  }
-  assert.equal(isInvalidBotLookAround(unchanged, planeInstance, planeProjection), false)
-  assert.deepEqual(botRunResultView(unchanged, planeInstance, planeProjection), {
-    label: '无变化',
-    text: '本次回看窗口内没有发生变化的科研链。',
+  assert.deepEqual(botRunResultView(run), {
+    label: '结果摘要',
+    text: '旧巡检摘要',
     tone: 'neutral'
   })
-
-  const genericInstance = { bot: { capabilities: { roles: [] } } }
-  assert.equal(isInvalidBotLookAround(invalid, genericInstance, null), false)
-  assert.deepEqual(botRunResultView(invalid, genericInstance, null), {
-    label: '无变化',
-    text: '本次巡检没有发现需要处理的内容。',
-    tone: 'neutral'
-  })
-
-  const boundPlaneInstance = {
-    ...planeInstance,
-    plane_workspace: { workspace_id: 'workspace-1' }
-  }
-  assert.equal(isInvalidBotLookAround(invalid, boundPlaneInstance, planeProjection), true)
+  assert.deepEqual(
+    botRunResultView({
+      kind: 'look_around',
+      status: 'completed',
+      result: { summary: '未发现可确认的变化。' }
+    }),
+    { label: '结果摘要', text: '未发现可确认的变化。', tone: 'neutral' }
+  )
 })
 
 test('未绑定的 Plane 能力投影暂停自动化', () => {

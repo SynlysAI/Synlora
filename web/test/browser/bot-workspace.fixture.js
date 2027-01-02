@@ -506,9 +506,6 @@ const projectionFor = (current) =>
             }))
           : []
       },
-      ...(current.bot_slug === 'plane-weekly-report'
-        ? { chat: { dispatch_form: { kind: 'weekly_report' } } }
-        : {}),
       settings: {
         capabilities: {
           declaration: {
