@@ -143,6 +143,25 @@ botApi.getDefinition = async () => ({
   automation_state: state.instance.automation_state || 'none',
   context: {}
 })
+botApi.listScopeOptions = async () => ({
+  workspace_id: 'ws-1',
+  authority: 'member',
+  units: [],
+  requestable_units: [],
+  all_workspace_allowed: false,
+  is_administrative: false
+})
+botApi.getGovernance = async () => ({
+  scope: {
+    org_unit_ids: [],
+    all_workspace: false,
+    member_count: 1,
+    pending: false,
+    stale: false
+  },
+  pending_approval: null,
+  archived: null
+})
 botApi.listTeamOptions = async () => ({ departments: [], users: [] })
 botApi.listTemplates = async () => ({
   templates: clone(state.templates),

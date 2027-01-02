@@ -19,16 +19,17 @@
 - **M4-C（无人值守写入批准），已完成 Synlora 可用切片。** 接入 Plane 已有 `unattended-approvals` 列表、创建与撤销接口，响应按协议版本、字段集合、标识与状态严格校验；实例治理入口新增批准读取、创建、撤销与精确能力目录，启用者只读状态、平台管理员处理批准，实例设置不提供批准入口。无人值守运行的契约准备先按有人值守规则确定可安装能力，再按无人值守规则标出有效批准命中且无强制确认规则的能力为 `auto_execute`，其余为 `proposal_only`；`auto_execute` 提案创建后直接进入持久执行队列且不创建人工决定，`proposal_only` 提案仍等待用户接受。实现取舍见 [无人值守写入批准决策](./decisions/implemented/2027-01-01-bot-unattended-write-approval.md)。
 - **M4-D（策略迁移），已完成 Synlora 可用切片。** 自动化创建只接受 `SCHEDULE` 与 `EVENT`，`LOOK_AROUND` 与 `MEMORY_UPKEEP` 返回 `bot_automation_kind_retired`，实例不再接受 `look_around_enabled=true`，开关不再补建四处看看自动化；声明 `result_kind=findings` 的实例上的事件自动化就是增量发现，没有新增快照不运行，无发现不写结果事件，本次发现全部与 24 小时内已有发现重复时关闭为 `superseded`。夜间记忆整理移到 Bot 维护：`MEMORY_UPKEEP` 行只作为维护计划由 `bot_memory_service` 领取，不出现在业务自动化列表；只读取上次水位之后新增且已由用户确认的候选，没有候选或仍有未审修订时不创建事项、运行或修订。存量 `LOOK_AROUND` 自动化与 `look_around` 运行保持原路径，不新增运行种类与触发来源。实现取舍见 [策略迁移决策](./decisions/implemented/2027-01-01-bot-strategy-migration.md)。
 - **M5-A（统一骨架与设置投影），已完成 Synlora 可用切片。** 新增只读工作台投影端点，按调用者可见性读取单个或批量实例，输出五入口与七组设置的适用性、稳定原因、Plane 依赖事实、服务端角色/工具档位标签和目录能力描述；批量有 100 个实例上限且不读取外部目录，非管理员只返回「可见与可用」与原因。前端以投影驱动五个主入口、对话/任务间的运行技术详情、七组设置与周报派发挂载，删除角色前缀、工具档位映射、内置角色判断和 `automation_state` 入口推断；记忆与夜间整理设置集中到「记忆与资料」，`memory_upkeep_enabled` 保持唯一开关。未修改 `bot-instance.v1`、其他冻结契约、Plane 仓库或 Schema，未迁移 M5-B/C 与 M6 范围。实现取舍与证据见 [工作台骨架决策](./decisions/implemented/2027-01-02-bot-generic-workbench.md)。
+- **M5-B（目录表单、产物入口与结果适配），已完成 Synlora 可用切片。** 新增只读任务简报表单与解析投影，范围、目标、交付、时间窗/运行参数和写入策略均由 Plane 目录与实例清单参数给出，按调用者可见性或管理资格收窄，不返回原始输入 Schema、凭据、提示词或宿主路径。对话与自动化编辑器复用同一表单，自动化保存与派发都在服务端重新解析选择，时间窗通过既有 `params` 通路提交，不修改冻结契约或 Schema；已有 Thread 交付在只改参数时保持原绑定，目标变化后旧项目文件引用必须重新解析。前端新增统一结果适配器和产物卡，对话、事项、运行与提案只消费适配后的正文和已提交产物，未确认输出路径继续只警告，失效产物移除打开/下载动作。实现取舍与证据见 [目录表单与产物入口决策](./decisions/implemented/2027-01-02-bot-workbench-forms-artifacts.md)；通知/队列/Worker 详情和 M6 领域迁移不在本切片。
 - **记录状态。** 本记录整体继续保持 `proposed`，直到 M2/M3 全量退出条件及后续兼容窗口通过。
 
 当前实际证据：
 
 - `test_bot_collaboration_contract.py` 30 项通过；Plane Canonical Schema 用同一 21 项向量与 2 项规范摘要向量独立校验通过。
 - `test_storage_migration.py` 19 项通过。
-- 后端完整 `test/unit -m "not slow"`：3419 passed，59 skipped。
-- 真实 PostgreSQL/HTTP Bot 账本与 API：`test_bot_ledger.py`、`test_bot_chat_api.py`、`test_bot_overview_api.py` 共 139 项通过。
-- 前端全量 `pnpm test:unit`：658 项通过（含 Bot Chat、展示、运行和总览定向回归），`pnpm run lint:check` 与 `pnpm run build` 通过。
-- 真实 Chromium headless 走查通过：旧建议显示为只读“历史发现”且没有接受按钮；摘要中的 `plane-agent-result.v1` 转为可读回答；未经文件服务确认的 `outputs/...` 显示明确未确认提示。
+- 后端完整 `test/unit -m "not slow"`：`3462 passed, 59 skipped`；M5-B 表单单元 `16 passed`，真实 PostgreSQL/HTTP `7 passed`。
+- 真实 PostgreSQL/HTTP Bot 账本、对话、总览与工作面：既有 `test_bot_ledger.py`、`test_bot_chat_api.py`、`test_bot_overview_api.py` 回归通过；M5-B 自动化写入口、Thread 自动化、四处看看安全约束、人工无人值守拒绝与当前 Thread 绑定相关集成 `15 passed`；M4-D 记忆维护定向 `11 passed`；M5-B 表单 HTTP `7 passed`。
+- 前端全量 `pnpm test:unit`：`708` 项中 `707` 项通过（含 Bot Chat、展示、运行、总览和表单定向回归）；唯一失败为既有的 `model_context_catalog_sync.test.js`（容器缺 `/backend` 路径）；`pnpm run lint:check` 与 `pnpm run build` 通过。
+- 真实 Chromium headless 走查通过：旧建议显示为只读“历史发现”且没有接受按钮；摘要中的 `plane-agent-result.v1` 转为可读回答；未经文件服务确认的 `outputs/...` 显示明确未确认提示；M5-B 在 1280/390、浅深色下验证五入口、七组设置键盘路径、无横向溢出、报告/科研任务表单载荷、Thread 默认交付、旧深链和产物打开/复制，控制台无错误。
 - Plane M2 领域闭环：`test_bot_collaboration_domain.py` 35 项通过（连同共享契约 5 项共 40 项），覆盖范围/目标/交付、可写工作副本与只读 mount、文件写入/回读与冲突分类、科研任务创建/完成/取消及课题版本失效、实例可见性/可问范围/无值守启用者授权边界、提案重放和失效、并发提交、无人值守批准与 owner 状态视图、通知角色与跨组织跳过原因及 HTTP 链路；周报与报告定向回归 141 项、通知/绑定/渠道定向回归 67 项通过（另 1 项既有跳过）；Django system check、迁移一致性检查和全新 PostgreSQL 前向迁移通过。
 - Synlora M3 可信执行：`test_bot_collaboration_runtime.py` 19 项通过；`test_bot_collaboration_m3.py` 29 项真实 PostgreSQL/HTTP 集成通过（目录/授权失败关闭与能力越界、适配器/规则缺失、未知版本、契约追加与修订重提、提案幂等与并发创建/失效、强制确认、并发接受、容量排队与临时交付故障重试、权限终止、实例解绑、执行响应篡改、租约恢复、取消不复活、凭据不进入契约/提案/快照）；`test_bot_ledger.py` 122 项通过（其中周报默认确认语义已更新为普通确认与强制规则分离）；`test_schema_migration_version.py` 22 项通过。后端完整单测 `3473 passed, 1 skipped`；business v27 在全新空库迁移链创建三张表并达到当前版本。
 - Synlora M3 真实 Runner：隔离 Plane 业务库经当前迁移链到达 `0367_bot_collaboration_file_delivery_ref`，由 M3 服务与持久 worker 经真实 Plane HTTP 服务和 `plane-rws-runner` 完成一次 `plane.project_file.write@1` 提案的写入、提交、回读与幂等重放；`main` 不变，Runner 工作副本、裸仓和 Plane 产物引用一致。该证据使用本地 bare Git 远端和持久 worker 函数调用，不等同于真实 Forgejo、独立 Synlora API/worker 进程或真实模型。详细结果与边界见[可信执行决策](./decisions/implemented/2026-12-31-bot-collaboration-trusted-execution.md)。

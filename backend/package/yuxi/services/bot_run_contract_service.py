@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -46,6 +47,7 @@ from yuxi.utils.datetime_utils import format_utc_datetime
 
 DEFAULT_RUN_CONTRACT_TTL_SECONDS = 3600
 MAX_DECLARED_CAPABILITIES = 100
+CURRENT_THREAD_ARTIFACT_OBJECT_ID = "current"
 
 
 @dataclass(frozen=True)
@@ -154,6 +156,55 @@ def normalize_collaboration_request(value: Any) -> dict[str, Any]:
     if intent is not None:
         normalized["intent"] = intent
     return normalized
+
+
+def bind_current_thread_artifact(
+    value: dict[str, Any],
+    thread_id: str,
+    *,
+    only_placeholder: bool = True,
+) -> dict[str, Any]:
+    """把表单中的当前对话产物占位符绑定为 Owner 的真实 Thread 引用。"""
+    if not isinstance(value, dict):
+        return value
+    delivery = value.get("delivery")
+    if not (
+        isinstance(delivery, dict)
+        and delivery.get("provider") == "synlora"
+        and delivery.get("kind") == "THREAD_ARTIFACT"
+        and (not only_placeholder or delivery.get("object_id") == CURRENT_THREAD_ARTIFACT_OBJECT_ID)
+    ):
+        return value
+    bound = deepcopy(value)
+    bound["delivery"] = {
+        "provider": "synlora",
+        "kind": "THREAD_ARTIFACT",
+        "object_id": str(thread_id),
+        "version": "1",
+    }
+    return bound
+
+
+def collaboration_requires_plane_contract(value: dict[str, Any] | None) -> bool:
+    """只有原生对话产物且没有 Plane 范围、目标或能力时，不需要 Plane 运行契约。"""
+    if not isinstance(value, dict):
+        return False
+    delivery = value.get("delivery")
+    native_thread_delivery = (
+        isinstance(delivery, dict)
+        and delivery.get("provider") == "synlora"
+        and delivery.get("kind") == "THREAD_ARTIFACT"
+    )
+    if not native_thread_delivery:
+        return True
+    scope = value.get("scope") if isinstance(value.get("scope"), dict) else {}
+    return bool(
+        value.get("target")
+        or value.get("declared_capabilities")
+        or scope.get("relation_modes")
+        or scope.get("object_ids")
+        or scope.get("objects")
+    )
 
 
 def _resource_ref(value: Any, field: str) -> ResourceRef | None:

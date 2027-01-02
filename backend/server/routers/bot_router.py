@@ -114,6 +114,46 @@ async def get_bot_workbench_projection(
     return {"projections": projections}
 
 
+@bot_router.get("/{instance_id}/task-brief-form")
+async def get_bot_task_brief_form(
+    instance_id: str,
+    surface: str = Query("dispatch"),
+    automation_id: str | None = None,
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """读取任务简报表单的目录与适用性。"""
+    _require_enabled()
+    return await bot_service.get_task_brief_form(
+        db,
+        user=user,
+        instance_id=instance_id,
+        surface=surface,
+        automation_id=automation_id,
+    )
+
+
+@bot_router.post("/{instance_id}/task-brief-form/resolve")
+async def resolve_bot_task_brief_form(
+    instance_id: str,
+    payload: dict = Body(...),
+    surface: str = Query("dispatch"),
+    automation_id: str | None = None,
+    user: User = Depends(get_required_user),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """只读预览任务简报表单当前选择；不创建运行或自动化。"""
+    _require_enabled()
+    return await bot_service.get_task_brief_form(
+        db,
+        user=user,
+        instance_id=instance_id,
+        surface=surface,
+        automation_id=automation_id,
+        payload=payload,
+    )
+
+
 @bot_router.post("", status_code=201)
 async def create_bot(
     payload: dict = Body(...),

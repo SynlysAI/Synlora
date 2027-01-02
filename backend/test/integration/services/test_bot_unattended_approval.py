@@ -1194,7 +1194,27 @@ async def test_tampered_unattended_context_fails_closed(approval_env):
     assert env.stub.state.execute_calls == 0
 
 
-async def test_manual_run_cannot_declare_unattended(approval_env):
+@pytest.mark.parametrize(
+    "collaboration",
+    [
+        {
+            "target": REPORT_TARGET,
+            "delivery": REPORT_DELIVERY,
+            "declared_capabilities": [{"capability_id": SAVE_DRAFT, "version": "1"}],
+            "unattended": True,
+        },
+        {
+            "delivery": {
+                "provider": "synlora",
+                "kind": "THREAD_ARTIFACT",
+                "object_id": "thread-1",
+                "version": "1",
+            },
+            "unattended": True,
+        },
+    ],
+)
+async def test_manual_run_cannot_declare_unattended(approval_env, collaboration):
     """人工派发不能声明无人值守：自动执行只属于预绑定目标与交付的自动化运行。"""
     env = approval_env
     env.stub.state.grant(SAVE_DRAFT, instance_id=env.instance_id, constraints=_bound_constraints())
@@ -1213,12 +1233,7 @@ async def test_manual_run_cannot_declare_unattended(approval_env):
                 kind="dispatch",
                 request_id="m4c-manual-unattended-1",
                 envelope={"task": "bot", "params": {}, "context": {}},
-                collaboration={
-                    "target": REPORT_TARGET,
-                    "delivery": REPORT_DELIVERY,
-                    "declared_capabilities": [{"capability_id": SAVE_DRAFT, "version": "1"}],
-                    "unattended": True,
-                },
+                collaboration=collaboration,
             )
     assert failed.value.code == "bot_collaboration_invalid_request"
     assert env.stub.state.authorize_calls == 0

@@ -27,6 +27,7 @@ from yuxi.services import (
     bot_run_service,
     bot_scheduler,
     bot_service,
+    bot_task_brief_service,
     bot_workspace_service,
     conversation_service,
     plane_bot_client,
@@ -47,7 +48,9 @@ from yuxi.storage.postgres.models_business import (
     BotInstance,
     BotItem,
     BotOutboxCall,
+    BotRunContractRevision,
     BotRunLink,
+    BotTaskBrief,
     BotThread,
     BotTurn,
     BotWorkspaceOperation,
@@ -8310,6 +8313,11 @@ async def test_automation_preset_prebinds_delivery_for_every_run(env, monkeypatc
         "_mark_run_collaboration_required",
         lambda run, prepared: None,
     )
+
+    async def fake_catalog(*_args, **_kwargs):
+        return None, "catalog_unavailable"
+
+    monkeypatch.setattr(bot_service, "_task_brief_catalog", fake_catalog)
     async with env.factory() as db:
         user = await _user(db, env)
         instance = await _incremental_instance(db, env)
@@ -8326,6 +8334,23 @@ async def test_automation_preset_prebinds_delivery_for_every_run(env, monkeypatc
             "object_id": target_id,
             "version": "v1",
         }
+
+        async def fake_resolve_form(*_args, payload, **_kwargs):
+            return {
+                "can_submit": True,
+                "selection": {
+                    "scope": payload.get("scope") or {},
+                    "target": payload.get("target"),
+                    "delivery": payload.get("delivery"),
+                    "declared_capabilities": payload.get("declared_capabilities") or [],
+                    "params": payload.get("params") or {},
+                },
+                "target": {"selected": target},
+                "delivery": {"resolved": {"delivery": delivery}},
+                "errors": [],
+            }
+
+        monkeypatch.setattr(bot_task_brief_service, "resolve_task_brief_form", fake_resolve_form)
         with pytest.raises(BotError) as missing_delivery:
             await bot_service.create_automation(
                 db,
@@ -8377,6 +8402,13 @@ async def test_automation_preset_prebinds_delivery_for_every_run(env, monkeypatc
                     "declared_capabilities": [{"capability_id": "plane.report.save_draft", "version": "1"}],
                     "unattended": True,
                 },
+                "task_brief_selection": {
+                    "scope": {"relation_modes": ["responsible"]},
+                    "target": target,
+                    "delivery": {"kind": "DOMAIN_OBJECT"},
+                    "declared_capabilities": [{"capability_id": "plane.report.save_draft", "version": "1"}],
+                    "params": {},
+                },
             },
         )
         assert automation.task_brief["delivery"] == delivery
@@ -8410,6 +8442,283 @@ async def test_automation_preset_prebinds_delivery_for_every_run(env, monkeypatc
     assert collaboration["target"] == target
     assert collaboration["declared_capabilities"] == [{"capability_id": "plane.report.save_draft", "version": "1"}]
     assert collaboration["unattended"] is True
+
+
+@pytest.mark.asyncio
+async def test_automation_plane_delivery_requires_resolved_form_selection(env, monkeypatch):
+    """自动化写入口不接受客户端自报的 Plane 交付引用，也不复用旧目标上的项目文件引用。"""
+    async with env.factory() as db:
+        user = await _user(db, env)
+        instance = await _incremental_instance(db, env)
+        target = {
+            "provider": "plane",
+            "kind": "periodic_report",
+            "object_id": str(uuid.uuid4()),
+            "version": "report-v1",
+        }
+        forged_delivery = {
+            "provider": "plane",
+            "kind": "PROJECT_FILE",
+            "object_id": "forged-file",
+            "version": "commit-1",
+        }
+        thread_delivery = {
+            "provider": "synlora",
+            "kind": "THREAD_ARTIFACT",
+            "object_id": "other-thread",
+            "version": "1",
+        }
+        with pytest.raises(BotError) as created:
+            await bot_service.create_automation(
+                db,
+                user=user,
+                instance=instance,
+                payload={
+                    "request_id": f"forged-project-{uuid.uuid4().hex[:12]}",
+                    "kind": "SCHEDULE",
+                    "schedule": {"every": "daily", "at": "08:00", "timezone": "Asia/Shanghai"},
+                    "collaboration": {
+                        "intent": "伪造交付",
+                        "target": target,
+                        "delivery": forged_delivery,
+                        "unattended": True,
+                    },
+                },
+            )
+        assert created.value.code == "bot_collaboration_delivery_unverified"
+
+        with pytest.raises(BotError) as thread_with_plane:
+            await bot_service.create_automation(
+                db,
+                user=user,
+                instance=instance,
+                payload={
+                    "request_id": f"thread-plane-{uuid.uuid4().hex[:12]}",
+                    "kind": "SCHEDULE",
+                    "schedule": {"every": "daily", "at": "08:00", "timezone": "Asia/Shanghai"},
+                    "collaboration": {
+                        "intent": "伪造范围",
+                        "scope": {"relation_modes": ["responsible"]},
+                        "target": target,
+                        "delivery": thread_delivery,
+                        "declared_capabilities": [{"capability_id": "plane.report.save_draft", "version": "1"}],
+                        "unattended": True,
+                    },
+                },
+            )
+        assert thread_with_plane.value.code == "bot_collaboration_delivery_unverified"
+
+        automation = await _legacy_automation(db, instance, kind="SCHEDULE")
+        automation.task_brief = {
+            "intent": "已有绑定",
+            "scope": {"provider": "plane", "relation_modes": ["responsible"]},
+            "target": target,
+            "delivery": forged_delivery,
+        }
+        await db.commit()
+        changed_target = {**target, "version": "report-v2"}
+        with pytest.raises(BotError) as updated:
+            await bot_service.update_automation(
+                db,
+                user=user,
+                instance=instance,
+                automation=automation,
+                payload={
+                    "request_id": f"stale-project-{uuid.uuid4().hex[:12]}",
+                    "revision": automation.revision,
+                    "collaboration": {
+                        "intent": "目标已变化",
+                        "target": changed_target,
+                        "delivery": forged_delivery,
+                        "unattended": True,
+                    },
+                },
+            )
+        assert updated.value.code == "bot_collaboration_delivery_unverified"
+
+        async def fake_catalog(*_args, **_kwargs):
+            return None, "catalog_unavailable"
+
+        captured: dict[str, object] = {}
+
+        async def fake_resolve_form(*_args, payload, saved_task_brief=None, **_kwargs):
+            captured["payload"] = payload
+            captured["saved_task_brief"] = saved_task_brief
+            return {
+                "can_submit": False,
+                "errors": [
+                    {
+                        "section": "delivery",
+                        "reason_code": "delivery_path_required",
+                        "reason": "旧项目文件引用不能跨目标沿用。",
+                    }
+                ],
+            }
+
+        monkeypatch.setattr(bot_service, "_task_brief_catalog", fake_catalog)
+        monkeypatch.setattr(bot_task_brief_service, "resolve_task_brief_form", fake_resolve_form)
+        with pytest.raises(BotError) as selected:
+            await bot_service.update_automation(
+                db,
+                user=user,
+                instance=instance,
+                automation=automation,
+                payload={
+                    "request_id": f"stale-selection-{uuid.uuid4().hex[:12]}",
+                    "revision": automation.revision,
+                    "collaboration": {
+                        "intent": "目标已变化",
+                        "target": changed_target,
+                        "delivery": forged_delivery,
+                        "unattended": True,
+                    },
+                    "task_brief_selection": {
+                        "target": changed_target,
+                        "delivery": {
+                            "kind": "PROJECT_FILE",
+                            "delivery_ref": forged_delivery,
+                        },
+                    },
+                },
+            )
+        assert selected.value.code == "delivery_path_required"
+        assert captured["saved_task_brief"] == automation.task_brief
+
+
+@pytest.mark.asyncio
+async def test_thread_only_automation_without_plane_binds_thread_and_keeps_intent(env):
+    """非 Plane 的原生 Thread 自动化无需运行契约，仍绑定专属 Thread 并保留任务意图。"""
+    async with env.factory() as db:
+        user = await _user(db, env)
+        instance = await _create_instance(db, env)
+        instance.plane_workspace_id = None
+        instance.plane_workspace_key = ""
+        instance.plane_workspace_slug = ""
+        instance.plane_ask_scope = ""
+        instance.manifest_snapshot = {
+            **instance.manifest_snapshot,
+            "capabilities": {"roles": [], "requires_tools": []},
+        }
+        automation = await bot_service.create_automation(
+            db,
+            user=user,
+            instance=instance,
+            payload={
+                "request_id": f"thread-only-{uuid.uuid4().hex[:12]}",
+                "kind": "SCHEDULE",
+                "schedule": {"every": "daily", "at": "08:00", "timezone": "Asia/Shanghai"},
+                "collaboration": {
+                    "intent": "生成本周研究摘要",
+                    "delivery": {
+                        "provider": "synlora",
+                        "kind": "THREAD_ARTIFACT",
+                        "object_id": "current",
+                        "version": "1",
+                    },
+                    "unattended": True,
+                },
+            },
+        )
+        assert automation.bot_thread_id
+        assert automation.task_brief["delivery"] == {
+            "provider": "synlora",
+            "kind": "THREAD_ARTIFACT",
+            "object_id": str(automation.bot_thread_id),
+            "version": "1",
+        }
+        item = await bot_service.run_automation_now(
+            db,
+            user=user,
+            instance=instance,
+            automation=automation,
+            request_id=f"thread-only-run-{uuid.uuid4().hex[:12]}",
+        )
+        assert item.intent == "生成本周研究摘要"
+        assert item.run_id is not None
+        assert (
+            await db.scalar(
+                select(func.count())
+                .select_from(BotRunContractRevision)
+                .where(BotRunContractRevision.run_id == item.run_id)
+            )
+            == 0
+        )
+        run = await db.scalar(select(AgentRun).where(AgentRun.id == item.run_id))
+        message = await db.scalar(select(Message).where(Message.id == run.input_message_id))
+        assert "生成本周研究摘要" in message.content
+
+
+@pytest.mark.asyncio
+async def test_dispatch_binds_non_current_thread_artifact_to_current_turn(env, monkeypatch):
+    """人工派发携带的 Thread 引用必须落到当前真实 Thread，并进入 Turn 简报。"""
+    captured: dict[str, object] = {}
+
+    async def fake_start(_db, **kwargs):
+        captured.update(kwargs)
+        return None
+
+    monkeypatch.setattr(bot_service, "_start_run_for_item", fake_start)
+    async with env.factory() as db:
+        user = await _user(db, env)
+        instance = await _create_instance(db, env)
+        item = await bot_service.dispatch(
+            db,
+            user=user,
+            instance=instance,
+            intent="绑定当前对话产物",
+            request_id=f"thread-dispatch-{uuid.uuid4().hex[:12]}",
+            collaboration={
+                "delivery": {
+                    "provider": "synlora",
+                    "kind": "THREAD_ARTIFACT",
+                    "object_id": "other-thread",
+                    "version": "1",
+                }
+            },
+        )
+        await db.commit()
+        thread_id = str(captured["bot_thread_id"])
+        assert captured["collaboration"]["delivery"]["object_id"] == thread_id
+        brief = await db.scalar(select(BotTaskBrief).where(BotTaskBrief.turn_id == captured["bot_turn_id"]))
+        assert brief is not None
+        assert brief.payload["delivery"]["object_id"] == thread_id
+        assert item.bot_thread_id == thread_id
+
+
+@pytest.mark.asyncio
+async def test_legacy_look_around_task_brief_keeps_read_only_constraint(env, monkeypatch):
+    """存量四处看看带任务简报时仍保留只读安全约束，并附带具体任务意图。"""
+    monkeypatch.setattr(bot_service.plane_bot_client, "authorize_run", _grant_authorize("legacy-look"))
+    async with env.factory() as db:
+        instance = await _create_instance(db, env)
+        _attach_test_workspace(instance)
+        instance.look_around_enabled = True
+        await db.commit()
+        automation = await _legacy_automation(db, instance, kind="LOOK_AROUND")
+        thread_id = await bot_automation_service.ensure_automation_thread(
+            db,
+            automation=automation,
+            instance=instance,
+        )
+        automation.task_brief = bot_automation_service.default_automation_brief(
+            instance=instance,
+            title="生成摘要",
+            thread_id=thread_id,
+        ).model_dump(mode="json", by_alias=True)
+        await db.commit()
+        user = await _user(db, env)
+        item = await bot_service.run_automation_now(
+            db,
+            user=user,
+            instance=instance,
+            automation=automation,
+            request_id=f"legacy-look-{uuid.uuid4().hex[:12]}",
+        )
+        run = await db.scalar(select(AgentRun).where(AgentRun.id == item.run_id))
+        message = await db.scalar(select(Message).where(Message.id == run.input_message_id))
+        assert "只读检查授权范围内的数据" in message.content
+        assert "不要执行修改" in message.content
+        assert "任务简报：生成摘要" in message.content
 
 
 @pytest.mark.asyncio

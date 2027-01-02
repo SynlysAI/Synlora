@@ -85,6 +85,18 @@ test('已关闭事项深链自动展开分组与运行过程', async () => {
     id: 'bot-timeline-test',
     inlineTemplate: true
   }).content
+  const artifactListComponent = `
+    import { h } from 'vue'
+    export default {
+      props: { artifacts: { type: Array, default: () => [] } },
+      setup(props) {
+        return () =>
+          props.artifacts?.length
+            ? h('div', { class: 'artifact-list-stub' }, props.artifacts.map((item) => item.title).join(','))
+            : null
+      }
+    }
+  `
   const server = await createServer({
     server: { middlewareMode: true, hmr: false },
     appType: 'custom',
@@ -111,6 +123,7 @@ test('已关闭事项深链自动展开分组与运行过程', async () => {
         resolveId(id) {
           if (id === 'virtual:bot-decision-card-test') return `\0${id}`
           if (id === 'virtual:bot-timeline-test') return `\0${id}`
+          if (id === 'virtual:bot-artifact-list-test') return `\0${id}`
           if (
             id === '@/components/bots/BotDecisionCard.vue' ||
             id.endsWith('/src/components/bots/BotDecisionCard.vue')
@@ -123,10 +136,17 @@ test('已关闭事项深链自动展开分组与运行过程', async () => {
           ) {
             return '\0virtual:bot-timeline-test'
           }
+          if (
+            id === '@/components/bots/BotArtifactList.vue' ||
+            id.endsWith('/src/components/bots/BotArtifactList.vue')
+          ) {
+            return '\0virtual:bot-artifact-list-test'
+          }
         },
         load(id) {
           if (id === '\0virtual:bot-decision-card-test') return decisionComponent
           if (id === '\0virtual:bot-timeline-test') return timelineComponent
+          if (id === '\0virtual:bot-artifact-list-test') return artifactListComponent
         }
       },
       {

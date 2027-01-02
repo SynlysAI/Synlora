@@ -7,11 +7,17 @@ const requestSuffix = () =>
 /**
  * 构造 Bot 派发请求体；完成标准为空时不发送字段。
  */
-export const buildDispatchPayload = (intent, params = null, doneMeans = '') => ({
+export const buildDispatchPayload = (
+  intent,
+  params = null,
+  doneMeans = '',
+  collaboration = null
+) => ({
   request_id: `bot-${requestSuffix()}`,
   intent,
   ...(doneMeans ? { done_means: doneMeans } : {}),
-  ...(params ? { params } : {})
+  ...(params ? { params } : {}),
+  ...(collaboration ? { collaboration } : {})
 })
 
 /**

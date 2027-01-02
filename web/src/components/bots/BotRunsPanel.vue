@@ -76,6 +76,7 @@
             <strong>以下路径尚未由文件服务确认，不能作为已交付产物打开：</strong>
             <code v-for="path in resultView.unverifiedPaths" :key="path">{{ path }}</code>
           </div>
+          <BotArtifactList :artifacts="resultView.artifacts" />
         </div>
 
         <div class="actions">
@@ -137,6 +138,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { Loader2, RefreshCw, RotateCcw, Square } from '@lucide/vue'
 import { botApi } from '@/apis/bot_api'
+import BotArtifactList from '@/components/bots/BotArtifactList.vue'
 import { botDisplayName } from '@/utils/bot_mentions'
 import BotTimeline from '@/components/bots/BotTimeline.vue'
 import {

@@ -1,4 +1,9 @@
 import dayjs from './time.js'
+import {
+  botResultEnvelope,
+  botResultEnvelopeText,
+  botSafeResultText
+} from './botResultAdapter.js'
 
 const BOT_TIMESTAMP_TIMEZONE = 'Asia/Shanghai'
 
@@ -324,13 +329,13 @@ export const botEntryHints = (target, pageKind = '', limit = 2) => {
 /** 事项来源的中文名称。 */
 export const itemSourceLabel = (source) => SOURCE_LABELS[String(source || '')] || 'Bot'
 
-const isCompletedFinding = (item) =>
-  item?.status === 'CLOSED' &&
-  item?.closed_reason === 'completed' &&
-  (item?.result?.kind === 'finding' ||
-    (item?.source === 'LOOK_AROUND' &&
-      Array.isArray(item?.result?.envelope?.findings) &&
-      item.result.envelope.findings.length > 0))
+const isCompletedFinding = (item) => {
+  if (item?.status !== 'CLOSED' || item?.closed_reason !== 'completed') return false
+  if (item?.result?.kind === 'finding') return true
+  if (item?.source !== 'LOOK_AROUND') return false
+  const findings = botResultEnvelope(item)?.findings
+  return Array.isArray(findings) && findings.length > 0
+}
 
 /** 显示状态的用户语言；失败起跑优先显示“运行未能启动”。 */
 export const itemStatusLabel = (item) => {
@@ -535,11 +540,13 @@ const mapTimelineEvent = (event, summary) => {
     return { label: '运行完成', detail: '正在整理结果', tone: 'success' }
   }
   if (event.type === 'item.result') {
-    const result = payload.result && typeof payload.result === 'object' ? payload.result : {}
-    const envelope =
-      result.envelope && typeof result.envelope === 'object' ? result.envelope : result
     const evidenceCount = Array.isArray(payload.evidence_refs) ? payload.evidence_refs.length : 0
-    const detail = clipText(envelope.summary || summary) || '已生成结构化结果'
+    const detail =
+      clipText(
+        botResultEnvelopeText(botResultEnvelope(payload)) ||
+          botSafeResultText(payload.result) ||
+          summary
+      ) || '已生成结构化结果'
     return {
       label: '已生成结果',
       detail: evidenceCount ? `${detail}（附 ${evidenceCount} 项证据）` : detail,

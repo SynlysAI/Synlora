@@ -132,6 +132,7 @@
                   <strong>以下路径尚未由文件服务确认，不能作为已交付产物打开：</strong>
                   <code v-for="path in replyOf(item).unverifiedPaths" :key="path">{{ path }}</code>
                 </div>
+                <BotArtifactList :artifacts="replyOf(item).artifacts" />
               </template>
 
               <BotDecisionCard
@@ -250,6 +251,17 @@
           <button
             type="button"
             class="criterion-toggle"
+            :aria-expanded="showTaskBrief"
+            :disabled="!instanceActive"
+            @click="toggleTaskBrief"
+          >
+            <SlidersHorizontal :size="14" aria-hidden="true" />
+            任务简报
+            <span v-if="taskBriefSelectionCount">{{ taskBriefSelectionCount }} 项已选</span>
+          </button>
+          <button
+            type="button"
+            class="criterion-toggle"
             :aria-expanded="showCriterion"
             :disabled="!instanceActive"
             @click="showCriterion = !showCriterion"
@@ -279,6 +291,39 @@
             :disabled="!instanceActive"
           />
         </div>
+        <section v-if="showTaskBrief" class="task-brief-panel" aria-label="任务简报目录表单">
+          <div class="task-brief-head">
+            <div>
+              <strong>范围、目标、交付与写入边界</strong>
+              <p>填写后可先核对解析结果；未选择的字段保持原派发行为。</p>
+            </div>
+            <button
+              type="button"
+              class="text-btn"
+              :disabled="taskBriefLoading || !instanceActive"
+              @click="refreshTaskBriefPreview"
+            >
+              {{ taskBriefLoading ? '正在核对…' : '核对当前选择' }}
+            </button>
+          </div>
+          <p v-if="taskBriefError" class="inline-error" role="alert">
+            {{ taskBriefError }}
+            <button type="button" class="text-btn" @click="loadTaskBriefForm">重试</button>
+          </p>
+          <p v-if="taskBriefLoading && !taskBriefForm" class="brief-loading" role="status">
+            <Loader2 :size="14" class="spinning" />
+            正在读取任务目录…
+          </p>
+          <BotTaskBriefFields
+            v-if="taskBriefForm"
+            v-model="taskBriefDraft"
+            :form="taskBriefForm"
+            :preview="taskBriefPreview"
+            :disabled="!instanceActive || sending"
+            :include-params="!dispatchForm"
+            @change="onTaskBriefChange"
+          />
+        </section>
       </div>
       <p v-if="!instanceActive" class="composer-blocked">
         {{ statusNote }}
@@ -289,10 +334,12 @@
 
 <script setup>
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
-import { ArrowUp, ChevronDown, Loader2 } from '@lucide/vue'
+import { ArrowUp, ChevronDown, Loader2, SlidersHorizontal } from '@lucide/vue'
 import BotAvatar from '@/components/BotAvatar.vue'
+import BotArtifactList from '@/components/bots/BotArtifactList.vue'
 import BotDecisionCard from '@/components/bots/BotDecisionCard.vue'
 import BotProposalCard from '@/components/bots/BotProposalCard.vue'
+import BotTaskBriefFields from '@/components/bots/BotTaskBriefFields.vue'
 import BotTimeline from '@/components/bots/BotTimeline.vue'
 import MarkdownPreview from '@/components/common/MarkdownPreview.vue'
 import { botApi } from '@/apis/bot_api'
@@ -301,6 +348,15 @@ import { botChatComposerState, botChatMessage, botChatShouldPoll } from '@/utils
 import { prepareBotMarkdown } from '@/utils/botMarkdown'
 import { botDisplayName } from '@/utils/bot_mentions'
 import { botDispatchReceipt, botEntryHints, botIsArchived, botStatusDetail } from '@/utils/botPresentation'
+import {
+  mergeTaskBriefParams,
+  taskBriefCollaboration,
+  taskBriefDefaults,
+  taskBriefGenericParams,
+  taskBriefParams,
+  taskBriefResolvePayload,
+  taskBriefTouched
+} from '@/utils/botTaskBrief'
 
 const props = defineProps({
   instance: { type: Object, required: true },
@@ -317,6 +373,14 @@ const loadError = ref('')
 const syncWarning = ref('')
 const draft = ref('')
 const dispatchState = ref(props.dispatchForm?.defaults?.() || {})
+const showTaskBrief = ref(false)
+const taskBriefForm = ref(null)
+const taskBriefPreview = ref(null)
+const taskBriefDraft = ref(taskBriefDefaults(null))
+const taskBriefLoading = ref(false)
+const taskBriefError = ref('')
+const taskBriefDirty = ref(false)
+const taskBriefCollaborationDirty = ref(false)
 const doneMeans = ref('')
 const showCriterion = ref(false)
 const sending = ref(false)
@@ -327,6 +391,7 @@ const dispatchNotice = ref(null)
 const statusAnnouncement = ref('')
 let requestVersion = 0
 let proposalsVersion = 0
+let taskBriefVersion = 0
 let pollTimer = null
 let polling = false
 let disposed = false
@@ -342,6 +407,16 @@ const sendDisabled = computed(
     !instanceActive.value || sending.value || !draft.value.trim() || composerState.value.disabled
 )
 const statusNote = computed(() => `${botStatusDetail(props.instance)}。`)
+const taskBriefSelectionCount = computed(() => {
+  const current = taskBriefDraft.value
+  return (
+    (current?.scope?.relation_modes?.length || 0) +
+    (current?.scope?.object_ids?.length || 0) +
+    (current?.target ? 1 : 0) +
+    (current?.delivery ? 1 : 0) +
+    (current?.declared_capabilities?.length || 0)
+  )
+})
 const proposalsFor = (itemId) =>
   proposals.value.filter((proposal) => String(proposal.item_id || '') === String(itemId))
 
@@ -635,6 +710,106 @@ const handleEnter = (event) => {
   void send()
 }
 
+const loadTaskBriefForm = async () => {
+  const requestedId = props.instance.instance_id
+  const version = ++taskBriefVersion
+  taskBriefLoading.value = true
+  taskBriefError.value = ''
+  try {
+    const response = await botApi.getTaskBriefForm(requestedId, { surface: 'dispatch' })
+    if (
+      version !== taskBriefVersion ||
+      requestedId !== props.instance.instance_id
+    ) {
+      return
+    }
+    taskBriefForm.value = response
+    taskBriefDraft.value = taskBriefDefaults(response)
+    taskBriefPreview.value = response
+    taskBriefDirty.value = false
+    taskBriefCollaborationDirty.value = false
+  } catch (failure) {
+    if (
+      version !== taskBriefVersion ||
+      requestedId !== props.instance.instance_id
+    ) {
+      return
+    }
+    taskBriefError.value =
+      failure?.response?.data?.detail?.message ||
+      failure?.message ||
+      '任务目录暂时无法读取'
+  } finally {
+    if (
+      version === taskBriefVersion &&
+      requestedId === props.instance.instance_id
+    ) {
+      taskBriefLoading.value = false
+    }
+  }
+}
+
+const toggleTaskBrief = () => {
+  showTaskBrief.value = !showTaskBrief.value
+  if (showTaskBrief.value && !taskBriefForm.value && !taskBriefLoading.value) {
+    void loadTaskBriefForm()
+  }
+}
+
+const onTaskBriefChange = (section) => {
+  taskBriefDirty.value = true
+  if (section !== 'time_window') {
+    taskBriefCollaborationDirty.value = true
+    taskBriefPreview.value = null
+  }
+}
+
+const refreshTaskBriefPreview = async () => {
+  if (!taskBriefForm.value || taskBriefLoading.value) return
+  const requestedId = props.instance.instance_id
+  const version = ++taskBriefVersion
+  taskBriefLoading.value = true
+  taskBriefError.value = ''
+  try {
+    const response = await botApi.resolveTaskBriefForm(
+      requestedId,
+      taskBriefResolvePayload(taskBriefDraft.value),
+      { surface: 'dispatch' }
+    )
+    if (
+      version !== taskBriefVersion ||
+      requestedId !== props.instance.instance_id
+    ) {
+      return
+    }
+    if (response?.can_submit && response.selection?.params) {
+      taskBriefDraft.value = {
+        ...taskBriefDraft.value,
+        params: { ...response.selection.params }
+      }
+    }
+    taskBriefPreview.value = response
+  } catch (failure) {
+    if (
+      version !== taskBriefVersion ||
+      requestedId !== props.instance.instance_id
+    ) {
+      return
+    }
+    taskBriefError.value =
+      failure?.response?.data?.detail?.message ||
+      failure?.message ||
+      '任务简报暂时无法核对'
+  } finally {
+    if (
+      version === taskBriefVersion &&
+      requestedId === props.instance.instance_id
+    ) {
+      taskBriefLoading.value = false
+    }
+  }
+}
+
 const send = async () => {
   if (sendDisabled.value) return
   const intent = draft.value.trim()
@@ -650,11 +825,56 @@ const send = async () => {
   actionError.value = ''
   dispatchNotice.value = null
   try {
+    let collaboration = null
+    let taskBriefPreviewForSend = taskBriefPreview.value
+    const briefTouched = taskBriefDirty.value && taskBriefTouched(taskBriefDraft.value)
+    if (briefTouched) {
+      const previewPayload = taskBriefCollaborationDirty.value
+        ? taskBriefResolvePayload(taskBriefDraft.value)
+        : { params: taskBriefParams(taskBriefDraft.value) }
+      taskBriefPreviewForSend = await botApi.resolveTaskBriefForm(
+        props.instance.instance_id,
+        previewPayload,
+        { surface: 'dispatch' }
+      )
+      taskBriefPreview.value = taskBriefPreviewForSend
+      if (!taskBriefPreviewForSend?.can_submit) {
+        const firstError = taskBriefPreviewForSend?.errors?.[0]
+        actionError.value =
+          firstError?.reason || '任务简报还有未解决的问题，请核对后再发送。'
+        return
+      }
+      if (taskBriefPreviewForSend.selection?.params) {
+        taskBriefDraft.value = {
+          ...taskBriefDraft.value,
+          params: { ...taskBriefPreviewForSend.selection.params }
+        }
+      }
+      if (taskBriefCollaborationDirty.value) {
+        collaboration = taskBriefCollaboration(
+          taskBriefPreviewForSend,
+          taskBriefDraft.value
+        )
+      }
+    }
+    const mergedParams = mergeTaskBriefParams(
+      dispatchPayload.params,
+      briefTouched
+        ? taskBriefGenericParams(taskBriefDraft.value, {
+            dedicatedForm: Boolean(props.dispatchForm)
+          })
+        : {}
+    )
+    if (mergedParams.error) {
+      actionError.value = mergedParams.error
+      return
+    }
     const item = await botApi.dispatch(
       props.instance.instance_id,
       intent,
-      dispatchPayload.params,
-      doneMeans.value.trim()
+      mergedParams.params,
+      doneMeans.value.trim(),
+      collaboration
     )
     items.value = [...items.value, item]
     syncProcessPanels()
@@ -665,6 +885,10 @@ const send = async () => {
       draft.value = ''
       doneMeans.value = ''
       if (props.dispatchForm?.reset) props.dispatchForm.reset(dispatchState.value)
+      taskBriefDraft.value = taskBriefDefaults(taskBriefForm.value)
+      taskBriefPreview.value = taskBriefForm.value
+      taskBriefDirty.value = false
+      taskBriefCollaborationDirty.value = false
       showCriterion.value = false
       await resetComposerHeight()
     }
@@ -753,6 +977,15 @@ watch(
     draft.value = ''
     doneMeans.value = ''
     dispatchState.value = props.dispatchForm?.defaults?.() || {}
+    taskBriefVersion += 1
+    showTaskBrief.value = false
+    taskBriefForm.value = null
+    taskBriefPreview.value = null
+    taskBriefDraft.value = taskBriefDefaults(null)
+    taskBriefLoading.value = false
+    taskBriefError.value = ''
+    taskBriefDirty.value = false
+    taskBriefCollaborationDirty.value = false
     showCriterion.value = false
     void loadChat()
   }
@@ -1376,6 +1609,45 @@ defineExpose({
   font-weight: 500;
 }
 
+.task-brief-panel {
+  display: grid;
+  gap: 9px;
+  max-height: min(56vh, 560px);
+  margin-top: 6px;
+  padding-top: 9px;
+  overflow: auto;
+  border-top: 1px solid var(--gray-150);
+}
+
+.task-brief-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.task-brief-head strong {
+  color: var(--color-text);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.task-brief-head p {
+  margin: 3px 0 0;
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.brief-loading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: 11px;
+}
+
 .composer-error,
 .composer-blocked {
   width: min(100%, 780px);
@@ -1441,6 +1713,10 @@ defineExpose({
     padding-left: 6px;
   }
 
+  .task-brief-head {
+    flex-direction: column;
+  }
+
   .send-btn {
     width: @touch-target;
     height: @touch-target;
@@ -1475,6 +1751,10 @@ defineExpose({
   }
 
   .criterion-field {
+    grid-column: 1 / -1;
+  }
+
+  .task-brief-panel {
     grid-column: 1 / -1;
   }
 }

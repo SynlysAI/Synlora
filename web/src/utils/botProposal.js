@@ -1,3 +1,5 @@
+import { botResultArtifacts, botResultUnverifiedPaths } from './botResultAdapter.js'
+
 const STATUS_LABELS = {
   PROPOSED: '等待确认',
   ACCEPTED: '等待执行',
@@ -14,9 +16,9 @@ const compactText = (value, limit = 240) => {
   const text =
     typeof value === 'string'
       ? value.trim()
-      : value === null || value === undefined
+      : value === null || value === undefined || typeof value === 'object'
         ? ''
-        : JSON.stringify(value)
+        : String(value)
   if (!text) return ''
   return text.length > limit ? `${text.slice(0, limit - 1)}…` : text
 }
@@ -105,10 +107,22 @@ export const proposalResultText = (proposal) => {
   }
   const parts = []
   if (result.status) parts.push(`结果：${compactText(result.status, 60)}`)
-  if (result.artifact?.path) parts.push(`产物：${compactText(result.artifact.path, 160)}`)
   if (result.snapshot_version) parts.push(`版本：${compactText(result.snapshot_version, 40)}`)
   return parts.join(' · ') || '领域命令已完成。'
 }
+
+const proposalResultSource = (proposal) =>
+  proposal?.result && typeof proposal.result === 'object'
+    ? { result: proposal.result }
+    : proposal
+
+/** 只把提案中明确提交的产物交给统一产物卡。 */
+export const proposalArtifacts = (proposal) =>
+  botResultArtifacts(proposalResultSource(proposal))
+
+/** 汇总提案结果里尚未由文件服务确认的输出路径。 */
+export const proposalUnverifiedPaths = (proposal) =>
+  botResultUnverifiedPaths(proposalResultSource(proposal))
 
 /** 生成目标与交付的通用类型摘要。 */
 export const proposalBindingSummary = (proposal) => {

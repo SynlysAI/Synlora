@@ -134,6 +134,28 @@ test('结果信封即使写在摘要文本里也不直接暴露机器 JSON', () 
   assert.doesNotMatch(message.body, /plane-agent-result/)
 })
 
+test('报告正文里的机器 JSON 也不能进入回答正文', () => {
+  const message = botChatMessage({
+    status: 'CLOSED',
+    closed_reason: 'completed',
+    summary: '已完成。',
+    result: {
+      envelope: {
+        schema: 'plane-agent-result.v1',
+        report: {
+          markdown: JSON.stringify({
+            schema: 'plane-agent-result.v1',
+            secret: 'internal-json'
+          })
+        }
+      }
+    }
+  })
+  assert.equal(message.body, '已完成。')
+  assert.equal(message.text, '')
+  assert.doesNotMatch(JSON.stringify(message), /internal-json/)
+})
+
 test('事项列表摘要不直接展示机器 JSON', () => {
   const summary = botReadableItemSummary({
     status: 'CLOSED',
@@ -157,6 +179,22 @@ test('未经文件服务确认的相对交付路径标记为未确认', () => {
     'outputs/a.md',
     'outputs/b.md'
   ])
+})
+
+test('只有相对路径的结果对象也进入未确认警告', () => {
+  const message = botChatMessage({
+    status: 'CLOSED',
+    closed_reason: 'completed',
+    summary: '已生成结果。',
+    result: {
+      artifact: {
+        kind: 'PROJECT_FILE',
+        path: 'outputs/legacy.md'
+      }
+    }
+  })
+  assert.deepEqual(message.artifacts, [])
+  assert.deepEqual(message.unverifiedPaths, ['outputs/legacy.md'])
 })
 
 test('没有发现时用事项依据兜底', () => {
@@ -300,5 +338,40 @@ test('中文相邻与句末标点下的 outputs 路径完整标记，并合并�
       })
     }),
     ['outputs/item.md']
+  )
+})
+
+test('结构化相对路径在对话入口规范为未确认警告且不生成产物', () => {
+  const message = botChatMessage({
+    status: 'CLOSED',
+    closed_reason: 'completed',
+    summary: '',
+    result: {
+      artifact: {
+        kind: 'PROJECT_FILE',
+        path: './outputs/legacy.md'
+      }
+    }
+  })
+  assert.deepEqual(message.artifacts, [])
+  assert.deepEqual(message.unverifiedPaths, ['outputs/legacy.md'])
+
+  const docsMessage = botChatMessage({
+    status: 'CLOSED',
+    closed_reason: 'completed',
+    summary: '',
+    result: {
+      artifact: {
+        kind: 'PROJECT_FILE',
+        path: 'docs/legacy.md'
+      }
+    }
+  })
+  assert.deepEqual(docsMessage.unverifiedPaths, ['docs/legacy.md'])
+  assert.deepEqual(
+    botItemUnverifiedPaths({
+      result: { artifact: { kind: 'PROJECT_FILE', path: './outputs/legacy.md' } }
+    }),
+    ['outputs/legacy.md']
   )
 })

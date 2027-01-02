@@ -29,6 +29,11 @@
     <p v-if="resultText" class="proposal-result" :class="{ 'is-error': isFailure }">
       {{ resultText }}
     </p>
+    <div v-if="unverifiedPaths.length" class="unverified-paths" role="status">
+      <strong>以下路径尚未由文件服务确认，不能作为已交付产物打开：</strong>
+      <code v-for="path in unverifiedPaths" :key="path">{{ path }}</code>
+    </div>
+    <BotArtifactList :artifacts="artifacts" />
 
     <p v-if="actionable && !canAct" class="proposal-meta">
       该提案由其他成员发起，只有发起者本人可以确认。
@@ -52,14 +57,17 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
 import { Loader2 } from '@lucide/vue'
+import BotArtifactList from '@/components/bots/BotArtifactList.vue'
 import {
   proposalActionable,
+  proposalArtifacts,
   proposalBindingSummary,
   proposalConfirmationPayload,
   proposalDiffLines,
   proposalNeedsConfirmation,
   proposalResultText,
-  proposalStatusLabel
+  proposalStatusLabel,
+  proposalUnverifiedPaths
 } from '@/utils/botProposal'
 
 const props = defineProps({
@@ -108,6 +116,8 @@ const riskText = computed(() => {
   return `风险：${risk} · ${reversible}`
 })
 const resultText = computed(() => proposalResultText(props.proposal))
+const artifacts = computed(() => proposalArtifacts(props.proposal))
+const unverifiedPaths = computed(() => proposalUnverifiedPaths(props.proposal))
 const isFailure = computed(() =>
   ['FAILED', 'INVALID', 'EXPIRED', 'CANCELLED', 'REJECTED'].includes(
     String(props.proposal.status || '')
@@ -199,6 +209,27 @@ watch(
 
 .proposal-result.is-error {
   color: var(--color-error-700);
+}
+
+.unverified-paths {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--color-warning-50);
+  color: var(--color-warning-700);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.unverified-paths strong {
+  flex-basis: 100%;
+  font-weight: 500;
+}
+
+.unverified-paths code {
+  overflow-wrap: anywhere;
 }
 
 .proposal-diff {

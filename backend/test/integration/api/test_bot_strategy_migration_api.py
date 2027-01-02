@@ -118,6 +118,38 @@ async def test_retired_kinds_and_look_around_toggle_are_rejected(strategy):
     assert patched.json()["code"] == "bot_setting_retired"
 
 
+async def test_automation_write_rejects_unresolved_plane_delivery(strategy):
+    """自动化写入口不能持久化客户端自报的项目文件引用。"""
+    target = {
+        "provider": "plane",
+        "kind": "periodic_report",
+        "object_id": str(uuid.uuid4()),
+        "version": "report-v1",
+    }
+    created = await strategy.client.post(
+        f"/api/bots/{strategy.instance_id}/automations",
+        headers=strategy.member,
+        json={
+            "request_id": f"forged-{uuid.uuid4().hex[:16]}",
+            "kind": "SCHEDULE",
+            "schedule": {"every": "daily", "at": "08:00", "timezone": "Asia/Shanghai"},
+            "collaboration": {
+                "intent": "伪造交付",
+                "target": target,
+                "delivery": {
+                    "provider": "plane",
+                    "kind": "PROJECT_FILE",
+                    "object_id": "forged-file",
+                    "version": "commit-1",
+                },
+                "unattended": True,
+            },
+        },
+    )
+    assert created.status_code == 409, created.text
+    assert created.json()["code"] == "bot_collaboration_delivery_unverified"
+
+
 async def test_memory_maintenance_plan_is_hidden_and_read_only(strategy, integration):
     """维护计划不出现在业务自动化列表，自动化接口不能修改、删除或立即运行它。"""
     listed = await strategy.client.get(

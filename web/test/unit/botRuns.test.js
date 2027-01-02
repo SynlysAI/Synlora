@@ -207,6 +207,20 @@ test('运行结果不会把对象字符串化或回显机器信封', () => {
   assert.deepEqual(view, { label: '结果摘要', text: '已完成巡检。', tone: 'neutral' })
 })
 
+test('运行结果只有未确认产物路径时保留警告', () => {
+  const view = botRunResultView({
+    status: 'completed',
+    result: {
+      artifact: {
+        kind: 'PROJECT_FILE',
+        path: 'outputs/legacy.md'
+      }
+    }
+  })
+  assert.deepEqual(view.unverifiedPaths, ['outputs/legacy.md'])
+  assert.equal(view.artifacts, undefined)
+})
+
 test('运行结果中的未确认 outputs 路径与事项列表使用同一规则', () => {
   const view = botRunResultView({
     kind: 'dispatch',
@@ -215,4 +229,18 @@ test('运行结果中的未确认 outputs 路径与事项列表使用同一规�
   })
   assert.equal(view.text, '已写入outputs/run.md。')
   assert.deepEqual(view.unverifiedPaths, ['outputs/run.md'])
+})
+
+test('运行结果中的结构化项目路径只进入未确认警告', () => {
+  const view = botRunResultView({
+    status: 'completed',
+    result: {
+      artifact: {
+        kind: 'PROJECT_FILE',
+        path: 'docs/legacy.md'
+      }
+    }
+  })
+  assert.deepEqual(view.artifacts || [], [])
+  assert.deepEqual(view.unverifiedPaths, ['docs/legacy.md'])
 })

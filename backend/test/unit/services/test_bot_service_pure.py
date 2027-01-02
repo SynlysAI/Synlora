@@ -8,7 +8,9 @@ from types import SimpleNamespace
 
 import pytest
 import httpx
+from yuxi.services import bot_automation_service
 from yuxi.services import bot_run_service, bot_service
+from yuxi.services.bot_collaboration_contract import DeliveryRef, ScopeResolution, TaskBrief
 from yuxi.services import plane_bot_client
 from yuxi.services.bot_errors import BotError
 from yuxi.storage.postgres.models_business import BotAutomation, BotInstance, BotItem
@@ -266,6 +268,65 @@ def test_validate_params_against_schema():
         assert excinfo.value.code == "bot_automation_invalid"
     with pytest.raises(BotError):
         bot_service.validate_params(None, {"anything": 1})
+
+    bounded = {
+        "type": "object",
+        "properties": {
+            "period": {"type": "string", "minLength": 1, "maxLength": 8},
+        },
+    }
+    with pytest.raises(BotError) as short:
+        bot_service.validate_params(bounded, {"period": ""})
+    assert short.value.code == "bot_automation_invalid"
+    with pytest.raises(BotError) as long:
+        bot_service.validate_params(bounded, {"period": "123456789"})
+    assert long.value.code == "bot_automation_invalid"
+
+
+def test_automation_requires_contract_includes_scope_target_and_native_delivery():
+    """原生 Thread 交付只在确实没有 Plane 范围、目标或能力时跳过契约。"""
+    native = TaskBrief(
+        intent="生成摘要",
+        scope=ScopeResolution(provider="synlora"),
+        delivery=DeliveryRef(
+            provider="synlora",
+            kind="THREAD_ARTIFACT",
+            object_id="thread-1",
+            version="1",
+        ),
+    ).model_dump(mode="json", by_alias=True)
+    automation = SimpleNamespace(task_brief=native, declared_capabilities=[])
+    assert bot_automation_service.automation_requires_contract(automation) is False
+
+    scoped = TaskBrief(
+        intent="生成摘要",
+        scope=ScopeResolution(provider="plane", relation_modes=("responsible",)),
+        delivery=DeliveryRef(
+            provider="synlora",
+            kind="THREAD_ARTIFACT",
+            object_id="thread-1",
+            version="1",
+        ),
+    ).model_dump(mode="json", by_alias=True)
+    assert (
+        bot_automation_service.automation_requires_contract(
+            SimpleNamespace(task_brief=scoped, declared_capabilities=[])
+        )
+        is True
+    )
+
+
+def test_unattended_intent_keeps_look_around_read_only_constraint():
+    """存量四处看看即使带有任务简报，也不能丢掉只读安全约束。"""
+    intent = bot_service._unattended_run_intent(
+        "LOOK_AROUND",
+        {"intent": "生成摘要"},
+    )
+    assert intent is not None
+    assert "只读检查授权范围内的数据" in intent
+    assert "不要执行修改" in intent
+    assert "任务简报：生成摘要" in intent
+    assert bot_service._unattended_run_intent("SCHEDULE", {"intent": "生成摘要"}) == "生成摘要"
 
 
 def test_event_filter_matching_and_merge():

@@ -1,4 +1,10 @@
-import { botSafeResultText, botUnverifiedOutputPaths } from './botChat.js'
+import { botSafeResultText } from './botChat.js'
+import {
+  botResultArtifacts,
+  botResultEnvelope,
+  botResultSchema,
+  botResultUnverifiedPaths
+} from './botResultAdapter.js'
 
 /** 运行页只在可由后端重跑的终态展示重跑入口。 */
 export const canRerunBotRun = (run) =>
@@ -37,7 +43,7 @@ export const botAutomationBoundaryNote = (kind) => {
   return '按计划在授权范围内只读运行，结果进入事项与站内收件箱。'
 }
 
-const runSchema = (run) => String(run?.result?.schema || run?.result?.envelope?.schema || '')
+const runSchema = (run) => botResultSchema(run)
 
 const isPlaneRun = (run, instance, projection = null) =>
   Boolean(run?.plane_workspace_id) ||
@@ -54,14 +60,16 @@ export const isInvalidBotLookAround = (run, instance = null, projection = null) 
 /** 把无变化的四处看看归为简短运行结论，避免把空 findings 当成完整回复。 */
 export const botRunResultView = (run, instance = null, projection = null) => {
   if (!run) return null
+  const artifacts = botResultArtifacts(run)
   if (isInvalidBotLookAround(run, instance, projection)) {
     return {
       label: '巡检无效',
       text: '未接入 Plane 工作区，本次没有有效检查范围。',
-      tone: 'warning'
+      tone: 'warning',
+      ...(artifacts.length ? { artifacts } : {})
     }
   }
-  const findings = run.result?.findings || run.result?.envelope?.findings
+  const findings = run.result?.findings || botResultEnvelope(run)?.findings
   if (
     run.kind === 'look_around' &&
     run.status === 'completed' &&
@@ -73,29 +81,37 @@ export const botRunResultView = (run, instance = null, projection = null) => {
       text: isPlaneRun(run, instance, projection)
         ? '本次回看窗口内没有发生变化的科研链。'
         : '本次巡检没有发现需要处理的内容。',
-      tone: 'neutral'
+      tone: 'neutral',
+      ...(artifacts.length ? { artifacts } : {})
     }
   }
   const result = run.result
-  const envelope = result?.envelope
+  const envelope = botResultEnvelope(run)
   const readable =
     botSafeResultText(envelope) ||
     botSafeResultText(result?.report) ||
     botSafeResultText(result?.answer) ||
     botSafeResultText(result?.summary) ||
     botSafeResultText(result)
-  const unverifiedPaths = botUnverifiedOutputPaths(
-    result?.summary,
-    result?.answer,
-    result?.report?.markdown,
-    envelope?.summary,
-    envelope?.answer,
-    envelope?.report?.markdown
-  )
-  const view = readable ? { label: '结果摘要', text: readable.slice(0, 400), tone: 'neutral' } : null
+  const unverifiedPaths = botResultUnverifiedPaths(run)
+  const view = readable
+    ? {
+        label: '结果摘要',
+        text: readable.slice(0, 400),
+        tone: 'neutral',
+        ...(artifacts.length ? { artifacts } : {})
+      }
+    : artifacts.length
+      ? { label: '结果摘要', text: '', tone: 'neutral', artifacts }
+      : null
   if (!unverifiedPaths.length) return view
   return {
-    ...(view || { label: '结果摘要', text: '', tone: 'neutral' }),
+    ...(view || {
+      label: '结果摘要',
+      text: '',
+      tone: 'neutral',
+      ...(artifacts.length ? { artifacts } : {})
+    }),
     unverifiedPaths
   }
 }

@@ -54,6 +54,7 @@
                   <strong>以下路径尚未由文件服务确认，不能作为已交付产物打开：</strong>
                   <code v-for="path in botItemUnverifiedPaths(item)" :key="path">{{ path }}</code>
                 </div>
+                <BotArtifactList :artifacts="itemArtifacts(item)" />
                 <p class="item-meta">
                   {{ itemMetaLabel(item) }}
                   <template v-if="item.evidence_refs?.length">
@@ -186,10 +187,12 @@
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { ChevronDown, ChevronRight, Loader2, RotateCcw } from '@lucide/vue'
 import { botApi } from '@/apis/bot_api'
+import BotArtifactList from '@/components/bots/BotArtifactList.vue'
 import BotDecisionCard from '@/components/bots/BotDecisionCard.vue'
 import BotProposalCard from '@/components/bots/BotProposalCard.vue'
 import BotTimeline from '@/components/bots/BotTimeline.vue'
 import { botItemUnverifiedPaths, botReadableItemSummary } from '@/utils/botChat'
+import { botResultArtifacts } from '@/utils/botResultAdapter'
 import { useVisiblePolling } from '@/composables/useVisiblePolling'
 import { botItemStatusDisplay, canRerunBotItem, groupBotItems } from '@/utils/botItemState'
 import { itemMetaLabel, itemStatusTone } from '@/utils/botPresentation'
@@ -219,6 +222,7 @@ let proposalsVersion = 0
 let missingFocusId = ''
 
 const visibleGroups = computed(() => groupBotItems(items.value))
+const itemArtifacts = (item) => botResultArtifacts(item)
 const proposalsFor = (itemId) =>
   proposals.value.filter((proposal) => String(proposal.item_id || '') === String(itemId))
 

@@ -127,7 +127,7 @@
       :open="true"
       :title="editor.step === 1 ? '核对默认值' : '确认影响'"
       :footer="null"
-      :width="560"
+      :width="680"
       @cancel="closeEditor"
     >
       <p class="eyebrow">{{ editor.step === 1 ? '第 1 步' : '第 2 步' }}</p>
@@ -224,26 +224,50 @@
           </div>
         </div>
 
-        <div v-if="paramSpecs.length" class="field">
-          <span>参数</span>
-          <label v-for="spec in paramSpecs" :key="spec.key" class="param">
-            <span>{{ spec.title || spec.key }}</span>
-            <select v-if="spec.enum" v-model="editor.params[spec.key]">
-              <option v-for="value in spec.enum" :key="String(value)" :value="value">
-                {{ value }}
-              </option>
-            </select>
-            <input
-              v-else-if="spec.type === 'boolean'"
-              v-model="editor.params[spec.key]"
-              type="checkbox"
-            />
-            <input
-              v-else
-              v-model="editor.params[spec.key]"
-              :type="spec.type === 'integer' || spec.type === 'number' ? 'number' : 'text'"
-            />
-          </label>
+        <label class="field">
+          <span>要交付什么</span>
+          <textarea
+            v-model="editor.intent"
+            rows="2"
+            maxlength="4000"
+            :disabled="briefLoading || editor.saving"
+            placeholder="说明这次自动化要形成的结果或更新"
+            @input="markBriefDirty('intent')"
+          />
+        </label>
+
+        <div class="brief-editor">
+          <div class="brief-editor-head">
+            <div>
+              <strong>范围、目标、交付与写入边界</strong>
+              <p>只显示该实例可用的目录字段；未选择时沿用现有默认交付。</p>
+            </div>
+            <button
+              type="button"
+              class="text-btn"
+              :disabled="briefLoading || !editor"
+              @click="resolveBrief"
+            >
+              {{ briefLoading ? '正在核对…' : '核对当前选择' }}
+            </button>
+          </div>
+          <p v-if="briefError" class="inline-error" role="alert">
+            {{ briefError }}
+            <button type="button" class="text-btn" @click="loadBriefForm(editor?.automationId)">
+              重试
+            </button>
+          </p>
+          <p v-if="briefLoading && !taskBriefForm" class="muted small" role="status">
+            正在读取任务目录…
+          </p>
+          <BotTaskBriefFields
+            v-if="taskBriefForm"
+            v-model="briefDraft"
+            :form="taskBriefForm"
+            :preview="briefPreview"
+            :disabled="editor.saving"
+            @change="markBriefDirty"
+          />
         </div>
 
         <p class="muted small">将按：{{ describeDraft() }}</p>
@@ -262,6 +286,10 @@
           <dd>{{ kindLabel(editor.kind) }}</dd>
           <dt>计划</dt>
           <dd>{{ describeDraft() }}</dd>
+          <template v-if="briefSummary">
+            <dt>任务简报</dt>
+            <dd>{{ briefSummary }}</dd>
+          </template>
           <dt>运行身份</dt>
           <dd>以启用者身份在授权范围内运行</dd>
           <dt>边界</dt>
@@ -287,12 +315,21 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { Loader2, Lock, Pause, Pencil, Play, Plus, Trash2 } from '@lucide/vue'
 import { botApi } from '@/apis/bot_api'
+import BotTaskBriefFields from '@/components/bots/BotTaskBriefFields.vue'
 import { botDisplayName } from '@/utils/bot_mentions'
 import {
   botAutomationBoundary,
   botAutomationBoundaryNote,
   botAutomationNeedsPlane
 } from '@/utils/botRuns'
+import {
+  taskBriefCollaboration,
+  taskBriefDefaults,
+  taskBriefLoadedIntent,
+  taskBriefParams,
+  taskBriefResolvePayload,
+  taskBriefSummary
+} from '@/utils/botTaskBrief'
 import {
   applyScheduleAt,
   applyScheduleTimes,
@@ -314,6 +351,12 @@ const loadError = ref('')
 const notice = ref(null)
 const busyId = ref('')
 const editor = ref(null)
+const taskBriefForm = ref(null)
+const briefDraft = ref(taskBriefDefaults(null))
+const briefPreview = ref(null)
+const briefLoading = ref(false)
+const briefError = ref('')
+let briefVersion = 0
 
 const weekdays = [
   { value: 1, label: '周一' },
@@ -433,19 +476,13 @@ const canCreateAutomation = computed(() => !blockedReason.value)
 const automationReason = (automation) =>
   botAutomationBoundary(props.instance, automation, props.projection)
 const automationBlocked = (automation) => Boolean(automationReason(automation))
-
-const paramSpecs = computed(() => {
-  const schema = props.instance.bot?.automation_defaults?.params_schema
-  const properties = schema?.properties
-  if (!properties || typeof properties !== 'object') return []
-  return Object.entries(properties).map(([key, value]) => ({
-    key,
-    type: value?.type || 'string',
-    title: value?.title || key,
-    enum: Array.isArray(value?.enum) ? value.enum : null,
-    default: value?.default
-  }))
-})
+const briefSummary = computed(() =>
+  editor.value && briefPreview.value
+    ? taskBriefSummary(briefPreview.value, briefDraft.value, {
+        intent: editor.value.intent
+      })
+    : ''
+)
 
 const load = async () => {
   const requestedId = props.instance.instance_id
@@ -462,14 +499,6 @@ const load = async () => {
   } finally {
     if (requestedId === props.instance.instance_id) loading.value = false
   }
-}
-
-const defaultParams = () => {
-  const params = {}
-  paramSpecs.value.forEach((spec) => {
-    if (spec.default !== undefined) params[spec.key] = spec.default
-  })
-  return params
 }
 
 const filterText = (eventKey, field) => {
@@ -515,6 +544,134 @@ const setEditorKind = (kind) => {
   editor.value = { ...editor.value, kind, schedule, error: '' }
 }
 
+const loadBriefForm = async (automationId = '') => {
+  const requestedId = props.instance.instance_id
+  const version = ++briefVersion
+  taskBriefForm.value = null
+  briefPreview.value = null
+  briefDraft.value = taskBriefDefaults(null)
+  briefLoading.value = true
+  briefError.value = ''
+  try {
+    const response = await botApi.getTaskBriefForm(requestedId, {
+      surface: 'automation',
+      automation_id: automationId || undefined
+    })
+    if (
+      version !== briefVersion ||
+      requestedId !== props.instance.instance_id
+    ) {
+      return
+    }
+    taskBriefForm.value = response
+    briefDraft.value = taskBriefDefaults(response)
+    briefPreview.value = response
+    if (editor.value) {
+      editor.value.intent = taskBriefLoadedIntent(editor.value, response.intent)
+    }
+  } catch (failure) {
+    if (
+      version !== briefVersion ||
+      requestedId !== props.instance.instance_id
+    ) {
+      return
+    }
+    briefError.value =
+      failure?.response?.data?.detail?.message ||
+      failure?.message ||
+      '任务目录暂时无法读取'
+  } finally {
+    if (
+      version === briefVersion &&
+      requestedId === props.instance.instance_id
+    ) {
+      briefLoading.value = false
+    }
+  }
+}
+
+const markBriefDirty = (section) => {
+  if (!editor.value) return
+  editor.value.error = ''
+  if (section !== 'time_window') {
+    editor.value.briefCollaborationDirty = true
+    briefPreview.value = null
+    briefError.value = ''
+  } else {
+    editor.value.briefParamsDirty = true
+  }
+}
+
+const resolveBrief = async () => {
+  if (!taskBriefForm.value || briefLoading.value) return null
+  const requestedId = props.instance.instance_id
+  const version = ++briefVersion
+  briefLoading.value = true
+  briefError.value = ''
+  try {
+    const collaborationDirty = editor.value?.briefCollaborationDirty === true
+    const response = await botApi.resolveTaskBriefForm(
+      requestedId,
+      collaborationDirty
+        ? taskBriefResolvePayload(briefDraft.value)
+        : { params: taskBriefParams(briefDraft.value) },
+      {
+        surface: 'automation',
+        automation_id: editor.value?.automationId || undefined
+      }
+    )
+    if (
+      version !== briefVersion ||
+      requestedId !== props.instance.instance_id
+    ) {
+      return null
+    }
+    if (response?.can_submit && response.selection?.params) {
+      briefDraft.value = {
+        ...briefDraft.value,
+        params: { ...response.selection.params }
+      }
+    }
+    briefPreview.value =
+      !collaborationDirty && briefPreview.value
+        ? {
+            ...briefPreview.value,
+            time_window: response.time_window,
+            errors: response.errors,
+            can_submit: response.can_submit
+          }
+        : response
+    if (!response?.can_submit) {
+      if (editor.value) {
+        editor.value.error =
+          response?.errors?.[0]?.reason || '任务简报还有未解决的问题。'
+      }
+      return response
+    }
+    return response
+  } catch (failure) {
+    if (
+      version !== briefVersion ||
+      requestedId !== props.instance.instance_id
+    ) {
+      return null
+    }
+    briefError.value =
+      failure?.response?.data?.detail?.message ||
+      failure?.message ||
+      '任务简报暂时无法核对'
+    if (editor.value) editor.value.error = briefError.value
+    return null
+  } finally {
+    if (
+      version === briefVersion &&
+      requestedId === props.instance.instance_id
+    ) {
+      briefLoading.value = false
+    }
+  }
+}
+
 const openEditor = (automation) => {
   notice.value = null
   if (automation) {
@@ -542,10 +699,14 @@ const openEditor = (automation) => {
       eventFilters: Object.fromEntries(
         (automation.events || []).map((entry) => [entry.event_key, { ...(entry.filters || {}) }])
       ),
-      params: { ...defaultParams(), ...(automation.params || {}) },
+      intent: '',
+      briefCollaborationDirty: false,
+      briefParamsDirty: false,
+      originalParams: { ...(automation.params || {}) },
       saving: false,
       error: ''
     }
+    void loadBriefForm(automation.automation_id)
     return
   }
   const defaults = props.instance.bot?.automation_defaults?.schedule || {}
@@ -567,17 +728,27 @@ const openEditor = (automation) => {
     eventFilters: Object.fromEntries(
       (props.instance.bot?.automation_defaults?.events || []).map((eventKey) => [eventKey, {}])
     ),
-    params: defaultParams(),
+    intent: '',
+    briefCollaborationDirty: false,
+    briefParamsDirty: false,
+    originalParams: {},
     saving: false,
     error: ''
   }
+  void loadBriefForm()
 }
 
 const closeEditor = () => {
+  briefVersion += 1
   editor.value = null
+  taskBriefForm.value = null
+  briefPreview.value = null
+  briefDraft.value = taskBriefDefaults(null)
+  briefLoading.value = false
+  briefError.value = ''
 }
 
-const nextStep = () => {
+const nextStep = async () => {
   const state = editor.value
   if (!state) return
   state.error = ''
@@ -613,6 +784,25 @@ const nextStep = () => {
     state.error = '多次触发必须使用 HH:MM，并用逗号分隔'
     return
   }
+  if (state.intent.length > 4000) {
+    state.error = '任务说明不能超过 4000 字'
+    return
+  }
+  if (state.briefCollaborationDirty || state.briefParamsDirty) {
+    if (!taskBriefForm.value) {
+      state.error = briefError.value || '任务目录尚未读取，暂时不能核对任务简报'
+      return
+    }
+    const preview = await resolveBrief()
+    if (!preview?.can_submit) return
+    const collaboration = taskBriefCollaboration(preview, briefDraft.value, {
+      intent: state.intent
+    })
+    if (collaboration && !collaboration.delivery) {
+      state.error = '自动运行必须提前绑定交付位置。'
+      return
+    }
+  }
   state.step = 2
 }
 
@@ -620,8 +810,21 @@ const payloadFromEditor = () => {
   const state = editor.value
   const payload = {
     kind: state.kind,
-    params: { ...state.params },
+    params: taskBriefForm.value
+      ? taskBriefParams(briefDraft.value)
+      : { ...state.originalParams },
     enabled: state.enabled !== false
+  }
+  if (state.briefCollaborationDirty) {
+    const collaboration = taskBriefCollaboration(
+      briefPreview.value,
+      briefDraft.value,
+      { intent: state.intent }
+    )
+    if (collaboration) {
+      payload.collaboration = collaboration
+      payload.task_brief_selection = taskBriefResolvePayload(briefDraft.value)
+    }
   }
   if (state.kind === 'EVENT') {
     payload.events = state.eventKeys.map((eventKey) => ({
@@ -652,6 +855,24 @@ const save = async () => {
     state.error = '请先接入 Plane 工作区，再新建或编辑 Plane 型自动化'
     return
   }
+  if (state.briefCollaborationDirty) {
+    if (!briefPreview.value?.can_submit) {
+      state.error =
+        briefPreview.value?.errors?.[0]?.reason ||
+        briefError.value ||
+        '任务简报尚未通过核对'
+      return
+    }
+    const collaboration = taskBriefCollaboration(
+      briefPreview.value,
+      briefDraft.value,
+      { intent: state.intent }
+    )
+    if (collaboration && !collaboration.delivery) {
+      state.error = '自动运行必须提前绑定交付位置。'
+      return
+    }
+  }
   state.saving = true
   state.error = ''
   try {
@@ -665,7 +886,7 @@ const save = async () => {
     } else {
       await botApi.createAutomation(props.instance.instance_id, payloadFromEditor())
     }
-    editor.value = null
+    closeEditor()
     notice.value = { kind: 'success', text: '自动化已保存。' }
     await load()
     emit('changed')
@@ -743,7 +964,13 @@ watch(
   () => props.instance.instance_id,
   () => {
     automations.value = []
+    briefVersion += 1
     editor.value = null
+    taskBriefForm.value = null
+    briefPreview.value = null
+    briefDraft.value = taskBriefDefaults(null)
+    briefLoading.value = false
+    briefError.value = ''
     notice.value = null
     void load()
   }
@@ -1017,7 +1244,8 @@ defineExpose({ reload: load })
 }
 
 .field input,
-.field select {
+.field select,
+.field textarea {
   min-height: 32px;
   padding: 0 8px;
   border: 1px solid var(--gray-200);
@@ -1025,6 +1253,42 @@ defineExpose({ reload: load })
   background: var(--gray-0);
   color: var(--color-text);
   font-size: 12px;
+}
+
+.field textarea {
+  padding-top: 6px;
+  padding-bottom: 6px;
+  font-family: inherit;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.brief-editor {
+  display: grid;
+  gap: 8px;
+  margin-top: 4px;
+  padding-top: 10px;
+  border-top: 1px solid var(--gray-150);
+}
+
+.brief-editor-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.brief-editor-head strong {
+  color: var(--color-text);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.brief-editor-head p {
+  margin: 3px 0 0;
+  color: var(--color-text-secondary);
+  font-size: 11px;
+  line-height: 1.5;
 }
 
 .field-grid {

@@ -7,7 +7,8 @@ import {
   proposalDiffLines,
   proposalNeedsConfirmation,
   proposalResultText,
-  proposalStatusLabel
+  proposalStatusLabel,
+  proposalUnverifiedPaths
 } from '../../src/utils/botProposal.js'
 
 const proposal = {
@@ -40,7 +41,17 @@ test('提案差异与状态文案保持通用，不依赖 Bot 名称', () => {
   assert.equal(proposalResultText({ status: 'ACCEPTED' }), '等待执行，系统会自动继续。')
   assert.equal(
     proposalResultText({ status: 'COMMITTED', result: { status: 'SUBMITTED', artifact: { path: 'a.md' } } }),
-    '结果：SUBMITTED · 产物：a.md'
+    '结果：SUBMITTED'
+  )
+  assert.deepEqual(
+    proposalUnverifiedPaths({ result: { summary: '详见 outputs/report.md' } }),
+    ['outputs/report.md']
+  )
+  assert.deepEqual(
+    proposalUnverifiedPaths({
+      result: { artifact: { kind: 'PROJECT_FILE', path: './outputs/legacy.md' } }
+    }),
+    ['outputs/legacy.md']
   )
 })
 

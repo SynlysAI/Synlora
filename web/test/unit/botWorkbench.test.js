@@ -80,12 +80,17 @@ test('公共 Bot 组件不再复制角色前缀、工具档位映射或派发角
     'components/bots/BotCreateDialog.vue',
     'components/bots/BotAutomationsPanel.vue',
     'components/bots/BotChatPanel.vue',
+    'components/bots/BotArtifactCard.vue',
+    'components/bots/BotArtifactList.vue',
     'components/bots/BotMemoryPanel.vue',
     'components/bots/BotSettingsPanel.vue',
+    'components/bots/BotTaskBriefFields.vue',
     'components/bots/BotWorkbenchNav.vue',
     'components/bots/BotRunsPanel.vue',
     'components/bots/BotWorkAgreement.vue',
     'utils/botRuns.js',
+    'utils/botResultAdapter.js',
+    'utils/botTaskBrief.js',
     'utils/botPresentation.js',
     'utils/botNavigation.js'
   ]
@@ -187,4 +192,36 @@ test('设置面板按目录渲染字段并分别展示普通确认与强制确�
   assert.match(settings, /普通工具确认/)
   assert.match(settings, /必须确认的操作/)
   assert.match(settings, /default_target_not_persisted/)
+})
+
+test('任务简报与产物入口只消费服务端投影和结果适配器', () => {
+  const fields = readSource('components/bots/BotTaskBriefFields.vue')
+  assert.match(fields, /inspectedForm\.scope/)
+  assert.match(fields, /inspectedForm\.target/)
+  assert.match(fields, /inspectedForm\.delivery/)
+  assert.match(fields, /inspectedForm\.time_window/)
+  assert.match(fields, /inspectedForm\.write_policy/)
+  assert.match(fields, /该能力需要的输入/)
+
+  const chat = readSource('components/bots/BotChatPanel.vue')
+  assert.match(chat, /BotTaskBriefFields/)
+  assert.match(chat, /BotArtifactList/)
+  assert.doesNotMatch(chat, /JSON\.parse\(/)
+
+  const items = readSource('components/bots/BotItemsPanel.vue')
+  assert.match(items, /botResultArtifacts/)
+  assert.match(items, /BotArtifactList/)
+
+  const runs = readSource('components/bots/BotRunsPanel.vue')
+  assert.match(runs, /resultView\.artifacts/)
+  assert.match(runs, /BotArtifactList/)
+
+  const proposal = readSource('components/bots/BotProposalCard.vue')
+  assert.match(proposal, /proposalArtifacts/)
+  assert.match(proposal, /BotArtifactList/)
+  assert.doesNotMatch(proposal, /JSON\.stringify/)
+
+  const adapter = readSource('utils/botResultAdapter.js')
+  assert.match(adapter, /botResultArtifacts/)
+  assert.match(adapter, /javascript|http:|https:/)
 })

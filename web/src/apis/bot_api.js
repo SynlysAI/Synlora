@@ -53,6 +53,25 @@ export const botApi = {
       })}`
     ),
 
+  /** 读取任务简报表单目录与当前适用性。 */
+  getTaskBriefForm: (instanceId, params = {}) =>
+    apiGet(
+      `/api/bots/${encodeURIComponent(instanceId)}/task-brief-form${queryString({
+        surface: params.surface || 'dispatch',
+        automation_id: params.automation_id
+      })}`
+    ),
+
+  /** 只读预览任务简报表单当前选择，不创建运行或自动化。 */
+  resolveTaskBriefForm: (instanceId, payload, params = {}) =>
+    apiPost(
+      `/api/bots/${encodeURIComponent(instanceId)}/task-brief-form/resolve${queryString({
+        surface: params.surface || 'dispatch',
+        automation_id: params.automation_id
+      })}`,
+      payload
+    ),
+
   /** 聚合当前用户可问实例的待处理 / 进行中事项。 */
   listOverviewItems: (params = {}) =>
     apiGet(
@@ -263,9 +282,9 @@ export const botApi = {
       })}`
     ),
 
-  dispatch: (instanceId, intent, params = null, doneMeans = '') =>
+  dispatch: (instanceId, intent, params = null, doneMeans = '', collaboration = null) =>
     apiPost(`/api/bots/${encodeURIComponent(instanceId)}/dispatch`, {
-      ...buildDispatchPayload(intent, params, doneMeans)
+      ...buildDispatchPayload(intent, params, doneMeans, collaboration)
     }),
 
   answer: (itemId, payload) =>

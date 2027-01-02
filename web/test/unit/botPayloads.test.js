@@ -16,6 +16,21 @@ test('派发载荷在未填写完成标准时不带 done_means', () => {
   assert.equal('done_means' in payload, false)
 })
 
+test('派发载荷在存在任务简报时带上已解析协作字段', () => {
+  const collaboration = {
+    scope: { relation_modes: ['responsible'] },
+    target: {
+      provider: 'plane',
+      kind: 'periodic_report',
+      object_id: 'report-1',
+      version: 'report-v1'
+    }
+  }
+  const payload = buildDispatchPayload('检查课题', { lookback_days: 7 }, '', collaboration)
+  assert.deepEqual(payload.params, { lookback_days: 7 })
+  assert.deepEqual(payload.collaboration, collaboration)
+})
+
 test('关闭载荷在填写说明时带上 close_note', () => {
   const payload = buildClosePayload('dismissed', '本月不再跟进')
   assert.equal(payload.reason, 'dismissed')

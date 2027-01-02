@@ -22,6 +22,7 @@ from yuxi.services.bot_config import (
     TRIGGER_TARGET_TYPES,
 )
 from yuxi.services.bot_errors import BotError
+from yuxi.services.bot_run_contract_service import collaboration_requires_plane_contract
 from yuxi.storage.postgres.models_business import (
     BotAutomation,
     BotAutomationCheckpoint,
@@ -224,18 +225,20 @@ def automation_collaboration_request(
 
 
 def automation_requires_contract(automation: BotAutomation) -> bool:
-    """只有显式领域交付或声明能力才进入 Plane 运行契约；默认 Thread 产物本地绑定。"""
+    """只有 Plane 范围、目标、能力或非原生交付才进入 Plane 运行契约。"""
     if not automation.task_brief:
         return False
     try:
         brief = TaskBrief.model_validate(automation.task_brief)
     except Exception as exc:
         raise BotError("bot_collaboration_invalid_request", "自动化任务简报不合法") from exc
-    return not (
-        not list(automation.declared_capabilities or [])
-        and brief.delivery is not None
-        and brief.delivery.provider == "synlora"
-        and brief.delivery.kind == "THREAD_ARTIFACT"
+    return collaboration_requires_plane_contract(
+        {
+            "scope": brief.scope.model_dump(),
+            "target": brief.target.model_dump() if brief.target else None,
+            "delivery": brief.delivery.model_dump() if brief.delivery else None,
+            "declared_capabilities": list(automation.declared_capabilities or []),
+        }
     )
 
 
